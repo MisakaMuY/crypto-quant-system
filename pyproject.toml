@@ -9,6 +9,9 @@ description = "加密货币 USDT 本位永续合约短线量化自动交易系�
 requires-python = ">=3.11"
 dependencies = [
     "PySide6>=6.8",
+    "pandas>=2.2",
+    "pyarrow>=15",
+    "PyYAML>=6",
 ]
 
 [project.optional-dependencies]
@@ -21,7 +24,7 @@ dev = [
 crypto-quant = "app.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["app*", "validation_core*"]
+include = ["app*", "data*", "validation_core*"]
 
 [tool.ruff]
 line-length = 100
