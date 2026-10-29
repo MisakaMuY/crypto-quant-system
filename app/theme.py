@@ -1,18 +1,17 @@
-"""深色主题：所有颜色集中在这里，页面代码只用 objectName。"""
+"""黑白主题：所有颜色集中在这里，页面代码只用 objectName。"""
 
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication
 
 COLORS = {
-    "bg": "#0f1115",
-    "sidebar": "#151821",
-    "card": "#181c25",
-    "border": "#262b36",
-    "text": "#e6e8ee",
-    "muted": "#8a91a0",
-    "accent": "#4f8cff",
-    "accent_soft": "rgba(79, 140, 255, 0.14)",
-    "paper": "#f5b544",
+    "bg": "#0a0a0a",
+    "sidebar": "#111111",
+    "card": "#141414",
+    "border": "#2a2a2a",
+    "text": "#f2f2f2",
+    "muted": "#8c8c8c",
+    "accent": "#f2f2f2",
+    "accent_soft": "rgba(255, 255, 255, 0.08)",
 }
 
 STYLESHEET = """
@@ -73,7 +72,7 @@ QWidget {{
 }}
 #PrimaryButton {{
     background: {accent};
-    color: white;
+    color: {bg};
     border: none;
     border-radius: 8px;
     padding: 9px 28px;
@@ -91,7 +90,7 @@ QStatusBar::item {{
 }}
 #ModeLabel {{
     background: transparent;
-    color: {paper};
+    color: {muted};
     padding: 2px 10px;
 }}
 """.format(**COLORS)
