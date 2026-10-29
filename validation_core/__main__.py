@@ -24,6 +24,7 @@ from validation_core.contracts import (
     load_frozen,
 )
 from validation_core.replay import FundingEvent, SimulationConfig, replay
+from validation_core.sampling import release_final, sample_files
 
 
 def read_source(path: Path | None, kind: str, manifest: RunManifest) -> list:
@@ -146,7 +147,7 @@ def demo(root: Path) -> dict:
         1_200_000,
         "TRAIN",
         "100",
-        "core-v0.2",
+        "core-v0.3",
         digest(config),
         refs,
     )
@@ -191,10 +192,22 @@ def main() -> int:
     for name in ("mark", "funding", "consumed"):
         run.add_argument(f"--{name}", type=Path)
     run.add_argument("--stress-bps", default="2")
+    batch = commands.add_parser(
+        "sample", help="Freeze seeded research/final metadata, no price reads"
+    )
+    for name in ("candidates", "sampling-config", "output"):
+        batch.add_argument(f"--{name}", type=Path, required=True)
+    release = commands.add_parser("release-final", help="Release metadata only after study closure")
+    for name in ("batch", "study-closed", "output"):
+        release.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "demo":
             result = demo(args.output)
+        elif args.command == "sample":
+            result = sample_files(args.candidates, args.sampling_config, args.output)
+        elif args.command == "release-final":
+            result = release_final(args.batch, args.study_closed, args.output)
         else:
             result = run_files(
                 args.frozen,

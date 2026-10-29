@@ -21,10 +21,19 @@ from validation_core.contracts import (
 from validation_core.replay import FundingEvent, SimulationConfig, replay, size_position
 
 
+def risk_config(**changes):
+    values = {
+        "sizing_mode": "RISK_BUDGET",
+        "risk_fraction": "0.01",
+        "gross_leverage_cap": "3",
+        "exchange_leverage": "3",
+    }
+    values.update(changes)
+    return SimulationConfig(**values)
+
+
 def setup_case(**config_changes):
-    config = SimulationConfig(
-        taker_fee="0", slippage_bps="0", funding_complete=True, **config_changes
-    )
+    config = risk_config(taker_fee="0", slippage_bps="0", funding_complete=True, **config_changes)
     sources = tuple(
         SourceRef(k, "fixture://" + k, str(i) * 64)
         for i, k in enumerate(("TRADE_OHLCV", "MARK_OHLC", "FUNDING"))
@@ -245,7 +254,7 @@ def test_late_final_bar_is_not_available_at_cutoff():
 
 
 def test_100_equity_does_not_mean_1_dollar_notional():
-    c = SimulationConfig(taker_fee="0", slippage_bps="0", minimum_notional="100")
+    c = risk_config(taker_fee="0", slippage_bps="0", minimum_notional="100")
     q, reason = size_position(Decimal("100"), Decimal("100000"), Decimal("99500"), c)
     assert reason == "SIZED" and q == Decimal("0.002")
     assert q * 100000 == 200
@@ -253,7 +262,7 @@ def test_100_equity_does_not_mean_1_dollar_notional():
 
 
 def test_contract_multiplier_and_reservations_share_units():
-    c = SimulationConfig(
+    c = risk_config(
         contract_size="0.01",
         taker_fee="0",
         slippage_bps="0",
@@ -266,7 +275,7 @@ def test_contract_multiplier_and_reservations_share_units():
 
 
 def test_minimum_notional_never_rounds_up():
-    c = SimulationConfig(minimum_notional="1000")
+    c = risk_config(minimum_notional="1000")
     q, reason = size_position(Decimal("100"), Decimal("100"), Decimal("99"), c)
     assert q == 0 and reason == "MIN_NOTIONAL_SKIP"
     m, p, _, bars = setup_case()
@@ -332,7 +341,7 @@ def test_invalid_decimal_types(value):
 )
 def test_risk_redline_inputs(changes):
     with pytest.raises(ValueError):
-        SimulationConfig(**changes)
+        risk_config(**changes)
 
 
 def test_changed_config_cannot_silently_replay_old_plan():
@@ -458,7 +467,79 @@ def test_p01_one_hour_no_progress_is_twelve_completed_five_minute_bars():
     assert next(x for x in result.ledger if x.kind == "EXIT_PNL").known_at_ms == 3_900_000
 
 
-def test_old_contract_version_is_not_silently_reinterpreted():
+@pytest.mark.parametrize("version", ["0.1.0", "0.2.0"])
+def test_old_contract_version_is_not_silently_reinterpreted(version):
     _, p, _, _ = setup_case()
     with pytest.raises(ValueError, match="schema"):
-        replace(p, schema_version="0.1.0")
+        replace(p, schema_version=version)
+
+
+def fixed_case(**changes):
+    m, p, _, bars = setup_case()
+    values = {"taker_fee": "0", "slippage_bps": "0", "funding_complete": True}
+    values.update(changes)
+    c = SimulationConfig(**values)
+    m = replace(m, simulation_config_hash=digest(c))
+    return m, replace(p, manifest_hash=digest(m)), c, bars
+
+
+def test_default_research_is_unleveraged_capital_not_risk_budget():
+    m, p, c, _ = fixed_case()
+    p = replace(p, stop_price="90")
+    result = replay(m, p, c, (Bar(300_000, 600_000, "100", "101", "89", "95"),))
+    assert result.sizing_mode == "FIXED_CAPITAL"
+    assert result.quantity == 1
+    assert result.net_pnl == -10  # deliberate 10% research loss, not a 1% risk budget
+    assert result.net_return == Decimal("-0.1")
+    assert json.loads(canonical(c))["risk_fraction"] is None
+
+
+def test_capital_includes_entry_fee_and_short_does_not_size_at_lower_limit():
+    m, p, c, bars = fixed_case(taker_fee="0.001")
+    result = replay(m, p, c, bars)
+    entry = result.ledger[0]
+    assert result.quantity * entry.price + abs(entry.cashflow) <= m.initial_equity
+    m, p, c, _ = fixed_case()
+    p = replace(p, decision="SHORT", entry_limit="99.5", stop_price="101")
+    result = replay(m, p, c, (Bar(300_000, 600_000, "100", "100.5", "97", "98"),))
+    assert result.quantity == 1
+
+
+def test_capital_reservation_has_separate_units():
+    m, p, c, bars = fixed_case(reserved_capital="20")
+    result = replay(m, p, c, bars)
+    assert result.quantity == Decimal("0.8")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"gross_leverage_cap": "3"},
+        {"exchange_leverage": "3"},
+        {"risk_fraction": "0.01"},
+        {"reserved_notional": "20"},
+    ],
+)
+def test_fixed_capital_rejects_mixed_risk_or_leverage_settings(changes):
+    with pytest.raises(ValueError):
+        SimulationConfig(**changes)
+
+
+def test_global_holding_cap_overrides_plan_without_a_hardcoded_value():
+    m, p, c, bars = fixed_case(maximum_holding_ms=300_000)
+    result = replay(m, p, c, bars)
+    assert result.holding_cap_ms == 300_000
+    assert "HOLDING_CAP" in result.reason_codes
+    assert next(x for x in result.ledger if x.kind == "EXIT_PNL").known_at_ms == 600_000
+    m, p, c, bars = fixed_case()
+    result = replay(m, p, c, bars)
+    assert result.holding_cap_ms == p.hold_ms
+    assert "TARGET" in result.reason_codes
+
+
+def test_global_holding_cap_must_be_positive_and_bar_aligned():
+    with pytest.raises(ValueError):
+        SimulationConfig(maximum_holding_ms=0)
+    m, p, c, bars = fixed_case(maximum_holding_ms=100_001)
+    with pytest.raises(ValueError, match="align"):
+        replay(m, p, c, bars)
