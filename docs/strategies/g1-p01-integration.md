@@ -34,7 +34,7 @@
 
 ## 4. 数据/界面交接与完成门槛
 
-Claude 负责 Issue #12 数据、ccxt、本地存储及 `docs/data/schema.md`，Codex只接读取层，不另写下载器；Claude 后续接GUI。打包已加 validation_core，本轮插件包再加入 validation_strategies。
+Claude 负责 Issue #12 数据、本地存储及 `docs/data/schema.md`；他已记录当前改用币安公开历史归档，交易步长等规则待补。Codex只接读取层，不另写下载器；Claude 后续接GUI。打包已加 validation_core，本轮插件包再加入 validation_strategies。
 
 已做的真实文件冒烟：Binance 2024-01-01 BTCUSDT 5m 成交和mark日归档各288根，官方CHECKSUM通过。只验证文件格式，不运行策略或给收益结论；该日期已被查看，不作为大模型从未见过的最终集。字段注意事项已交接 Issue #12。下载原型未提交入核心。
 
