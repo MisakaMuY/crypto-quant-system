@@ -1,0 +1,1 @@
+{"contract_size":"1","exchange_leverage":"1","funding_complete":false,"gross_leverage_cap":"1","margin_mode":"ISOLATED","maximum_holding_ms":null,"minimum_notional":"5","minimum_quantity":"0.001","quantity_step":"0.001","reserved_capital":"0","reserved_notional":"0","risk_fraction":null,"sizing_mode":"FIXED_CAPITAL","slippage_bps":"2","taker_fee":"0.0005"}

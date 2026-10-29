@@ -49,6 +49,8 @@ python -m validation_core run-local --case research-runs/case-001/input --frozen
 
 上述request/config/parameters文件须由调用者先准备，命令不会猜真实市场规则或自动下载。Claude原先本机下载验收是1m/1h；P01须另有5m窗口，不能把已有其他周期当作满足条件。空历史会明确失败，不偷偷下载或重采样。
 
+已提交一个固定TRAIN工程案例的完整输入和命令，见 [首次冒烟状态](first-local-smoke-status.md)。本环境下载因DNS失败，尚无真实回放结果；该例不能作为封存最终集或策略成绩。
+
 ## 产物与哈希
 
 准备目录：request.json、config.json、history.json、trade.json、mark.json、funding-unpriced.json、manifest.json、LocalDataReceipt.json。history是T前最终bar；trade/mark是评估流，二者独立，mark的volume固定null。来源SHA256对应实际写出的规范化JSON字节，包括末尾换行，不冒充原始ZIP哈希。
