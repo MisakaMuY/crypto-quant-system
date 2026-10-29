@@ -160,6 +160,9 @@ class FrozenPlan:
     target_r: Decimal | None
     trigger: str | None
     trigger_price: Decimal | None
+    failure_close_price: Decimal | None = None
+    stagnation_ms: int | None = None
+    stagnation_min_r: Decimal | None = None
     strength_score: Decimal | None = None
     expected_return: Decimal | None = None
     expected_loss: Decimal | None = None
@@ -187,12 +190,25 @@ class FrozenPlan:
             raise ValueError("Reason required, including NO_TRADE")
         for reason in self.reason_codes:
             required(reason)
-        for name in ("entry_limit", "stop_price", "target_r", "trigger_price"):
+        for name in (
+            "entry_limit",
+            "stop_price",
+            "target_r",
+            "trigger_price",
+            "failure_close_price",
+            "stagnation_min_r",
+        ):
             v = getattr(self, name)
             if v is not None:
                 object.__setattr__(self, name, decimal(v))
                 if getattr(self, name) <= 0:
                     raise ValueError(f"{name} must be positive")
+        if (self.stagnation_ms is None) != (self.stagnation_min_r is None):
+            raise ValueError("Stagnation duration and R threshold must be paired")
+        if self.stagnation_ms is not None:
+            integer(self.stagnation_ms, "stagnation_ms")
+            if not 0 < self.stagnation_ms <= self.hold_ms:
+                raise ValueError("Stagnation duration must be positive and <= hold_ms")
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError("Unknown schema version")
         # This first version has no calibration artifact; never invent forecasts.

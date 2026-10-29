@@ -1,6 +1,8 @@
-# 历史验证核心与 JSON 合同 v0.1
+# 历史验证核心与 JSON 合同 v0.2
 
 【Codex】关联 Issue #5。范围：第一阶段的单案例离线研究核心与接口。它不是已通过准入的策略，也不是 Binance 撮合、强平或实盘系统。
+
+相对 PR #8 首提交的增量：增加三项可选退出字段，支持“限定时间内未曾达到指定 R”的停滞退出及收盘结构失效退出。合同版本更新为 0.2.0；不静默读取旧 0.1.0 计划。旧文件原样保存，若重跑需登记新代码/合同和实验版本，不能覆盖旧预测。
 
 ## 1. 本轮已做与边界
 
@@ -32,7 +34,7 @@ python -m validation_core run --frozen .\input\frozen.json --config .\input\conf
 
 ## 3. 共同编码约定
 
-- 所有文件为 UTF-8 JSON。字段名大小写固定，合同版本为 `0.1.0`，版本改变时消费者必须明确适配。
+- 所有文件为 UTF-8 JSON。字段名大小写固定，合同版本为 `0.2.0`，版本改变时消费者必须明确适配。
 - `decimal` 在 JSON 中是有限十进制**字符串**，例如 `"100"`、`"0.01"`，不接受浮点数、NaN、Infinity 或布尔值；整数时间戳才使用 JSON number。
 - 时间是 UTC Unix epoch 毫秒整数。区间左闭右开。`known_at_ms` 表示数据可知/事件确认时刻，不把 bar 内某个未知成交时刻伪装成精确时间。
 - `null` 必须是 JSON null，不是 `"null"`、0、空字符串或“待定”。三项未校准预测字段在本版本强制为 null。
@@ -46,7 +48,7 @@ python -m validation_core run --frozen .\input\frozen.json --config .\input\conf
 
 | 字段 | JSON 类型 | 含义 |
 |---|---|---|
-| schema_version | string | 固定 `0.1.0` |
+| schema_version | string | 固定 `0.2.0` |
 | run_id | string | 不重复的运行标识 |
 | generation | integer | 非负代号；不能单靠代号判断盲测 |
 | seed | integer | 非负抽样种子，当前保留供批处理使用 |
@@ -94,6 +96,9 @@ SourceRef：
 | target_r | decimal or null | 正价格 R 倍数；R 用实际模型入场价与初始 stop 的距离 |
 | trigger | string enum or null | CLOSE_ABOVE / CLOSE_BELOW；即时或不交易必须为 null |
 | trigger_price | decimal or null | 条件模式比较价格；与 trigger 配套 |
+| failure_close_price | decimal or null | 收盘结构失效阈值；多头收盘低于、空头高于它时在下一开盘退出；null 表示不启用 |
+| stagnation_ms | integer or null | 入场后观察有利波动的时限，正数且不大于 hold_ms，与 stagnation_min_r 成对提供 |
+| stagnation_min_r | decimal or null | 从入场起曾达到的最大有利 R 阈值；时限达到但历史最大值仍严格小于它才在下一开盘退出 |
 | strength_score | null | 本版没有校准工件，不发明推荐度或盈利概率 |
 | expected_return | null | 未校准预测收益率；不使用当前评估结果回填 |
 | expected_loss | null | 未校准预测损失率；不把风险预算当预测损失 |
@@ -229,6 +234,7 @@ FundingEvent 输入（独立数组）：
 - 仅模拟一次完整数量成交。没有盘口排队、部分成交、原生保护单原子性或交易所成交保证。当前限价是价格门禁，不能把一次开盘模型成交称为真实 IOC 证明。
 - 同 bar 止盈止损默认 stop-first 并显式标记。mark 触发与成交价分属不同序列：若无法定位 mark 触发对应成交价，用整根成交 bar 不利极值作保守压力近似，并标 CROSS_PRICE_PATH_UNCERTAIN_WORST_BAR_FILL；绝不称其真实成交。
 - 达到持有时限后在下一开盘退出；需要该退出报价，否则 CENSORED。评估到期同理，不能用看不到的成交价关闭仓位。止损/目标先于到期时按已定模型处理。
+- 可选退出使用已完成 bar：先处理保护止损/目标，再更新入场以来最大有利 R，依次判结构失败、停滞、最大时长；计划在下一开盘退出后不因下一根行情好转而撤销。曾达到阈值即保留记忆，不用当前浮盈替代历史最大有利波动。首版 P01 可登记 3600000ms/1R，最大持有 14400000ms；结构阈值由插件在 T 时冻结，不能让核心事后重画 B。
 - 不用 OHLC 推断强平、账户档位和真实保证金引擎。极端跳变、负权益等结果不能直接解释为真实逐仓账户结算。此模型只用于早期研究程序验收，不满足策略准入所需的完整回测证明。
 - 滑点情景是冻结意图后的成本压力比较；不是调参集，也不是盈利概率。多模式、不同资金口径、不同样本分区以后分别报告。
 

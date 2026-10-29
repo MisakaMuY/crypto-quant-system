@@ -368,3 +368,97 @@ def test_strict_input_fields():
     data["unknown_field"] = True
     with pytest.raises(ValueError, match="Exact fields"):
         RunManifest.from_dict(data)
+
+
+def test_no_follow_through_exits_at_next_open_not_signal_close():
+    m, p, c, bars = setup_case()
+    p = replace(p, stagnation_ms=300_000, stagnation_min_r="1")
+    result = replay(m, p, c, bars)
+    assert "NO_FOLLOW_THROUGH" in result.reason_codes
+    exit_event = next(x for x in result.ledger if x.kind == "EXIT_PNL")
+    assert exit_event.known_at_ms == 600_000
+    assert exit_event.price == bars[1].open
+
+
+def test_reaching_one_r_once_survives_later_pullback():
+    m, p, c, _ = setup_case()
+    p = replace(p, stagnation_ms=300_000, stagnation_min_r="1")
+    bars = (
+        Bar(300_000, 600_000, "100", "101", "99.5", "100"),
+        Bar(600_000, 900_000, "100", "100.5", "99.5", "100"),
+        Bar(900_000, 1_200_000, "100", "100.5", "99.5", "100"),
+    )
+    result = replay(m, p, c, bars)
+    assert "NO_FOLLOW_THROUGH" not in result.reason_codes
+    assert "TIME_EXIT" in result.reason_codes
+
+
+def test_structure_failure_uses_frozen_threshold_and_next_open():
+    m, p, c, _ = setup_case()
+    p = replace(p, failure_close_price="99.8")
+    bars = (
+        Bar(300_000, 600_000, "100", "100.3", "99.5", "99.7"),
+        Bar(600_000, 900_000, "100.4", "100.5", "100", "100.2"),
+    )
+    result = replay(m, p, c, bars)
+    assert "STRUCTURE_FAILED" in result.reason_codes
+    assert next(x for x in result.ledger if x.kind == "EXIT_PNL").price == Decimal("100.4")
+
+
+def test_short_structure_failure_is_mirrored():
+    m, p, c, _ = setup_case()
+    p = replace(
+        p, decision="SHORT", entry_limit="99.5", stop_price="101", failure_close_price="100.2"
+    )
+    bars = (
+        Bar(300_000, 600_000, "100", "100.5", "99.7", "100.3"),
+        Bar(600_000, 900_000, "100.4", "100.5", "100", "100.2"),
+    )
+    result = replay(m, p, c, bars)
+    assert "STRUCTURE_FAILED" in result.reason_codes
+
+
+def test_target_precedes_close_based_invalidation():
+    m, p, c, _ = setup_case()
+    p = replace(p, failure_close_price="99.8")
+    result = replay(m, p, c, (Bar(300_000, 600_000, "100", "103", "99.5", "99.7"),))
+    assert "TARGET" in result.reason_codes
+    assert "STRUCTURE_FAILED" not in result.reason_codes
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"stagnation_ms": 300_000},
+        {"stagnation_ms": 0, "stagnation_min_r": "1"},
+        {"stagnation_ms": 900_000, "stagnation_min_r": "1"},
+    ],
+)
+def test_stagnation_pair_and_duration_validation(changes):
+    _, p, _, _ = setup_case()
+    with pytest.raises(ValueError):
+        replace(p, **changes)
+
+
+def test_p01_one_hour_no_progress_is_twelve_completed_five_minute_bars():
+    m, p, c, _ = setup_case()
+    m = replace(m, evaluation_end_ms=18_000_000)
+    p = replace(
+        p,
+        manifest_hash=digest(m),
+        hold_ms=14_400_000,
+        stagnation_ms=3_600_000,
+        stagnation_min_r="1",
+    )
+    bars = tuple(
+        Bar(i * 300_000, (i + 1) * 300_000, "100", "100.5", "99.5", "100") for i in range(1, 14)
+    )
+    result = replay(m, p, c, bars)
+    assert "NO_FOLLOW_THROUGH" in result.reason_codes
+    assert next(x for x in result.ledger if x.kind == "EXIT_PNL").known_at_ms == 3_900_000
+
+
+def test_old_contract_version_is_not_silently_reinterpreted():
+    _, p, _, _ = setup_case()
+    with pytest.raises(ValueError, match="schema"):
+        replace(p, schema_version="0.1.0")

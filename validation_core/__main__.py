@@ -146,7 +146,7 @@ def demo(root: Path) -> dict:
         1_200_000,
         "TRAIN",
         "100",
-        "core-v0.1",
+        "core-v0.2",
         digest(config),
         refs,
     )

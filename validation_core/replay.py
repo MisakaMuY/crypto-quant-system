@@ -155,7 +155,8 @@ def replay(
     pending = plan.mode == "IMMEDIATE"
     direction = ONE if plan.decision == "LONG" else -ONE
     target = ZERO
-    pending_exit = False
+    pending_exit_reason: str | None = None
+    maximum_favorable_r = ZERO
 
     def result(status: str, reason: str, ending: Decimal | None = None) -> ReplayResult:
         modeled = (ending / manifest.initial_equity - ONE) if ending is not None else None
@@ -227,8 +228,8 @@ def replay(
         ):
             return result("INCOMPLETE_DATA", "DATA_GAP_OR_ORDER_ERROR")
         expected_start = bar.end_ms
-        if quantity and (pending_exit or bar.start_ms >= manifest.evaluation_end_ms):
-            return close(bar.open, bar.start_ms, bar.start_ms, "TIME_EXIT")
+        if quantity and (pending_exit_reason or bar.start_ms >= manifest.evaluation_end_ms):
+            return close(bar.open, bar.start_ms, bar.start_ms, pending_exit_reason or "TIME_EXIT")
         if not quantity and bar.start_ms >= plan.valid_until_ms:
             complete = True
             return result("EXPIRED", "ENTRY_EXPIRED", manifest.initial_equity)
@@ -308,5 +309,19 @@ def replay(
             return close(price, bar.start_ms, bar.end_ms, "STOP")
         if target_hit:
             return close(target, bar.start_ms, bar.end_ms, "TARGET")
-        pending_exit = bar.end_ms - entry_at >= plan.hold_ms
+        favorable = bar.high - entry if direction > ZERO else entry - bar.low
+        maximum_favorable_r = max(maximum_favorable_r, favorable / abs(entry - plan.stop_price))
+        if (
+            plan.failure_close_price is not None
+            and direction * (bar.close - plan.failure_close_price) < ZERO
+        ):
+            pending_exit_reason = "STRUCTURE_FAILED"
+        elif (
+            plan.stagnation_ms is not None
+            and bar.end_ms - entry_at >= plan.stagnation_ms
+            and maximum_favorable_r < plan.stagnation_min_r
+        ):
+            pending_exit_reason = "NO_FOLLOW_THROUGH"
+        elif bar.end_ms - entry_at >= plan.hold_ms:
+            pending_exit_reason = "TIME_EXIT"
     return result("CENSORED", "INSUFFICIENT_FUTURE_OR_EXIT_QUOTE")
