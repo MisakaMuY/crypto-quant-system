@@ -85,6 +85,8 @@ G1 的宏观用途仅是事先登记的事件暂停窗口。当前可选 P01 仅
 
 可选本地桥接归档会再附 `LocalDataReceipt.json`，其字节哈希也进入PluginReceipt.files并校验；旧五文件归档兼容。字段和三步命令见 [本地数据桥接](local-data-bridge-v0.1.md)。
 
+当前本地新案例使用 [桥接0.2成本配置](venue-cost-config-v0.2.md)：行情来源、目标交易所、费用/资金费情景分开保存，旧0.1归档仍兼容；插件协议本身不变。
+
 命令行使用已规范化的本地 JSON，不涉及数据下载或尚未公布的 parquet 列名：
 
 ```bash

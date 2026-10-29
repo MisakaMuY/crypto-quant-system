@@ -2,6 +2,8 @@
 
 【Codex】关联 #11 / PR #14；读取已合并数据 PR #13 的 schema v0.1。实现仅在 validation_core，未改 Claude 的 data 模块，不下载、不联网、不直接读 parquet。
 
+版本提示：本页保留0.1冻结档案的说明。新增生成已升级为 [0.2交易所与费用输入配置](venue-cost-config-v0.2.md)，旧档案继续按0.1解释，不补写交易所标签。
+
 ## 可用范围
 
 先完成一个固定5m、100 USDT初始本金、无杠杆的独立P01案例。接口调用 `data.load_klines(..., kind="trade"|"mark", store_dir=...)` 与 `data.load_funding(...)`。Windows 可显式传 `--store-dir D:/crypto-quant-data`；不传时交给数据模块读取本地配置。该路径不写入代码或公开仓库。

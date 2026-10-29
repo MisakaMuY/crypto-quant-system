@@ -24,11 +24,13 @@ from validation_core.contracts import (
     digest,
     load_frozen,
 )
+from validation_core.costs import DEFAULT_COST_PROFILE, VenueCostProfile, validate_funding_inputs
 from validation_core.plugins import generate_frozen_plan, verify_plugin_archive
-from validation_core.replay import SimulationConfig
+from validation_core.replay import FundingEvent, SimulationConfig
 
 INTERVAL_MS = 300_000
 AVAILABILITY_MODEL = "BAR_CLOSE_ASSUMED"
+BRIDGE_VERSION = "0.2.0"
 LIMITATIONS = (
     "HISTORICAL_BAR_AVAILABILITY_ASSUMED_AT_CLOSE",
     "UPSTREAM_FLOAT64_PRECISION_NOT_RECOVERABLE",
@@ -38,6 +40,13 @@ LIMITATIONS = (
     "EXCHANGE_RULES_UNVERIFIED_CONFIG_IS_RESEARCH_ASSUMPTION",
     "NO_STRATEGY_ADMISSION",
 )
+
+
+def profile_limitations(profile: VenueCostProfile) -> tuple[str, ...]:
+    base = LIMITATIONS
+    if profile.funding_mode == "EXPLICIT_EVENTS":
+        base = tuple(x for x in base if x != "FUNDING_SETTLEMENT_MARK_UNAVAILABLE")
+    return (*base, *profile.labels())
 
 
 @dataclass(frozen=True)
@@ -166,12 +175,19 @@ def prepare_local_case(
     output: Path,
     store_dir: Path | None = None,
     data_api: Any = None,
+    cost_profile: VenueCostProfile = DEFAULT_COST_PROFILE,
+    funding_events: tuple[FundingEvent, ...] | None = None,
 ) -> dict:
     """Evaluator prepares datasets before analysis; does not generate a signal."""
     if output.exists():
         raise FileExistsError(output)
     placeholder = (SourceRef("TRADE_OHLCV", "pending://normalization", "0" * 64),)
     request.manifest(config, placeholder)  # validate before any data API call
+    if not isinstance(cost_profile, VenueCostProfile):
+        raise ValueError("Expected VenueCostProfile")
+    validate_funding_inputs(
+        cost_profile, funding_events, request.decision_at_ms, request.evaluation_end_ms
+    )
     if data_api is None:
         import data as data_api
 
@@ -195,12 +211,19 @@ def prepare_local_case(
         "trade.json": trade,
         "mark.json": mark,
         "funding-unpriced.json": observations,
+        "CostProfile.json": cost_profile,
     }
+    if funding_events is not None:
+        payloads["funding.json"] = funding_events
     raw = {name: (canonical(value) + "\n").encode("utf-8") for name, value in payloads.items()}
     sources = tuple(
         SourceRef(kind, name, hashlib.sha256(raw[name]).hexdigest())
         for kind, name in (("TRADE_OHLCV", "trade.json"), ("MARK_OHLC", "mark.json"))
     )
+    if funding_events is not None:
+        sources += (
+            SourceRef("FUNDING", "funding.json", hashlib.sha256(raw["funding.json"]).hexdigest()),
+        )
     manifest = request.manifest(config, sources)
     raw["manifest.json"] = (canonical(manifest) + "\n").encode("utf-8")
     quality = {
@@ -208,10 +231,13 @@ def prepare_local_case(
         "present_bars": {"history": len(history), "trade": len(trade), "mark": len(mark)},
         "unpriced_funding_events": len(observations),
         "funding_complete": False,
-        "limitations": LIMITATIONS,
+        "limitations": profile_limitations(cost_profile),
+        "cost_profile": json.loads(canonical(cost_profile)),
+        "explicit_funding_input_events": len(funding_events or ()),
+        "raw_funding_observations_venue": "BINANCE_USDM",
     }
     receipt = {
-        "bridge_version": "0.1.0",
+        "bridge_version": BRIDGE_VERSION,
         "manifest_hash": digest(manifest),
         "quality": quality,
         "files": {name: hashlib.sha256(value).hexdigest() for name, value in raw.items()},
@@ -227,6 +253,13 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
     """Read manifest/history/receipt only: never open a future dataset during planning."""
     raw = (case / "LocalDataReceipt.json").read_bytes()
     receipt = json.loads(raw)
+    if (
+        not isinstance(receipt, dict)
+        or set(receipt) != {"bridge_version", "manifest_hash", "quality", "files"}
+        or not isinstance(receipt["files"], dict)
+        or not isinstance(receipt["quality"], dict)
+    ):
+        raise ValueError("Invalid local data receipt structure")
     names = {
         "request.json",
         "config.json",
@@ -236,12 +269,30 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
         "funding-unpriced.json",
         "manifest.json",
     }
+    version = receipt.get("bridge_version")
+    profile = None
+    if version == BRIDGE_VERSION:
+        name = "CostProfile.json"
+        profile_raw = (case / name).read_bytes()
+        if hashlib.sha256(profile_raw).hexdigest() != receipt["files"].get(name):
+            raise ValueError("Local cost profile changed")
+        values = json.loads(profile_raw)
+        checked_keys(VenueCostProfile, values)
+        profile = VenueCostProfile(**values)
+        names.add(name)
+        if profile.funding_mode == "EXPLICIT_EVENTS":
+            names.add("funding.json")
+        if receipt["quality"].get("cost_profile") != values:
+            raise ValueError("Cost profile labels do not match the input archive")
+        if receipt["quality"].get("raw_funding_observations_venue") != "BINANCE_USDM":
+            raise ValueError("Do not relabel the raw funding observations")
     if (
         set(receipt) != {"bridge_version", "manifest_hash", "quality", "files"}
-        or receipt["bridge_version"] != "0.1.0"
+        or version not in {"0.1.0", BRIDGE_VERSION}
         or set(receipt["files"]) != names
         or receipt["quality"]["funding_complete"] is not False
-        or tuple(receipt["quality"]["limitations"]) != LIMITATIONS
+        or tuple(receipt["quality"]["limitations"])
+        != (profile_limitations(profile) if profile else LIMITATIONS)
     ):
         raise ValueError("Invalid local data receipt")
     for name in ("manifest.json", "history.json", "config.json", "request.json"):
@@ -256,9 +307,11 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
     values = json.loads((case / "request.json").read_bytes())
     checked_keys(LocalCaseRequest, values)
     request = LocalCaseRequest(**values)
+    expected_sources = {("TRADE_OHLCV", "trade.json"), ("MARK_OHLC", "mark.json")}
+    if profile and profile.funding_mode == "EXPLICIT_EVENTS":
+        expected_sources.add(("FUNDING", "funding.json"))
     if (
-        {(s.kind, s.uri) for s in manifest.sources}
-        != {("TRADE_OHLCV", "trade.json"), ("MARK_OHLC", "mark.json")}
+        {(s.kind, s.uri) for s in manifest.sources} != expected_sources
         or request.manifest(config, manifest.sources) != manifest
         or any(receipt["files"][s.uri] != s.sha256 for s in manifest.sources)
     ):
@@ -310,6 +363,9 @@ def run_local_case(case: Path, frozen: Path, output: Path, consumed: Path | None
         case / "trade.json",
         output,
         mark=case / "mark.json",
+        funding_path=case / "funding.json"
+        if any(s.kind == "FUNDING" for s in manifest.sources)
+        else None,
         consumed_path=consumed,
     )
     (output / "LocalDataReceipt.json").write_bytes(receipt)

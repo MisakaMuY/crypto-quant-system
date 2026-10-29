@@ -211,6 +211,8 @@ def main() -> int:
     for name in ("request", "config", "output"):
         local_prepare.add_argument(f"--{name}", type=Path, required=True)
     local_prepare.add_argument("--store-dir", type=Path)
+    local_prepare.add_argument("--cost-profile", type=Path)
+    local_prepare.add_argument("--funding-events", type=Path)
     local_plan = commands.add_parser("plan-local-p01", help="Freeze P01 from local history only")
     for name in ("case", "parameters", "output"):
         local_plan.add_argument(f"--{name}", type=Path, required=True)
@@ -234,17 +236,33 @@ def main() -> int:
         if args.command == "demo":
             result = demo(args.output)
         elif args.command == "prepare-local":
+            from validation_core.costs import DEFAULT_COST_PROFILE, VenueCostProfile
             from validation_core.local_data import LocalCaseRequest, prepare_local_case
 
             values = json.loads(args.request.read_text(encoding="utf-8"))
             checked_keys(LocalCaseRequest, values)
             config_values = json.loads(args.config.read_text(encoding="utf-8"))
             checked_keys(SimulationConfig, config_values)
+            profile = DEFAULT_COST_PROFILE
+            if args.cost_profile is not None:
+                profile_values = json.loads(args.cost_profile.read_text(encoding="utf-8"))
+                checked_keys(VenueCostProfile, profile_values)
+                profile = VenueCostProfile(**profile_values)
+            funding_events = None
+            if args.funding_events is not None:
+                event_values = json.loads(args.funding_events.read_text(encoding="utf-8"))
+                if not isinstance(event_values, list):
+                    raise ValueError("External funding input must be an array")
+                for event in event_values:
+                    checked_keys(FundingEvent, event)
+                funding_events = tuple(FundingEvent(**x) for x in event_values)
             result = prepare_local_case(
                 LocalCaseRequest(**values),
                 SimulationConfig(**config_values),
                 args.output,
                 args.store_dir,
+                cost_profile=profile,
+                funding_events=funding_events,
             )
         elif args.command == "plan-local-p01":
             from validation_core.local_data import plan_local_p01
