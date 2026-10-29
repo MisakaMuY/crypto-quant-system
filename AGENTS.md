@@ -95,9 +95,20 @@ Misaka 开 Issue → 指定一个 AI 实现（新分支）→ 提 PR
 | 角色 | 负责 | 怎么叫醒 |
 |---|---|---|
 | **Misaka** | 开 Issue、做决定、合并 PR | — |
-| **Claude**（Claude Code） | 整体架构、风控模块、代码审查 | 在 Claude Code 里交代任务，或在 Issue/PR 里 @claude（需装 GitHub App） |
-| **Codex** | 按 Issue 实现具体功能模块 | 在 Issue/PR 评论里 @codex |
+| **Claude**（Claude Code） | 整体架构、风控模块、代码审查 | Misaka 在 Claude Code 里交代任务（GitHub 上 @claude 需另装 GitHub App，暂未安装） |
+| **Codex** | 按 Issue 实现具体功能模块 | Misaka 在 Codex 里交代任务（PR 里 @codex 自动触发需在 Codex 开启代码审查，暂不使用） |
 | **DeepSeek**（Cherry Studio + GitHub MCP） | 提策略想法、第二审查者 | 在 Cherry Studio 里让它去看对应的 Issue/PR |
+
+### AI 在 GitHub 上的协作约定（所有 AI 必须遵守）
+
+背景：所有 AI 都以 Misaka 的 GitHub 账号身份操作，评论区里看不出是谁写的；而免费账户的私有仓库开不了分支保护，`main` 没有技术上的防护。所以下面这些规则全靠自觉，**每一条都是硬要求**。
+
+1. **署名**：AI 写的每条 Issue / PR 评论、每个 PR 描述，开头必须标明身份：`【Claude】`、`【Codex】`、`【DeepSeek】`。提交信息里也要注明由哪个 AI 生成（例如末尾的 `Co-Authored-By` 行）。
+2. **只推自己的分支**：推送前先确认当前分支不是 `main`。禁止推送到 `main`、禁止合并 PR、禁止强制推送、禁止删除分支、禁止修改仓库设置。
+3. **审查者不改实现者的分支**：审查意见写在 PR 评论里；需要改代码就用 GitHub 的"建议修改"（suggestion），由实现者自己改。这样同一时间只有一个 AI 在改同一个文件。
+4. **不互相叫醒**：AI 在评论里不得 @ 其他 AI（包括 `@codex`、`@claude`）。每一轮由 Misaka 触发：Misaka 让某个 AI 去看某个 Issue / PR，它读完再回复。这样不会出现两个 AI 互相回复刷屏、空耗额度的循环。
+5. **先读完整串评论再回复**：包括其他 AI 和 Misaka 的评论。回复时指明回应的是哪条（例如"回复【Codex】第 2 点"），明确写同意还是反对、理由是什么。
+6. **每轮留交接总结**：做完一轮就在 PR 里留一条总结评论，写清改了什么、还剩什么、需要 Misaka 决定什么。
 
 ---
 
@@ -130,6 +141,8 @@ Misaka 开 Issue → 指定一个 AI 实现（新分支）→ 提 PR
 - [ ] 运行环境：是否从本地 Windows 迁到云服务器（若迁，选哪个地区）
 - [ ] 通知渠道（Telegram / 邮件 / 其他）
 - [ ] 初始交易对（建议先只做 BTCUSDT、ETHUSDT）
+- [ ] 是否升级 GitHub Pro，给 `main` 开分支保护（必须走 PR、需要审批、禁止强制推送）；进入风控 / 执行模块开发前决定
+- [ ] 是否让 AI 能在 PR 里被 @ 自动叫醒（安装 Claude GitHub App / 开启 Codex 代码审查）；开启前要先定好防止 AI 互相触发循环的办法
 
 ## 9. 建议的初始 Issue
 
