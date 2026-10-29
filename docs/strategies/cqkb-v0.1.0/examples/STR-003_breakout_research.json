@@ -1,0 +1,284 @@
+{
+  "schema_version": "0.1.0",
+  "strategy_id": "STR-003",
+  "name": "P01 加密现货通道放量突破研究例",
+  "version": "0.1.0",
+  "status": "SPECIFIED",
+  "enabled": false,
+  "kind": "alpha",
+  "hypothesis": "趋势方向内的历史通道突破可能延续；当前没有本项目收益证据。",
+  "market": {
+    "asset_class": "CRYPTO",
+    "venue": null,
+    "product": "SPOT",
+    "native_symbol": null,
+    "quote_currency": null,
+    "settlement_currency": null
+  },
+  "data": {
+    "decision_bar": "1h",
+    "decision_clock": "final_bar_receive_time_after_close",
+    "bar_final_required": true,
+    "event_time_storage": "UTC",
+    "user_display_timezone": "Asia/Shanghai",
+    "warmup_bars": 1000,
+    "arrival_policy": "只有receive_time不晚于decision_time的数据可以进入特征；收盘信号不能回填成交。",
+    "feature_inputs": [
+      "最终OHLCV",
+      "产品规则",
+      "执行报价",
+      "费用假设",
+      "账户状态或模拟资金合同"
+    ]
+  },
+  "parameters": {
+    "lookback": {
+      "value": 20,
+      "unit": "bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "atr_period": {
+      "value": 14,
+      "unit": "bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "ema_fast": {
+      "value": 50,
+      "unit": "bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "ema_slow": {
+      "value": 200,
+      "unit": "bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "breakout_buffer": {
+      "value": 0.1,
+      "unit": "ATR_PREVIOUS",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "min_rvol": {
+      "value": 1.5,
+      "unit": "ratio",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "max_extension": {
+      "value": 1.0,
+      "unit": "ATR_PREVIOUS",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "max_signal_range": {
+      "value": 3.0,
+      "unit": "ATR_PREVIOUS",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "max_entry_gap": {
+      "value": 0.25,
+      "unit": "ATR_CURRENT",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "stop_offset": {
+      "value": 1.0,
+      "unit": "ATR_PREVIOUS",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "target": {
+      "value": 2.0,
+      "unit": "R_PRICE",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "time_check": {
+      "value": 12,
+      "unit": "completed_position_bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "max_hold": {
+      "value": 48,
+      "unit": "completed_position_bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    },
+    "cooldown": {
+      "value": 5,
+      "unit": "bars",
+      "role": "ILLUSTRATIVE_NOT_CALIBRATED"
+    }
+  },
+  "features": [
+    {
+      "id": "F01",
+      "expression": "B_t=max(H[t-20:t]); Python右端不含t",
+      "known_at": "t收盘前已知历史bar收到后",
+      "notes": "排除当前bar，冻结于信号时"
+    },
+    {
+      "id": "F02",
+      "expression": "A_prev=RMA14(TR)[t-1]; A_current=RMA14(TR)[t]",
+      "known_at": "分别在t-1、t最终bar收到后",
+      "notes": "突破缓冲、止损用前值；入场价格上限用当前值"
+    },
+    {
+      "id": "F03",
+      "expression": "RVOL_t=V_t/mean(V[t-20:t])",
+      "known_at": "t最终bar收到后",
+      "notes": "分母<=0或缺数据则无效"
+    },
+    {
+      "id": "F04",
+      "expression": "EMA50_t,EMA200_t",
+      "known_at": "t最终bar收到后",
+      "notes": "alpha=2/(n+1)，种子与预热固定"
+    }
+  ],
+  "preconditions": [
+    {
+      "id": "PRE01",
+      "expression": "no_position and no_unresolved_entry_intent and cooldown_complete",
+      "known_at": "决策时已对账状态",
+      "notes": "持有中不重复开仓"
+    },
+    {
+      "id": "PRE02",
+      "expression": "C_t>EMA200_t and EMA50_t>EMA200_t",
+      "known_at": "t最终bar收到后",
+      "notes": "仅趋势过滤"
+    },
+    {
+      "id": "PRE03",
+      "expression": "data_healthy and instrument_active and all_binding_fields_resolved",
+      "known_at": "决策时",
+      "notes": "本例有null绑定项，因此保持禁用"
+    }
+  ],
+  "triggers": [
+    {
+      "id": "TRG01",
+      "expression": "C_t>B_t+0.10*A_prev",
+      "known_at": "t最终bar收到后",
+      "notes": "严格大于"
+    },
+    {
+      "id": "TRG02",
+      "expression": "RVOL_t>=1.5 and C_t-B_t<=1.0*A_prev and H_t-L_t<=3.0*A_prev",
+      "known_at": "t最终bar收到后",
+      "notes": "全部与TRG01同时满足"
+    }
+  ],
+  "cancel_conditions": [
+    {
+      "id": "CAN01",
+      "expression": "next_executable_ask>C_t+0.25*A_current or next_executable_ask<=S+tick_size",
+      "known_at": "下一可执行报价事件",
+      "notes": "S=B_t-A_prev；过度高开或穿过止损就跳过"
+    },
+    {
+      "id": "CAN02",
+      "expression": "data_or_account_unhealthy or signal_expired",
+      "known_at": "提交前",
+      "notes": "bar回测只评估紧邻t+1开盘，不延伸到该bar后面挑最佳价格"
+    }
+  ],
+  "entry": {
+    "earliest_submission": "t收盘消息到达并计算、风控完成之后；历史bar近似从t+1开盘，不承诺能拿到原开盘价",
+    "order_type": "MARKETABLE_LIMIT",
+    "time_in_force": "IOC",
+    "max_acceptable_price": "C_t+0.25*A_current，按产品tick规则保守舍入",
+    "signal_validity": "只在紧邻下一可执行事件评估；未来实测另绑定实际秒数与最大延迟",
+    "partial_fill_policy": "真实成交多少就保护多少；IOC余量取消，不追价补齐",
+    "unknown_order_policy": "按唯一客户端ID查询，未知状态不重发同风险订单"
+  },
+  "exits": [
+    {
+      "id": "EXT01",
+      "expression": "protective_stop=S=B_t-A_prev",
+      "known_at": "入场前冻结；成交后保护真实量",
+      "notes": "触发基准按产品绑定；跳空按真实可得价格"
+    },
+    {
+      "id": "EXT02",
+      "expression": "target=avg_fill_price+2*(avg_fill_price-S)",
+      "known_at": "成交后",
+      "notes": "R_PRICE是毛价差尺度；净R另按初始含成本货币风险"
+    },
+    {
+      "id": "EXT03",
+      "expression": "C_close<B_t-0.1*A_prev",
+      "known_at": "持仓期间最终bar收到后",
+      "notes": "下一可执行事件退出，不回填本根收盘"
+    },
+    {
+      "id": "EXT04",
+      "expression": "after_12_completed_position_bars and MFE_price<1*R_PRICE",
+      "known_at": "第12根完整持仓bar完成后",
+      "notes": "时间退出；保护单始终独立有效"
+    },
+    {
+      "id": "EXT05",
+      "expression": "completed_position_bars>=48 or hard_risk_exit",
+      "known_at": "相应时刻",
+      "notes": "全部平仓对账后冷却5根"
+    }
+  ],
+  "position": {
+    "risk_budget_quote": null,
+    "max_notional_quote": null,
+    "max_positions": 1,
+    "sizing": "q=floor_step(B/(abs(max_acceptable_entry-S)+conservative_roundtrip_cost_per_unit)); 再受资金、深度与组合额度限制",
+    "rounding": "数量向下取整，不因最小额扩大风险",
+    "pyramiding": false
+  },
+  "guardrails": {
+    "tick_size": null,
+    "quantity_step": null,
+    "minimum_notional": null,
+    "fee_rate_one_way": null,
+    "max_data_age_ms": null,
+    "account_position_mode": null,
+    "margin_mode": null,
+    "data_feed_id": null
+  },
+  "exception_policies": [
+    "同时触及目标与止损：细数据裁决，缺数据时报告路径边界并保守stop-first",
+    "交易/撤单响应未知：进入RECONCILE",
+    "保护单拒绝：冻结新增风险并进入无保护敞口处置",
+    "程序重启：先对账，不执行过期信号",
+    "现货基础币手续费会减少可卖数量"
+  ],
+  "future_validation": {
+    "run_status": "NOT_RUN",
+    "module_implemented_here": false,
+    "required_outputs": [
+      "实验ID",
+      "策略与数据版本",
+      "信号及放弃明细",
+      "真实或模拟成交假设",
+      "成本后权益",
+      "回撤与失败分支",
+      "参数敏感性",
+      "样本外说明"
+    ],
+    "baselines": [
+      "BTC或目标资产买入持有",
+      "不加成交量过滤的通道突破",
+      "现金"
+    ]
+  },
+  "review": {
+    "source_ids": [
+      "S01",
+      "S11",
+      "S12"
+    ],
+    "source_role": "方法与平台机制背景；阈值和组合规则为本库示例",
+    "blocking_unknowns": [
+      "交易平台和具体产品未绑定",
+      "模拟/实盘范围未确认",
+      "风险金额与名义上限未知",
+      "费用精度和数据延迟未知",
+      "尚未实现或执行历史验证"
+    ],
+    "reviewed_on": "2026-10-28",
+    "reviewers": [
+      "Codex文档内部结构检查，非独立盈利验证"
+    ]
+  }
+}

@@ -1,0 +1,576 @@
+{
+  "version": "0.1.0",
+  "indicators": [
+    {
+      "id": "I01",
+      "name": "SMA",
+      "definition": "n根C的均值",
+      "interpretation_and_limits": [
+        "趋势方向、动态参考线",
+        "看线条向上就认为下一根上涨"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I02",
+      "name": "EMA",
+      "definition": "αC+(1−α)EMA前值",
+      "interpretation_and_limits": [
+        "均线交叉、回踩过滤",
+        "忽略种子和预热"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I03",
+      "name": "WMA",
+      "definition": "最近n项以1至n递增加权",
+      "interpretation_and_limits": [
+        "强调近期价格",
+        "与EMA信号高度重复仍算独立证据"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I04",
+      "name": "KAMA",
+      "definition": "ER=绝对n期位移/逐期绝对变化和；SC=[ER(α快−α慢)+α慢]^2；KAMA递推",
+      "interpretation_and_limits": [
+        "波动自适应平滑",
+        "ER分母为0未处理；名称等于优势"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I05",
+      "name": "Donchian",
+      "definition": "HH_n、LL_n及中点",
+      "interpretation_and_limits": [
+        "突破和通道退出",
+        "把当前H纳入后检验C>HH，形成逻辑问题"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I06",
+      "name": "线性回归斜率",
+      "definition": "最近n根C对时间OLS；可除以均价或ATR",
+      "interpretation_and_limits": [
+        "趋势强度、通道",
+        "把拟合显著性当作收益可预测性"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I07",
+      "name": "距离均线",
+      "definition": "(C−MA)/ATR 或 C/MA−1",
+      "interpretation_and_limits": [
+        "伸展、回撤、均值回归",
+        "不同价格水平直接比绝对差"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I08",
+      "name": "Ichimoku",
+      "definition": "转换线9期高低中点、基准26期、云A/B及26期绘图位移",
+      "interpretation_and_limits": [
+        "多尺度结构过滤",
+        "把向前/向后绘制的线错当当时可知数据"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I09",
+      "name": "Supertrend",
+      "definition": "中价±kATR，带轨按前值与穿越逻辑递推",
+      "interpretation_and_limits": [
+        "趋势跟踪与退出",
+        "只写上下轨、不写翻转状态机；不同实现混用"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I10",
+      "name": "Parabolic SAR",
+      "definition": "SAR递推、极值点、加速因子与反转约束",
+      "interpretation_and_limits": [
+        "趋势止盈参考",
+        "在震荡期频繁反转，忽略跳空"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I11",
+      "name": "ROC/动量",
+      "definition": "C/C[t−n]−1 或 log差",
+      "interpretation_and_limits": [
+        "过去收益的符号与排序",
+        "股票用一致总回报口径"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I12",
+      "name": "RSI",
+      "definition": "U=max(ΔC,0)，D=max(−ΔC,0)；100−100/(1+RMA(U)/RMA(D))",
+      "interpretation_and_limits": [
+        "上穿阈值、回撤后重新转强",
+        "70/30是约定阈值；超买可持续很久"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I13",
+      "name": "MACD",
+      "definition": "DIF=EMA12−EMA26；DEA=EMA9(DIF)；hist=DIF−DEA",
+      "interpretation_and_limits": [
+        "零轴、交叉、柱体变化",
+        "部分平台柱体乘2，必须说明"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I14",
+      "name": "Stochastic",
+      "definition": "%K=100(C−最低L)/(最高H−最低L)，%D平滑",
+      "interpretation_and_limits": [
+        "从低位重新上穿",
+        "分母0、快慢版本不同"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I15",
+      "name": "StochRSI",
+      "definition": "RSI在最近窗口的相对位置",
+      "interpretation_and_limits": [
+        "动量内的快振荡",
+        "RSI再加工，不是独立数据源"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I16",
+      "name": "CCI",
+      "definition": "(TP−SMA(TP))/(0.015×平均绝对偏差)，TP=(H+L+C)/3",
+      "interpretation_and_limits": [
+        "极值回归、趋势扩展",
+        "平均绝对偏差不是标准差"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I17",
+      "name": "Williams %R",
+      "definition": "−100(HH−C)/(HH−LL)",
+      "interpretation_and_limits": [
+        "区间位置",
+        "与Stochastic高度相关"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I18",
+      "name": "ADX/DMI",
+      "definition": "+DM/-DM按单向最大高低变化；DI=100RMA(DM)/ATR；DX=100",
+      "interpretation_and_limits": [
+        "DI+−DI−",
+        "/(DI++DI−)；ADX=RMA(DX)",
+        "趋势强弱过滤，DI提供方向",
+        "ADX高本身不表示上涨"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I19",
+      "name": "TRIX",
+      "definition": "三重EMA的单期百分比变化",
+      "interpretation_and_limits": [
+        "低频平滑动量",
+        "滞后与长预热"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I20",
+      "name": "多周期背离",
+      "definition": "两个已确认价格极值与指标在对应时点值比较",
+      "interpretation_and_limits": [
+        "价格新低但动量未新低等假设",
+        "不得事后挑最漂亮的两点"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I21",
+      "name": "TR/ATR",
+      "definition": "TR=max(H−L,",
+      "interpretation_and_limits": [
+        "H−C前",
+        ",",
+        "L−C前",
+        ")；ATR=RMA(TR)",
+        "止损距离、仓位、波动伸展",
+        "非概率区间，不保证价格不越界"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I22",
+      "name": "NATR",
+      "definition": "100ATR/C",
+      "interpretation_and_limits": [
+        "跨标的波动比较",
+        "极低价格与异常点影响"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I23",
+      "name": "布林带",
+      "definition": "SMA_n(C)±kσ_n(C)",
+      "interpretation_and_limits": [
+        "挤压、突破、均值回归候选",
+        "±2σ不是一般价格分布的95%预测区间"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I24",
+      "name": "Bandwidth/%B",
+      "definition": "(上−下)/中；(C−下)/(上−下)",
+      "interpretation_and_limits": [
+        "收缩分位、相对带内位置",
+        "中轨0或带宽0时无定义"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I25",
+      "name": "Keltner",
+      "definition": "EMA±kATR，ATR口径固定",
+      "interpretation_and_limits": [
+        "与布林带组合研究波动压缩",
+        "不同库的中心与带宽不同"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I26",
+      "name": "Realized volatility",
+      "definition": "同频log收益平方和开方；或滚动标准差",
+      "interpretation_and_limits": [
+        "波动预测、目标仓位",
+        "平方和与去均值方差不是同一量"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I27",
+      "name": "Parkinson",
+      "definition": "[平均log(H/L)^2/(4ln2)]^0.5",
+      "interpretation_and_limits": [
+        "用区间估计波动",
+        "模型假设与跳空影响，不能适用于非正价"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I28",
+      "name": "Garman Klass",
+      "definition": "均值[0.5log(H/L)^2−(2ln2−1)log(C/O)^2]开方",
+      "interpretation_and_limits": [
+        "OHLC波动估计",
+        "隔夜跳空另建模"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I29",
+      "name": "EWMA波动",
+      "definition": "σ²_t=λσ²前+(1−λ)r²前",
+      "interpretation_and_limits": [
+        "因果波动预测",
+        "λ需验证，不能追逐极低估计不断放大杠杆"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I30",
+      "name": "波动分位",
+      "definition": "当前估计在过去窗口分布的排序",
+      "interpretation_and_limits": [
+        "regime过滤",
+        "分位参考只能用过去样本"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I31",
+      "name": "RVOL",
+      "definition": "V_t/过去n根V均值；股票盘中优先同一时段历史均值",
+      "interpretation_and_limits": [
+        "活跃程度异常",
+        "必然由机构主导"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I32",
+      "name": "OBV",
+      "definition": "依C相对前C的符号累加V",
+      "interpretation_and_limits": [
+        "量价方向关联",
+        "真正净资金流入"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I33",
+      "name": "MFI",
+      "definition": "TP×V按TP涨跌分类，构造正负流比",
+      "interpretation_and_limits": [
+        "价量动量",
+        "账户层面的资金流向"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I34",
+      "name": "CMF",
+      "definition": "Σ[((2C−H−L)/(H−L))V]/ΣV",
+      "interpretation_and_limits": [
+        "收盘位置加权成交量",
+        "主力身份与真实买卖意愿"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I35",
+      "name": "VWAP",
+      "definition": "Σ成交价×成交量/Σ成交量",
+      "interpretation_and_limits": [
+        "交易成本基准、价格相对位置",
+        "全天最终VWAP在开盘时可知"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I36",
+      "name": "AVWAP",
+      "definition": "从事先确定的事件锚点累计VWAP",
+      "interpretation_and_limits": [
+        "事件后平均成交成本代理",
+        "事后挑底部锚点能无偏回测"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I37",
+      "name": "Volume profile",
+      "definition": "指定区间逐笔量按价格桶聚合，POC为最大量桶",
+      "interpretation_and_limits": [
+        "历史成交密集区",
+        "买卖盘实时挂单；仅靠K线可精确还原"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I38",
+      "name": "Delta/CVD",
+      "definition": "主动买量−主动卖量，并按固定起点累加",
+      "interpretation_and_limits": [
+        "成交侵略方向",
+        "所有持仓者的净买入或意图"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I39",
+      "name": "OBI",
+      "definition": "(Σ买盘量−Σ卖盘量)/(Σ买+Σ卖)，给定档位或bps深度",
+      "interpretation_and_limits": [
+        "当前显示流动性不平衡",
+        "显示挂单一定保持或成交"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I40",
+      "name": "OFI",
+      "definition": "最优买卖价量变化按新增、撤单、报价移动的符号累计",
+      "interpretation_and_limits": [
+        "订单簿事件的供需变化代理",
+        "与CVD相同，或是直接可交易利润"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I41",
+      "name": "Microprice",
+      "definition": "(ask×bid_size+bid×ask_size)/(bid_size+ask_size)",
+      "interpretation_and_limits": [
+        "带队列权重的短时价格代理",
+        "可按此价立即成交"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I42",
+      "name": "OI变化",
+      "definition": "张数、币数或统一名义值的差/收益率",
+      "interpretation_and_limits": [
+        "未平仓合约总量变化",
+        "单独识别新增多头还是新增空头"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I43",
+      "name": "Funding",
+      "definition": "分预测费率与实际结算费率，带结算间隔",
+      "interpretation_and_limits": [
+        "持仓成本、拥挤代理",
+        "固定每8小时或下一次确定不变"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I44",
+      "name": "Basis",
+      "definition": "F/S−1；到期年化近似(F/S−1)365/d",
+      "interpretation_and_limits": [
+        "期限价差、carry",
+        "永续必然在某日期收敛"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I45",
+      "name": "清算与链上流",
+      "definition": "实际事件、覆盖平台、确认块、标签版本",
+      "interpretation_and_limits": [
+        "压力与流动性事件代理",
+        "清算地图给出真实全部止损；转账必然卖出"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I46",
+      "name": "z-score",
+      "definition": "(x−μ历史)/σ历史",
+      "interpretation_and_limits": [
+        "历史窗口与当前值是否排除；稳健中位数版本另命名"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I47",
+      "name": "对冲残差",
+      "definition": "y−α−βx",
+      "interpretation_and_limits": [
+        "价格还是log价格、估计窗口、β更新时间"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I48",
+      "name": "Beta/相关性",
+      "definition": "Cov(r资产,r基准)/Var(r基准)；相关系数",
+      "interpretation_and_limits": [
+        "相关高不等于价差均值回复，滚动估计误差"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I49",
+      "name": "横截面排名",
+      "definition": "同时可交易标的按信号排名",
+      "interpretation_and_limits": [
+        "当时成分、缺失值、行业/市值中性化"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I50",
+      "name": "IC与RankIC",
+      "definition": "因子与未来收益的截面相关",
+      "interpretation_and_limits": [
+        "标签时距、同日可知性、交易成本并未包含"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I51",
+      "name": "隐含波动率及Greeks",
+      "definition": "报价反解模型IV，Delta/Gamma/Vega/Theta等",
+      "interpretation_and_limits": [
+        "模型、利率、股息、行权方式、报价质量"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    },
+    {
+      "id": "I52",
+      "name": "深度与预估冲击",
+      "definition": "给定目标量逐档吃单的加权价与中价差",
+      "interpretation_and_limits": [
+        "撤单、延迟和隐藏量，静态深度不保证未来可得"
+      ],
+      "canonical_file": "02_indicators_and_features.md",
+      "validation": "FORMULA_REFERENCE_NOT_ALPHA_EVIDENCE"
+    }
+  ]
+}

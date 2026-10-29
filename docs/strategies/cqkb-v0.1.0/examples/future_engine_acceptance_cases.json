@@ -1,0 +1,253 @@
+{
+  "purpose": "未来引擎验收场景规格；本轮未运行交易或历史引擎",
+  "all_values": "SYNTHETIC",
+  "run_status": "NOT_EXECUTED",
+  "cases": [
+    {
+      "id": "CASE-001",
+      "playbook": "P01",
+      "title": "收盘突破但量不足",
+      "inputs": {
+        "B": 100,
+        "A_prev": 2,
+        "C": 100.8,
+        "RVOL": 1.1
+      },
+      "expected": "不触发TRG02"
+    },
+    {
+      "id": "CASE-002",
+      "playbook": "P01",
+      "title": "突破条件满足但所有执行绑定仍为null",
+      "inputs": {
+        "B": 100,
+        "A_prev": 2,
+        "C": 100.8,
+        "RVOL": 1.8
+      },
+      "expected": "可记录研究信号，保持DISABLED，不提交订单"
+    },
+    {
+      "id": "CASE-003",
+      "playbook": "P01",
+      "title": "假设未来测试已完成绑定，下一ask过高",
+      "inputs": {
+        "C": 100.8,
+        "A_current": 2,
+        "ask": 101.5
+      },
+      "expected": "最高价101.3，SKIP_GAP，不追"
+    },
+    {
+      "id": "CASE-004",
+      "playbook": "P01",
+      "title": "下一ask低于冻结止损",
+      "inputs": {
+        "B": 100,
+        "A_prev": 2,
+        "ask": 97.9
+      },
+      "expected": "S=98，拒绝新单"
+    },
+    {
+      "id": "CASE-005",
+      "playbook": "P01",
+      "title": "当前H被错误加入突破参考",
+      "inputs": {
+        "current_H": 102,
+        "historical_HH": 100
+      },
+      "expected": "因果检查拒绝该实现"
+    },
+    {
+      "id": "CASE-006",
+      "playbook": "P01",
+      "title": "同一bar触止盈止损，缺更细数据",
+      "inputs": {
+        "high_hits_target": true,
+        "low_hits_stop": true
+      },
+      "expected": "路径不确定；报告边界，保守stop-first"
+    },
+    {
+      "id": "CASE-007",
+      "playbook": "P01",
+      "title": "保护跳空",
+      "inputs": {
+        "stop": 98,
+        "next_bid": 95
+      },
+      "expected": "不按98保证成交，应按可得执行价格与量建模"
+    },
+    {
+      "id": "CASE-008",
+      "playbook": "P20",
+      "title": "10单位计划只成3",
+      "inputs": {
+        "planned": 10,
+        "filled": 3
+      },
+      "expected": "保护3；7仍按订单终态/余量管理"
+    },
+    {
+      "id": "CASE-009",
+      "playbook": "P28",
+      "title": "超时后查询发现已成",
+      "inputs": {
+        "timeout": true,
+        "query_filled": 10
+      },
+      "expected": "对账并保护，不重复下单"
+    },
+    {
+      "id": "CASE-010",
+      "playbook": "P28",
+      "title": "撤单成功但带成交量",
+      "inputs": {
+        "state": "CANCELED",
+        "filled": 3
+      },
+      "expected": "保留3单位仓位"
+    },
+    {
+      "id": "CASE-011",
+      "playbook": "P28",
+      "title": "重启发现仓位和在途单",
+      "inputs": {
+        "position": 3,
+        "open_order_remaining": 7
+      },
+      "expected": "重建两者，先对账不重新开10"
+    },
+    {
+      "id": "CASE-012",
+      "playbook": "P21",
+      "title": "美元OI随价格涨而张数不变",
+      "inputs": {
+        "contracts_change": 0,
+        "usd_oi_change": 0.08
+      },
+      "expected": "不能判为真实OI张数扩张"
+    },
+    {
+      "id": "CASE-013",
+      "playbook": "P22",
+      "title": "费率极高但价格持续上涨",
+      "inputs": {
+        "funding_extreme": true,
+        "structure_break": false
+      },
+      "expected": "观察不做空"
+    },
+    {
+      "id": "CASE-014",
+      "playbook": "P23",
+      "title": "第一波后深度继续消失",
+      "inputs": {
+        "shock": true,
+        "depth_recovered": false
+      },
+      "expected": "等待/过期，不自动抄底"
+    },
+    {
+      "id": "CASE-015",
+      "playbook": "P24",
+      "title": "现货确认晚到",
+      "inputs": {
+        "perp_signal_time": "12:00:01Z",
+        "spot_receive_time": "12:00:45Z"
+      },
+      "expected": "超过示例30秒共同确认期限，跳过"
+    },
+    {
+      "id": "CASE-016",
+      "playbook": "P25",
+      "title": "费率结算间隔变化",
+      "inputs": {
+        "old_hours": 8,
+        "new_hours": 1
+      },
+      "expected": "刷新事件表，不按旧周期核算"
+    },
+    {
+      "id": "CASE-017",
+      "playbook": "P25",
+      "title": "预测与实际结算不同",
+      "inputs": {
+        "forecast": 0.001,
+        "realized": -0.0002
+      },
+      "expected": "信号保留预测快照，现金流按实际费率"
+    },
+    {
+      "id": "CASE-018",
+      "playbook": "P26",
+      "title": "单一错误报价模拟脱锚",
+      "inputs": {
+        "venue_a": 0.95,
+        "venue_b": 1.0,
+        "venue_c": 1.0
+      },
+      "expected": "先隔离数据异常，不当两个独立来源确认"
+    },
+    {
+      "id": "CASE-019",
+      "playbook": "P26",
+      "title": "两腿组合遭报价币压力",
+      "inputs": {
+        "spot_long": 1,
+        "perp_short": 1
+      },
+      "expected": "不能无条件只平掉保护腿，统一评估敞口"
+    },
+    {
+      "id": "CASE-020",
+      "playbook": "P27",
+      "title": "币被下架",
+      "inputs": {
+        "listed_in_future": false
+      },
+      "expected": "保留历史币池和真实退出/结算路径"
+    },
+    {
+      "id": "CASE-021",
+      "playbook": "P12",
+      "title": "套利一腿失败",
+      "inputs": {
+        "buy_filled": 1,
+        "sell_filled": 0
+      },
+      "expected": "计入1单位净多和对冲损失，不算无风险完成"
+    },
+    {
+      "id": "CASE-022",
+      "playbook": "P18",
+      "title": "网格小赢但浮亏更大",
+      "inputs": {
+        "realized": 20,
+        "unrealized": -100,
+        "fees": 5
+      },
+      "expected": "总盈亏-85，不能只报+20"
+    },
+    {
+      "id": "CASE-023",
+      "playbook": "P17",
+      "title": "标签尚未结束",
+      "inputs": {
+        "label_end_after_now": true
+      },
+      "expected": "不可用于当前更新"
+    },
+    {
+      "id": "CASE-024",
+      "playbook": "P15",
+      "title": "需要未来两根的枢轴尚未确认",
+      "inputs": {
+        "right_bars_seen": 1,
+        "right_bars_required": 2
+      },
+      "expected": "不可引用该枢轴作为已知结构"
+    }
+  ]
+}
