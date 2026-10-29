@@ -17,6 +17,7 @@ htmlcov/
 # 本地数据与日志（数据目录在 config/data.local.yaml 里另行指定时也不会进仓库）
 data_store/
 config/*.local.yaml
+config/*.local.json
 *.parquet
 *.sqlite
 *.sqlite3

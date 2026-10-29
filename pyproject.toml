@@ -24,7 +24,7 @@ dev = [
 crypto-quant = "app.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["app*", "data*"]
+include = ["app*", "data*", "relay*"]
 
 [tool.ruff]
 line-length = 100
