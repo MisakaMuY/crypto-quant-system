@@ -23,6 +23,11 @@ from validation_core.contracts import (
     guard_new_evaluation,
     load_frozen,
 )
+from validation_core.plugins import (
+    BackgroundObservation,
+    generate_frozen_plan,
+    verify_plugin_archive,
+)
 from validation_core.replay import FundingEvent, SimulationConfig, replay
 from validation_core.sampling import release_final, sample_files
 
@@ -54,6 +59,9 @@ def run_files(
 ) -> dict:
     # The frozen decision is read/validated BEFORE any evaluation market file.
     manifest, plan = load_frozen(frozen)
+    if (frozen.parent / "PluginReceipt.json").exists():
+        if verify_plugin_archive(frozen.parent) != (manifest, plan):
+            raise ValueError("Plugin archive does not match this frozen input")
     data = json.loads(config_path.read_text(encoding="utf-8"))
     checked_keys(SimulationConfig, data)
     config = SimulationConfig(**data)
@@ -192,6 +200,11 @@ def main() -> int:
     for name in ("mark", "funding", "consumed"):
         run.add_argument(f"--{name}", type=Path)
     run.add_argument("--stress-bps", default="2")
+    planning = commands.add_parser("plan-p01", help="Freeze P01 from normalized history only")
+    for name in ("manifest", "history", "parameters", "output"):
+        planning.add_argument(f"--{name}", type=Path, required=True)
+    planning.add_argument("--background", type=Path)
+    planning.add_argument("--last-exit-at-ms", type=int)
     batch = commands.add_parser(
         "sample", help="Freeze seeded research/final metadata, no price reads"
     )
@@ -204,6 +217,34 @@ def main() -> int:
     try:
         if args.command == "demo":
             result = demo(args.output)
+        elif args.command == "plan-p01":
+            from validation_strategies.p01 import P01Plugin
+
+            manifest = RunManifest.from_dict(json.loads(args.manifest.read_text(encoding="utf-8")))
+            history = tuple(Bar(**x) for x in json.loads(args.history.read_text(encoding="utf-8")))
+            parameters = json.loads(args.parameters.read_text(encoding="utf-8"))
+            background = (
+                tuple(
+                    BackgroundObservation(**x)
+                    for x in json.loads(args.background.read_text(encoding="utf-8"))
+                )
+                if args.background
+                else ()
+            )
+            plan = generate_frozen_plan(
+                P01Plugin(),
+                manifest,
+                parameters,
+                history,
+                args.output,
+                background,
+                args.last_exit_at_ms,
+            )
+            result = {
+                "decision": plan.decision,
+                "plan_hash": digest(plan),
+                "output": str(args.output),
+            }
         elif args.command == "sample":
             result = sample_files(args.candidates, args.sampling_config, args.output)
         elif args.command == "release-final":
