@@ -236,10 +236,10 @@ def verify_plugin_archive(output: Path) -> tuple[RunManifest, FrozenPlan]:
         set(receipt) != {"protocol_version", "plan_hash", "files"}
         or receipt["protocol_version"] != PLUGIN_PROTOCOL_VERSION
         or receipt["plan_hash"] != digest(plan)
-        or set(receipt["files"]) != names
+        or set(receipt["files"]) not in (names, names | {"LocalDataReceipt.json"})
     ):
         raise ValueError("Invalid plugin receipt")
-    for name in names:
+    for name in receipt["files"]:
         if hashlib.sha256((output / name).read_bytes()).hexdigest() != receipt["files"][name]:
             raise ValueError("Plugin input archive changed")
     parameters = json.loads((output / "ParameterSet.json").read_text(encoding="utf-8"))

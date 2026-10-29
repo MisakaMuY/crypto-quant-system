@@ -205,6 +205,22 @@ def main() -> int:
         planning.add_argument(f"--{name}", type=Path, required=True)
     planning.add_argument("--background", type=Path)
     planning.add_argument("--last-exit-at-ms", type=int)
+    local_prepare = commands.add_parser(
+        "prepare-local", help="Export a local research case, no download"
+    )
+    for name in ("request", "config", "output"):
+        local_prepare.add_argument(f"--{name}", type=Path, required=True)
+    local_prepare.add_argument("--store-dir", type=Path)
+    local_plan = commands.add_parser("plan-local-p01", help="Freeze P01 from local history only")
+    for name in ("case", "parameters", "output"):
+        local_plan.add_argument(f"--{name}", type=Path, required=True)
+    local_plan.add_argument("--last-exit-at-ms", type=int)
+    local_run = commands.add_parser(
+        "run-local", help="Replay a frozen local case with quality flags"
+    )
+    for name in ("case", "frozen", "output"):
+        local_run.add_argument(f"--{name}", type=Path, required=True)
+    local_run.add_argument("--consumed", type=Path)
     batch = commands.add_parser(
         "sample", help="Freeze seeded research/final metadata, no price reads"
     )
@@ -217,6 +233,32 @@ def main() -> int:
     try:
         if args.command == "demo":
             result = demo(args.output)
+        elif args.command == "prepare-local":
+            from validation_core.local_data import LocalCaseRequest, prepare_local_case
+
+            values = json.loads(args.request.read_text(encoding="utf-8"))
+            checked_keys(LocalCaseRequest, values)
+            config_values = json.loads(args.config.read_text(encoding="utf-8"))
+            checked_keys(SimulationConfig, config_values)
+            result = prepare_local_case(
+                LocalCaseRequest(**values),
+                SimulationConfig(**config_values),
+                args.output,
+                args.store_dir,
+            )
+        elif args.command == "plan-local-p01":
+            from validation_core.local_data import plan_local_p01
+
+            result = plan_local_p01(
+                args.case,
+                json.loads(args.parameters.read_text(encoding="utf-8")),
+                args.output,
+                args.last_exit_at_ms,
+            )
+        elif args.command == "run-local":
+            from validation_core.local_data import run_local_case
+
+            result = run_local_case(args.case, args.frozen, args.output, args.consumed)
         elif args.command == "plan-p01":
             from validation_strategies.p01 import P01Plugin
 
