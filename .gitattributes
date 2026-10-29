@@ -1,0 +1,4 @@
+* text=auto eol=lf
+
+# Codex 知识库按原样字节保存，保证 SHA256SUMS.txt 在任何平台检出后都能校验通过
+docs/strategies/cqkb-v0.1.0/** -text
