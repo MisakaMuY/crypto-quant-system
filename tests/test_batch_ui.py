@@ -35,6 +35,9 @@ def test_default_batch_is_valid_and_covers_watch_entry_and_hold(tmp_path):
         ({"risk_pct": Decimal("2")}, "每笔风险"),
         ({"leverage": 101}, "杠杆"),
         ({"windows_per_symbol": 6}, "每币窗口"),
+        ({"last_month": "2025-03"}, "TRAIN 只能用 2021-01 至 2024-12"),
+        ({"split": "VALIDATION"}, "VALIDATION 只能用 2025-01 至 2025-12"),
+        ({"split": "VALIDATION", "first_month": "2025-01", "last_month": "2026-02"}, "2025-12"),
     ],
 )
 def test_invalid_batches_are_explained(tmp_path, changes, fragment):
@@ -142,6 +145,11 @@ def test_batch_page_lists_reports_without_running(qapp, tmp_path):
     assert page.start_button.isEnabled() and not page.cancel_button.isEnabled()
     assert page.leverage.maximum() == batch.runner.LEVERAGE_MAX and page.leverage.value() == 3
     assert page.table.rowCount() == 6 and "共检验 6 次" in page.summary.text()
+    page.split.setCurrentText("VALIDATION")  # 换切分时月份自动跟着换（决策 0011）
+    assert (page.first_month.text(), page.last_month.text()) == ("2025-01", "2025-12")
+    assert batch.validate(page.batch_input(), NOW) == []
+    page.split.setCurrentText("TRAIN")
+    assert (page.first_month.text(), page.last_month.text()) == ("2021-01", "2024-12")
     assert page.table.item(0, 1).text() == "2024-01-01 00:00"  # 默认按时间先后
     assert "（有成交的 2 个币里 1 个为正）" in page.summary.text()
     assert "盯盘：检验 4 次，成交 3 笔" in page.summary.text()

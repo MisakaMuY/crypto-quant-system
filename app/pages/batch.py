@@ -94,6 +94,7 @@ class BatchPage(QWidget):
         self.last_month = QLineEdit("2024-12")
         self.split = QComboBox()
         self.split.addItems(runner.SPLITS)
+        self.split.currentTextChanged.connect(self._on_split_changed)
         self.count = QSpinBox()
         self.count.setRange(1, 500)
         self.count.setValue(30)
@@ -178,6 +179,13 @@ class BatchPage(QWidget):
         self.log.setPlaceholderText("运行日志")
         layout.addWidget(self.log, 1)
         return card
+
+    def _on_split_changed(self, split: str) -> None:
+        """换切分时把月份范围设成该切分允许的整段（决策 0011）。"""
+        if split in batch.SPLIT_PERIODS:
+            low, high = batch.SPLIT_PERIODS[split]
+            self.first_month.setText(low)
+            self.last_month.setText(high)
 
     def _browse_pool(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择候选池", self.pool.text(), "CSV (*.csv)")

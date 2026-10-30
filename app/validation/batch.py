@@ -14,6 +14,13 @@ from pathlib import Path
 from app.validation import runner
 
 MODES = {"IMMEDIATE": "即时", "CONDITIONAL": "条件", "SCAN": "盯盘"}
+# 决策 0011：训练 / 验证各自只能用自己的时间段；最终考试（2026-01 至 09）不从这里跑。
+# REGRESSION 是在训练期里重测旧窗口。
+SPLIT_PERIODS = {
+    "TRAIN": ("2021-01", "2024-12"),
+    "VALIDATION": ("2025-01", "2025-12"),
+    "REGRESSION": ("2021-01", "2024-12"),
+}
 ENTRY_PLUS_HOLD_HOURS = 5  # 条件模式等 1 小时 + 最长持有 4 小时，向上取整
 MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
 PROGRESS = re.compile(r"PROGRESS (\d+)/(\d+)")
@@ -61,6 +68,10 @@ def validate(b: BatchInput, now: datetime | None = None) -> list[str]:
         errors.append("起始月份不能晚于结束月份")
     elif b.last_month >= f"{now:%Y-%m}":
         errors.append("结束月份必须早于本月（数据只到上个完整月份）")
+    elif b.split in SPLIT_PERIODS:
+        low, high = SPLIT_PERIODS[b.split]
+        if not low <= b.first_month <= b.last_month <= high:
+            errors.append(f"{b.split} 只能用 {low} 至 {high} 的数据（决策 0011）")
     if b.split not in runner.SPLITS:
         errors.append(f"数据切分只能是 {' / '.join(runner.SPLITS)}")
     if not 1 <= b.count <= 500 or not 1 <= b.windows_per_symbol <= 5:
