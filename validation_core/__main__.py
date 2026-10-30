@@ -232,6 +232,12 @@ def main() -> int:
         sample_generation.add_argument(f"--{name}", type=int, default=default)
     sample_generation.add_argument("--code-version", required=True)
     sample_generation.add_argument("--universe-source", required=True)
+    sample_generation.add_argument("--windows-per-symbol", type=int, default=1)
+    sample_generation.add_argument(
+        "--modes", nargs="+", default=["IMMEDIATE", "CONDITIONAL"],
+        choices=["IMMEDIATE", "CONDITIONAL", "SCAN"],
+    )  # fmt: skip
+    sample_generation.add_argument("--scan-hours", type=int, help="SCAN watch length (frozen)")
     from_pool = commands.add_parser(
         "pool-candidates", help="Point-in-time candidate windows from the monthly coin pool"
     )
@@ -317,6 +323,9 @@ def main() -> int:
                 read_json(args.config),
                 read_json(args.cost_profile),
                 args.universe_source,
+                args.windows_per_symbol,
+                tuple(args.modes),
+                args.scan_hours * 3_600_000 if args.scan_hours is not None else None,
             )
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")
