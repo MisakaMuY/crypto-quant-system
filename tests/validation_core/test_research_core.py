@@ -143,12 +143,34 @@ def test_never_triggered_is_reported_not_deleted():
     assert result.status == "EXPIRED" and result.quantity == 0
 
 
-def test_no_trade_is_frozen_even_without_future():
+@pytest.mark.parametrize("funding_complete", [False, True])
+@pytest.mark.parametrize("has_funding_source", [False, True])
+def test_no_trade_is_frozen_even_without_future(funding_complete, has_funding_source):
     m, p, c, _ = setup_case()
-    p = replace(p, decision="NO_TRADE", entry_limit=None, stop_price=None, target_r=None)
+    c = replace(c, funding_complete=funding_complete)
+    sources = (
+        m.sources if has_funding_source else tuple(s for s in m.sources if s.kind != "FUNDING")
+    )
+    m = replace(m, simulation_config_hash=digest(c), sources=sources)
+    p = replace(
+        p,
+        manifest_hash=digest(m),
+        decision="NO_TRADE",
+        entry_limit=None,
+        stop_price=None,
+        target_r=None,
+    )
     result = replay(m, p, c, ())
-    assert result.status == "NO_TRADE" and result.net_return == 0
+    assert result.status == "NO_TRADE" and result.cost_complete is True
+    assert result.quantity == 0 and result.ledger == ()
+    assert result.ending_equity == result.initial_equity == m.initial_equity
+    assert result.modeled_return == result.net_return == 0
+    assert result.modeled_pnl == result.net_pnl == 0
     assert result.plan_hash == digest(p)
+    assert c.funding_complete is funding_complete
+    assert ("FUNDING" in {source.kind for source in m.sources}) is has_funding_source
+    encoded = json.loads(canonical(result))
+    assert encoded["net_return"] == encoded["net_pnl"] == "0"
 
 
 def test_short_mirror_accounting():
