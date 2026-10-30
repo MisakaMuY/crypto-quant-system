@@ -233,6 +233,14 @@ def _note(row: dict) -> str:
     return plain(meaningful[-1]) if meaningful else ""
 
 
+def report_rows(batch_dir: Path, report: dict) -> list[dict]:
+    """报告行，缺币种时从冻结的批次设置补上（早期报告行里没有 symbol 字段）。"""
+    spec = json.loads((batch_dir / "run" / "GenerationSpec.json").read_text(encoding="utf-8"))
+    symbols = {job["run_id"]: job.get("symbol") for job in spec["jobs"]}
+    return [{**row, "symbol": row.get("symbol") or symbols.get(row["run_id"])} for row in
+            report["rows"]]  # fmt: skip
+
+
 def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
     """把批次报告整理成清单；时间点从冻结的批次设置里取，盈亏从每次检验的结果里取。"""
     run = batch_dir / "run"

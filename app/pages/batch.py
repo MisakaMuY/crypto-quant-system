@@ -84,6 +84,7 @@ class BatchPage(QWidget):
         self.pool = QLineEdit(str(pool) if pool else "")
         browse = QPushButton("选择")
         browse.setObjectName("SecondaryButton")
+        browse.setMinimumWidth(72)
         browse.clicked.connect(self._browse_pool)
         pool_row = QHBoxLayout()
         pool_row.addWidget(self.pool, 1)
@@ -369,7 +370,7 @@ class BatchPage(QWidget):
             self._fill_table()
             return
         self.cases = batch.case_rows(batch_dir, self.report)
-        rows = self.report["rows"]
+        rows = batch.report_rows(batch_dir, self.report)  # 早期报告要补币种，才能按币统计
         symbols = len({c.symbol for c in self.cases})
         errors = sum(r["status"] == "ERROR" for r in rows)
         lines = [
@@ -415,9 +416,11 @@ class BatchPage(QWidget):
                 SortItem(f"{c.r:+.2f}" if c.r is not None else "—", _num(c.r)),
                 SortItem(c.note, c.note),
             )
+            cells[-1].setToolTip(c.note)
             for col, item in enumerate(cells):
                 self.table.setItem(r, col, item)
         self.table.setSortingEnabled(True)
+        self.table.sortItems(1, Qt.SortOrder.AscendingOrder)  # 默认按系统挑的时间先后
         self.table.resizeColumnsToContents()
         self.count_label.setText(f"显示 {len(shown)} / {len(self.cases)} 条")
 

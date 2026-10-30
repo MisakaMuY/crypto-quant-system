@@ -78,7 +78,7 @@ def _report(tmp_path: Path) -> Path:
         run_id = f"case{i}"
         signal = ["RELATIVE_VOLUME_NOT_CONFIRMED"] if mode == "IMMEDIATE" else reasons
         error = {"message": "Unavailable historical data"} if status == "ERROR" else None
-        row = {"run_id": run_id, "symbol": symbol, "mode": mode, "status": status,
+        row = {"run_id": run_id, "mode": mode, "status": status,  # 早期报告没有币种字段
                "decision": decision, "r_multiple": r, "reason_codes": reasons,
                "signal_reasons": signal, "artifact_dir": f"cases/{run_id}",
                "error": error}  # fmt: skip
@@ -119,8 +119,10 @@ def test_case_list_shows_coin_time_judgment_and_result_in_plain_words(tmp_path):
 
 
 def test_summary_is_per_mode_and_clusters_by_coin(tmp_path):
-    report = batch.load_report(_report(tmp_path))
-    by_mode = {s.mode: s for s in batch.summarize(report["rows"])}
+    folder = _report(tmp_path)
+    rows = batch.report_rows(folder, batch.load_report(folder))
+    assert [r["symbol"] for r in rows[:3]] == ["A", "A", "B"]  # 从批次设置补回的币种
+    by_mode = {s.mode: s for s in batch.summarize(rows)}
     scan = by_mode["SCAN"]
     assert scan.cases == 4 and scan.trades == 3 and scan.liquidations == 1
     assert scan.win_rate == Decimal(2) / 3 and scan.mean_r == Decimal(1)
@@ -140,6 +142,8 @@ def test_batch_page_lists_reports_without_running(qapp, tmp_path):
     assert page.start_button.isEnabled() and not page.cancel_button.isEnabled()
     assert page.leverage.maximum() == batch.runner.LEVERAGE_MAX and page.leverage.value() == 3
     assert page.table.rowCount() == 6 and "共检验 6 次" in page.summary.text()
+    assert page.table.item(0, 1).text() == "2024-01-01 00:00"  # 默认按时间先后
+    assert "（有成交的 2 个币里 1 个为正）" in page.summary.text()
     assert "盯盘：检验 4 次，成交 3 笔" in page.summary.text()
     page.show_filter.setCurrentText("只看成交的")
     assert page.table.rowCount() == 3
