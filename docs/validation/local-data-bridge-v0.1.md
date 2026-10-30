@@ -63,7 +63,7 @@ LocalDataReceipt 包含 bridge_version=0.1.0、manifest_hash、files（以上七
 
 结果目录沿用 ReplayResult/GenerationReport，并复制该 LocalDataReceipt 供GUI呈现限制。应使用run-local保持这条展示链路；基础run仍可使用，但不会额外复制本地数据质量说明。任何已有输出目录均拒绝覆盖。
 
-## 暂不提供完整净收益
+## 交易路径暂不提供完整净收益；NO_TRADE 例外
 
 当前数据API未提供以下证据，桥接明确保留限制：
 
@@ -73,7 +73,11 @@ LocalDataReceipt 包含 bridge_version=0.1.0、manifest_hash、files（以上七
 - **资金费结算价**：保留原始毫秒时刻、费率、间隔与settlement_mark=null；不取包含结算时点那根bar的未来收盘当结算价，不向下取整篡改事件先后。空表亦不证明没有资金费。该审计流不传为已定价FundingEvent，不产生资金费现金流。
 - **交易规则**：仍未知，配置中正数不能替代真实步长、最小数量/名义和生效历史证据。
 
-因此config强制资金费不完整；本桥接的净收益/净PnL保持null，模型收益仅含当前可建模部分，不能用于排名、策略准入或宣传。即使目标退出或没有触发，也不会因案例碰巧没有被计入资金费而自动升级为完整成本。
+因此config强制资金费不完整；对于 LONG/SHORT 交易计划，本桥接的净收益/净PnL保持null，模型收益仅含当前可建模部分，不能用于排名、策略准入或宣传。即使目标退出或条件计划没有触发，也不会因案例碰巧没有被计入资金费而自动升级为完整成本。
+
+冻结计划 `decision=NO_TRADE` 是既有设计例外：本案没有建立仓位，quantity="0"、ledger=[]、ending_equity等于initial_equity，modeled_return/net_return/modeled_pnl/net_pnl均为十进制字符串"0"，cost_complete=true。此true只说明本案零持仓现金流确定，不表示资金费数据覆盖完整。config.funding_complete和LocalDataReceipt.quality.funding_complete仍为false，limitations完整保留。
+
+GUI应同时展示NO_TRADE状态、已知零收益及数据限制；不能把这个零记为一次盈利交易，不能把其他状态的null显示为0，也不能为了得到NO_TRADE而忽略数据读取或校验失败。完整字段语义见 [核心合同：NO_TRADE例外](contract-v0.3.md#no_trade-的零现金流例外)。
 
 后续Claude补来源/覆盖/结算价及精度合同后，用新桥接版本接入，不回填已冻结旧案例。第一代30币真实评价、连续多笔账户调度及GUI接线仍是后续工作。
 

@@ -118,8 +118,8 @@ SourceRef：
 | initial_equity | decimal | 本案初始权益 |
 | ending_equity | decimal or null | 已完成案例的模型权益；截尾/数据不全为 null |
 | modeled_return | decimal or null | 模型现金流收益率，可能尚缺资金费/顺序，不等于完整净收益 |
-| net_return | decimal or null | 只有成本覆盖声明完整且无资金费顺序歧义时才有值；比例不是百分数字符串 |
-| cost_complete | boolean | 此模型中是否具备所需资金费覆盖且无已发现的现金流顺序歧义；不表示模型等同实盘 |
+| net_return | decimal or null | 交易路径只有成本覆盖声明完整且无资金费顺序歧义时才有值；NO_TRADE 为已知的零收益，见下文；比例不是百分数字符串 |
+| cost_complete | boolean | 本案所需的模型现金流成本是否可确定；交易路径要求资金费覆盖且无已发现的顺序歧义，NO_TRADE 无持仓成本故为 true；不表示数据源完整或模型等同实盘 |
 | min_notional_skip | boolean | 是否因最小名义跳过；最小数量不足另见 reason_codes |
 | reason_codes | array of string | 结果、跳过、成本缺失、OHLC 路径假设等理由 |
 | ledger | array of LedgerEvent | 费用、退出损益与资金费账本；名义本金不重复当收益 |
@@ -128,6 +128,26 @@ SourceRef：
 | modeled_pnl | decimal or null | 模型盈亏金额（USDT），ending_equity-initial_equity |
 | net_pnl | decimal or null | 完整成本条件满足时的盈亏金额，否则 null |
 | slippage_sensitivity | array of SlippageScenario | 基准滑点及 ±压力 bps 的独立重跑，不是统计置信区间 |
+
+### NO_TRADE 的零现金流例外
+
+冻结计划本身的 `decision=NO_TRADE` 时，本模型未建立仓位，故没有开/平仓手续费、滑点成交损益或持仓资金费现金流。核心明确返回以下值，即使 `SimulationConfig.funding_complete=false` 或 manifest 没有 FUNDING 来源也一样：
+
+| 字段 | NO_TRADE 的值 |
+|---|---|
+| status | `"NO_TRADE"` |
+| quantity | `"0"` |
+| ending_equity | 与 initial_equity 相同 |
+| modeled_return / net_return | 均为 `"0"` |
+| modeled_pnl / net_pnl | 均为 `"0"` |
+| cost_complete | `true` |
+| ledger | `[]` |
+
+这里的 true 仅表示本案没有需要估算的持仓成本，不是资金费覆盖或费用来源已核实。不得据此改写 config 的 funding_complete 或 LocalDataReceipt.quality.funding_complete；原有 limitations、来源标签与冻结哈希全部保留。当前单案例模型不计算与持仓无关的账户维护费或闲置资金收益。
+
+NO_TRADE 必须连同计划与原因保留，并与实际成交数、交易胜率分开统计；已知零收益不构成策略有效或准入证据。这一例外只针对冻结的 NO_TRADE，不能推广到 LONG/SHORT 未触发的 EXPIRED、被拒绝的 REJECTED、CENSORED、INCOMPLETE_DATA 或读取/校验失败。资金费不完整的交易路径继续保持 net_return/net_pnl 为 null；未知值不得补成零。
+
+核心可在没有未来行情元组时返回 NO_TRADE，但文件入口仍按现有流程验证归档、声明的数据文件和哈希；本例外不授权跳过缺文件、来源变更或输入损坏检查。
 
 LedgerEvent：
 
