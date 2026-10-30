@@ -48,3 +48,35 @@ def test_relay_page_renders_columns_without_network(qapp, tmp_path):
     assert page.columns["DeepSeek"].count.text() == "待转达 1"
     assert "审 PR #8" in page.columns["DeepSeek"].copy_text()
     assert page.columns["Claude"].count.text() == "待转达 0"
+
+
+def test_relay_done_items_move_to_history_on_refresh(qapp, tmp_path):
+    from datetime import UTC, datetime
+
+    from app.pages.relay import HistoryDialog, RelayPage
+    from relay.board import Source
+    from relay.state import DoneState
+
+    body = "【Codex】x\n\n### 接下来该谁动\n- → DeepSeek：审 PR #8\n- → DeepSeek：再看 PR #3\n"
+    sources = [Source("https://github.com/o/r/pull/8#c", "PR #8", datetime.now(UTC), body)]
+    state = DoneState(tmp_path / "s.json")
+    page = RelayPage(loader=lambda: sources, state=state)
+    page.apply_sources(sources)
+    column = page.columns["DeepSeek"]
+
+    first = next(d for d in column._directives if d.text == "审 PR #8")
+    column.toggle(first, True)
+    assert column.count.text() == "待转达 1"
+    assert "审 PR #8" in column.visible_texts()  # 勾选后当场不消失
+
+    page.apply_sources(sources)  # 相当于点「刷新」
+    assert column.visible_texts() == ["再看 PR #3"]
+
+    dialog = HistoryDialog(state, page)
+    dialog.unmarked.connect(lambda: page.apply_sources(sources))
+    assert dialog.table.rowCount() == 1 and dialog.table.item(0, 3).text() == "审 PR #8"
+
+    dialog.table.selectRow(0)
+    dialog.undo_selected()
+    assert dialog.table.rowCount() == 0
+    assert sorted(column.visible_texts()) == ["再看 PR #3", "审 PR #8"]  # 取消后回到栏里

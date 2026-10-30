@@ -114,6 +114,31 @@ QScrollBar::add-line, QScrollBar::sub-line {{
     border-radius: 8px;
     padding: 9px 28px;
 }}
+#SecondaryButton {{
+    background: transparent;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 8px 20px;
+}}
+#SecondaryButton:hover {{
+    border-color: {muted};
+}}
+QTableWidget {{
+    background: {card};
+    border: 1px solid {border};
+    border-radius: 8px;
+    gridline-color: {border};
+    selection-background-color: {accent_soft};
+    selection-color: {text};
+}}
+QHeaderView::section {{
+    background: {sidebar};
+    color: {muted};
+    border: none;
+    border-bottom: 1px solid {border};
+    padding: 6px 8px;
+}}
 #PrimaryButton:disabled {{
     background: {border};
     color: {muted};
