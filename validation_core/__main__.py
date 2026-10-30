@@ -1,0 +1,330 @@
+"""Immutable JSON file boundary for an offline, single-case research replay."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from dataclasses import replace
+from pathlib import Path
+
+from validation_core.contracts import (
+    Bar,
+    EvaluationWindow,
+    FrozenPlan,
+    GenerationReport,
+    RunManifest,
+    SourceRef,
+    canonical,
+    checked_keys,
+    decimal,
+    digest,
+    freeze_plan,
+    guard_new_evaluation,
+    load_frozen,
+)
+from validation_core.plugins import (
+    BackgroundObservation,
+    generate_frozen_plan,
+    verify_plugin_archive,
+)
+from validation_core.replay import FundingEvent, SimulationConfig, replay
+from validation_core.sampling import release_final, sample_files
+
+
+def read_source(path: Path | None, kind: str, manifest: RunManifest) -> list:
+    refs = [s for s in manifest.sources if s.kind == kind]
+    if path is None:
+        if refs:
+            raise ValueError(f"Missing file for declared source {kind}")
+        return []
+    raw = path.read_bytes()
+    if len(refs) != 1 or hashlib.sha256(raw).hexdigest() != refs[0].sha256:
+        raise ValueError(f"Source checksum mismatch: {kind}")
+    data = json.loads(raw)
+    if not isinstance(data, list):
+        raise ValueError("Source must be a JSON array")
+    return data
+
+
+def run_files(
+    frozen: Path,
+    config_path: Path,
+    trade: Path,
+    output: Path,
+    mark: Path | None = None,
+    funding_path: Path | None = None,
+    consumed_path: Path | None = None,
+    stress_bps: str = "2",
+) -> dict:
+    # The frozen decision is read/validated BEFORE any evaluation market file.
+    manifest, plan = load_frozen(frozen)
+    if (frozen.parent / "PluginReceipt.json").exists():
+        if verify_plugin_archive(frozen.parent) != (manifest, plan):
+            raise ValueError("Plugin archive does not match this frozen input")
+    data = json.loads(config_path.read_text(encoding="utf-8"))
+    checked_keys(SimulationConfig, data)
+    config = SimulationConfig(**data)
+    consumed = ()
+    if consumed_path is not None:
+        consumed = tuple(
+            RunManifest.from_dict(x) for x in json.loads(consumed_path.read_text(encoding="utf-8"))
+        )
+    guard_new_evaluation(manifest, consumed)
+    bars = tuple(Bar(**b) for b in read_source(trade, "TRADE_OHLCV", manifest))
+    marks = tuple(Bar(**b) for b in read_source(mark, "MARK_OHLC", manifest))
+    funding = tuple(FundingEvent(**f) for f in read_source(funding_path, "FUNDING", manifest))
+    result = replay(manifest, plan, config, bars, marks, funding)
+    stress = decimal(stress_bps)
+    if stress <= 0:
+        raise ValueError("Stress must be positive")
+    scenarios = []
+    for bps in sorted(
+        {
+            max(decimal(0), config.slippage_bps - stress),
+            config.slippage_bps,
+            config.slippage_bps + stress,
+        }
+    ):
+        scenario_config = replace(config, slippage_bps=bps)
+        scenario_manifest = replace(manifest, simulation_config_hash=digest(scenario_config))
+        scenario_plan = replace(plan, manifest_hash=digest(scenario_manifest))
+        scenario = replay(scenario_manifest, scenario_plan, scenario_config, bars, marks, funding)
+        scenarios.append(
+            {
+                "slippage_bps": str(bps),
+                "status": scenario.status,
+                "modeled_return": scenario.modeled_return,
+                "net_return": scenario.net_return,
+                "config_hash": digest(scenario_config),
+                "origin_plan_hash": digest(plan),
+            }
+        )
+    result = replace(result, slippage_sensitivity=tuple(scenarios))
+    report = GenerationReport(
+        manifest.schema_version,
+        manifest.generation,
+        (manifest.run_id,),
+        manifest.split,
+        (EvaluationWindow(manifest.symbol, manifest.front_start_ms, manifest.evaluation_end_ms),),
+        (plan.case_id,) if manifest.split == "REGRESSION" else (),
+        False,
+        ("SINGLE_CASE_RESEARCH", "NO_STRATEGY_ADMISSION"),
+    )
+    # Exclusive directory creation: an earlier report is never silently replaced.
+    output.mkdir(parents=True, exist_ok=False)
+    for name, payload in (
+        ("RunManifest", manifest),
+        ("FrozenPlan", plan),
+        ("ReplayResult", result),
+        ("GenerationReport", report),
+    ):
+        (output / f"{name}.json").write_text(canonical(payload) + "\n", encoding="utf-8")
+    return {
+        "status": result.status,
+        "output": str(output),
+        "plan_hash": digest(plan),
+        "synthetic_performance_is_not_strategy_evidence": True,
+    }
+
+
+def demo(root: Path) -> dict:
+    """A fixed toy intent, not P01 or an AI prediction, with no network access."""
+    root.mkdir(parents=True, exist_ok=False)
+    config = SimulationConfig(funding_complete=True)
+    # Fixture generator is the evaluator, not an analyst; no empirical blind claim.
+    bars = (
+        Bar(300_000, 600_000, "100", "100.4", "99.6", "100.2"),
+        Bar(600_000, 900_000, "100.2", "103", "100", "102"),
+    )
+    (root / "trade.json").write_text(canonical(bars), encoding="utf-8")
+    (root / "funding.json").write_text("[]", encoding="utf-8")
+    refs = tuple(
+        SourceRef(kind, path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+        for kind, path in (("TRADE_OHLCV", root / "trade.json"), ("FUNDING", root / "funding.json"))
+    )
+    manifest = RunManifest(
+        "toy-demo",
+        0,
+        7,
+        "SYNTHETIC",
+        300_000,
+        300_000,
+        0,
+        300_000,
+        1_200_000,
+        "TRAIN",
+        "100",
+        "core-v0.3",
+        digest(config),
+        refs,
+    )
+    plan = FrozenPlan(
+        "toy-case",
+        digest(manifest),
+        "TOY_FIXED_INTENT",
+        "0.1",
+        "toy-1",
+        300_000,
+        "IMMEDIATE",
+        "LONG",
+        ("SYNTHETIC_FIXTURE",),
+        600_000,
+        600_000,
+        "100.5",
+        "99",
+        "TRADE",
+        "2",
+        None,
+        None,
+    )
+    (root / "config.json").write_text(canonical(config), encoding="utf-8")
+    freeze_plan(root / "frozen.json", manifest, plan)
+    return run_files(
+        root / "frozen.json",
+        root / "config.json",
+        root / "trade.json",
+        root / "results",
+        funding_path=root / "funding.json",
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    sample = commands.add_parser("demo", help="Run a toy fixture, no real market claims")
+    sample.add_argument("--output", type=Path, required=True)
+    run = commands.add_parser("run", help="Replay a previously frozen single case")
+    for name in ("frozen", "config", "trade", "output"):
+        run.add_argument(f"--{name}", type=Path, required=True)
+    for name in ("mark", "funding", "consumed"):
+        run.add_argument(f"--{name}", type=Path)
+    run.add_argument("--stress-bps", default="2")
+    planning = commands.add_parser("plan-p01", help="Freeze P01 from normalized history only")
+    for name in ("manifest", "history", "parameters", "output"):
+        planning.add_argument(f"--{name}", type=Path, required=True)
+    planning.add_argument("--background", type=Path)
+    planning.add_argument("--last-exit-at-ms", type=int)
+    local_prepare = commands.add_parser(
+        "prepare-local", help="Export a local research case, no download"
+    )
+    for name in ("request", "config", "output"):
+        local_prepare.add_argument(f"--{name}", type=Path, required=True)
+    local_prepare.add_argument("--store-dir", type=Path)
+    local_prepare.add_argument("--cost-profile", type=Path)
+    local_prepare.add_argument("--funding-events", type=Path)
+    local_plan = commands.add_parser("plan-local-p01", help="Freeze P01 from local history only")
+    for name in ("case", "parameters", "output"):
+        local_plan.add_argument(f"--{name}", type=Path, required=True)
+    local_plan.add_argument("--last-exit-at-ms", type=int)
+    local_run = commands.add_parser(
+        "run-local", help="Replay a frozen local case with quality flags"
+    )
+    for name in ("case", "frozen", "output"):
+        local_run.add_argument(f"--{name}", type=Path, required=True)
+    local_run.add_argument("--consumed", type=Path)
+    batch = commands.add_parser(
+        "sample", help="Freeze seeded research/final metadata, no price reads"
+    )
+    for name in ("candidates", "sampling-config", "output"):
+        batch.add_argument(f"--{name}", type=Path, required=True)
+    release = commands.add_parser("release-final", help="Release metadata only after study closure")
+    for name in ("batch", "study-closed", "output"):
+        release.add_argument(f"--{name}", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        if args.command == "demo":
+            result = demo(args.output)
+        elif args.command == "prepare-local":
+            from validation_core.costs import DEFAULT_COST_PROFILE, VenueCostProfile
+            from validation_core.local_data import LocalCaseRequest, prepare_local_case
+
+            values = json.loads(args.request.read_text(encoding="utf-8"))
+            checked_keys(LocalCaseRequest, values)
+            config_values = json.loads(args.config.read_text(encoding="utf-8"))
+            checked_keys(SimulationConfig, config_values)
+            profile = DEFAULT_COST_PROFILE
+            if args.cost_profile is not None:
+                profile_values = json.loads(args.cost_profile.read_text(encoding="utf-8"))
+                checked_keys(VenueCostProfile, profile_values)
+                profile = VenueCostProfile(**profile_values)
+            funding_events = None
+            if args.funding_events is not None:
+                event_values = json.loads(args.funding_events.read_text(encoding="utf-8"))
+                if not isinstance(event_values, list):
+                    raise ValueError("External funding input must be an array")
+                for event in event_values:
+                    checked_keys(FundingEvent, event)
+                funding_events = tuple(FundingEvent(**x) for x in event_values)
+            result = prepare_local_case(
+                LocalCaseRequest(**values),
+                SimulationConfig(**config_values),
+                args.output,
+                args.store_dir,
+                cost_profile=profile,
+                funding_events=funding_events,
+            )
+        elif args.command == "plan-local-p01":
+            from validation_core.local_data import plan_local_p01
+
+            result = plan_local_p01(
+                args.case,
+                json.loads(args.parameters.read_text(encoding="utf-8")),
+                args.output,
+                args.last_exit_at_ms,
+            )
+        elif args.command == "run-local":
+            from validation_core.local_data import run_local_case
+
+            result = run_local_case(args.case, args.frozen, args.output, args.consumed)
+        elif args.command == "plan-p01":
+            from validation_strategies.p01 import P01Plugin
+
+            manifest = RunManifest.from_dict(json.loads(args.manifest.read_text(encoding="utf-8")))
+            history = tuple(Bar(**x) for x in json.loads(args.history.read_text(encoding="utf-8")))
+            parameters = json.loads(args.parameters.read_text(encoding="utf-8"))
+            background = (
+                tuple(
+                    BackgroundObservation(**x)
+                    for x in json.loads(args.background.read_text(encoding="utf-8"))
+                )
+                if args.background
+                else ()
+            )
+            plan = generate_frozen_plan(
+                P01Plugin(),
+                manifest,
+                parameters,
+                history,
+                args.output,
+                background,
+                args.last_exit_at_ms,
+            )
+            result = {
+                "decision": plan.decision,
+                "plan_hash": digest(plan),
+                "output": str(args.output),
+            }
+        elif args.command == "sample":
+            result = sample_files(args.candidates, args.sampling_config, args.output)
+        elif args.command == "release-final":
+            result = release_final(args.batch, args.study_closed, args.output)
+        else:
+            result = run_files(
+                args.frozen,
+                args.config,
+                args.trade,
+                args.output,
+                args.mark,
+                args.funding,
+                args.consumed,
+                args.stress_bps,
+            )
+    except (ValueError, TypeError, OSError) as error:
+        parser.exit(2, f"Validation failed: {error}\n")
+    print(canonical(result))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

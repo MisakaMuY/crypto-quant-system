@@ -29,3 +29,6 @@ logs/
 .idea/
 Thumbs.db
 Desktop.ini
+
+# Frozen research artifacts
+research-runs/
