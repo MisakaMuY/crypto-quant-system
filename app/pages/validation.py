@@ -5,6 +5,7 @@
 """
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -21,6 +22,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QDateTimeEdit,
+    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QGridLayout,
@@ -45,6 +47,8 @@ from app.validation.results import (
     list_runs,
     load_summary,
     null_note,
+    position_text,
+    r_text,
 )
 
 STEP_ICONS = {"wait": "○", "run": "◐", "ok": "✓", "fail": "✕", "skip": "–"}
@@ -120,10 +124,24 @@ class ValidationPage(QWidget):
         self.decision_at.setCalendarPopup(True)
         # 显式用 UTC 构造；直接传带时区的 datetime 会被当成本地时间（UTC+8）
         self.decision_at.setDateTime(QDateTime(QDate(2024, 1, 22), QTime(0, 0), QTimeZone.utc()))
+        self.strategy = QComboBox()
+        for key, (name, *_rest) in runner.STRATEGIES.items():
+            self.strategy.addItem(name, key)
+        self.risk_pct = QDoubleSpinBox()
+        self.risk_pct.setDecimals(1)
+        self.risk_pct.setSingleStep(0.1)
+        self.risk_pct.setRange(float(runner.RISK_PCT_MIN), float(runner.RISK_PCT_MAX))
+        self.risk_pct.setValue(float(runner.RISK_PCT_DEFAULT))
+        self.risk_pct.setSuffix(" %")
+        self.leverage = QSpinBox()
+        self.leverage.setRange(runner.LEVERAGE_MIN, runner.LEVERAGE_MAX)
+        self.leverage.setValue(runner.LEVERAGE_DEFAULT)
+        self.leverage.setSuffix(" 倍")
         self.history_days = QSpinBox()
         self.history_days.setRange(runner.MIN_HISTORY_DAYS, 365)
         self.eval_hours = QSpinBox()
         self.eval_hours.setRange(runner.MIN_EVAL_HOURS, 72)
+        self.eval_hours.setValue(runner.CaseInput("X", datetime.now(UTC)).eval_hours)
         self.split = QComboBox()
         self.split.addItems(runner.SPLITS)
         self.generation = QSpinBox()
@@ -137,13 +155,23 @@ class ValidationPage(QWidget):
         form.setSpacing(8)
         form.addRow("交易对", self.symbol)
         form.addRow("决策时间 T（UTC）", self.decision_at)
+        form.addRow("策略", self.strategy)
+        form.addRow("每笔风险（占权益）", self.risk_pct)
+        form.addRow("杠杆上限（逐仓）", self.leverage)
         form.addRow("历史天数", self.history_days)
         form.addRow("评估时长（小时）", self.eval_hours)
         form.addRow("数据切分", self.split)
         form.addRow("代数", self.generation)
         form.addRow("种子", self.seed)
         layout.addLayout(form)
-        layout.addWidget(_muted("策略：P01（5 分钟，只做多）· 本金 100 USDT，不加杠杆"))
+        layout.addWidget(
+            _muted(
+                "5 分钟 · 本金 100 USDT · 逐仓。仓位 = 止损时亏掉"
+                "「每笔风险」，且名义仓位不超过本金 × 杠杆；止损必须在强平价之前。"
+                f"风险 {runner.RISK_PCT_MIN}%–{runner.RISK_PCT_MAX}%、"
+                f"杠杆 {runner.LEVERAGE_MIN}–{runner.LEVERAGE_MAX} 倍是风控红线范围。"
+            )
+        )
 
         self.start_button = QPushButton("开始验证")
         self.start_button.setObjectName("PrimaryButton")
@@ -184,6 +212,9 @@ class ValidationPage(QWidget):
             split=self.split.currentText(),
             generation=self.generation.value(),
             seed=self.seed.value(),
+            strategy=self.strategy.currentData(),
+            risk_pct=Decimal(f"{self.risk_pct.value():.1f}"),
+            leverage=self.leverage.value(),
         )
 
     def start(self) -> None:
@@ -338,6 +369,8 @@ class ValidationPage(QWidget):
             ("P01 判断", s.decision),
             ("判断理由", "；".join(explain(c) for c in s.plan_reasons)),
             ("回放状态", s.status),
+            ("仓位", position_text(s)),
+            ("R 倍数", r_text(s)),
             ("模型收益率", fmt_ratio(s.modeled_return, modeled_null)),
             ("模型盈亏", fmt_usdt(s.modeled_pnl, modeled_null)),
             ("净收益率", fmt_ratio(s.net_return, net_null)),

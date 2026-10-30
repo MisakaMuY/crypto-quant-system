@@ -41,6 +41,14 @@ class RunSummary:
     requested_bars: dict = field(default_factory=dict)
     present_bars: dict = field(default_factory=dict)
     limitations: list[str] = field(default_factory=list)
+    # 杠杆研究模型（v0.4 起）；旧运行没有这些字段，读出来是 None
+    sizing_mode: str | None = None
+    notional: str | None = None
+    margin: str | None = None
+    effective_leverage: str | None = None
+    liquidation_price: str | None = None
+    risk_amount: str | None = None
+    r_multiple: str | None = None
 
 
 def _read(path: Path) -> dict:
@@ -82,6 +90,18 @@ def load_summary(run_dir: Path) -> RunSummary | None:
         requested_bars=quality.get("requested_bars", {}),
         present_bars=quality.get("present_bars", {}),
         limitations=list(quality.get("limitations", [])),
+        **{
+            key: replay.get(key)
+            for key in (
+                "sizing_mode",
+                "notional",
+                "margin",
+                "effective_leverage",
+                "liquidation_price",
+                "risk_amount",
+                "r_multiple",
+            )
+        },  # fmt: skip
     )
 
 
@@ -108,7 +128,37 @@ CODE_NOTES = {
     "NO_STRATEGY_ADMISSION": "不构成策略准入",
     "TARGET_VENUE_DIFFERS_FROM_HISTORICAL_DATA": "目标交易所（欧易）与历史数据来源（币安）不同",
     "FEE_VENUE_UNVERIFIED": "手续费来源未核实",
+    "STOP_BEYOND_LIQUIDATION": "止损在强平价之外，按风控红线不开仓",
+    "LIQUIDATED": "跳空穿过强平价，逐仓保证金亏完",
+    "LIQUIDATION_FEE_NOT_MODELED": "强平手续费未单独建模",
+    "STOP": "止损",
+    "STOP_GAP": "跳空越过止损，按开盘价成交",
+    "TARGET": "达到目标（2R）",
+    "TIME_EXIT": "到达最长持有时间",
+    "STRUCTURE_FAILED": "结构失效离场",
+    "NO_FOLLOW_THROUGH": "长时间没有走出 1R，离场",
+    "ENTRY_EXPIRED": "截止时间前没有入场",
+    "INVALIDATED_BEFORE_TRIGGER": "触发前已失效",
+    "MIN_NOTIONAL_SKIP": "仓位低于最小下单金额",
 }
+
+
+def position_text(s: "RunSummary") -> str:
+    """开仓时的名义仓位、保证金、实际杠杆和强平价；没开仓就如实说没开仓。"""
+    if s.notional is None:
+        return "未开仓"
+    lev = Decimal(s.effective_leverage)
+    return (
+        f"名义 {Decimal(s.notional):.2f} USDT · 保证金 {Decimal(s.margin):.2f} USDT · "
+        f"实际杠杆 {lev:.2f} 倍 · 强平价 {Decimal(s.liquidation_price):.6g}"
+    )
+
+
+def r_text(s: "RunSummary") -> str:
+    """R 倍数 = 模型盈亏 / 开仓时的止损风险；未平仓或未开仓不计算。"""
+    if s.r_multiple is None:
+        return "不计算（未完成一笔交易）"
+    return f"{Decimal(s.r_multiple):+.2f} R（1R = {Decimal(s.risk_amount):.2f} USDT）"
 
 
 def explain(code: str) -> str:

@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pandas as pd
@@ -149,7 +150,7 @@ def test_missing_mark_stays_incomplete_and_empty_funding_not_complete(tmp_path, 
     assert report["net_return"] is None and not report["cost_complete"]
 
 
-@pytest.mark.parametrize("bad", ["final", "availability", "cost_complete", "risk_sizing"])
+@pytest.mark.parametrize("bad", ["final", "availability", "cost_complete"])
 def test_unsupported_research_assumptions_fail_before_data_access(tmp_path, fixture, bad):
     api, request, config = fixture
     if bad == "final":
@@ -158,11 +159,28 @@ def test_unsupported_research_assumptions_fail_before_data_access(tmp_path, fixt
         request = replace(request, availability_model="MEASURED_REALTIME")
     if bad == "cost_complete":
         config = replace(config, funding_complete=True)
-    if bad == "risk_sizing":
-        config = SimulationConfig(sizing_mode="RISK_BUDGET", risk_fraction="0.01")
     with pytest.raises(ValueError):
         prepare_local_case(request, config, tmp_path / "case", data_api=api)
     assert api.calls == [] and not (tmp_path / "case").exists()
+
+
+def test_leveraged_risk_budget_runs_through_local_bridge(tmp_path, fixture):
+    api, request, _ = fixture
+    config = SimulationConfig(
+        sizing_mode="RISK_BUDGET", risk_fraction="0.01", gross_leverage_cap="3",
+        exchange_leverage="3",
+    )  # fmt: skip
+    case, frozen, output = tmp_path / "case", tmp_path / "plugin", tmp_path / "results"
+    prepare_local_case(request, config, case, data_api=api)
+    plan_local_p01(case, dict(DEFAULT_PARAMETERS), frozen)
+    run_local_case(case, frozen / "frozen.json", output)
+    report = json.loads((output / "ReplayResult.json").read_text())
+    assert report["sizing_mode"] == "RISK_BUDGET" and report["status"] == "CLOSED"
+    notional, margin = Decimal(report["notional"]), Decimal(report["margin"])
+    assert notional <= 3 * Decimal(report["initial_equity"]) and margin == notional / 3
+    assert Decimal(report["risk_amount"]) <= Decimal("1")  # 1% of 100 USDT
+    assert report["r_multiple"] is not None and report["liquidation_price"] is not None
+    assert report["net_return"] is None  # leverage does not make unknown funding complete
 
 
 @pytest.mark.parametrize("bad", ["duplicate", "future", "nan", "naive", "submillisecond"])

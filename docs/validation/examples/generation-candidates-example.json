@@ -1,0 +1,9 @@
+[
+  {
+    "symbol": "BTCUSDT",
+    "front_start_ms": 1704067200000,
+    "decision_at_ms": 1705881600000,
+    "evaluation_end_ms": 1705903200000,
+    "split": "TRAIN"
+  }
+]

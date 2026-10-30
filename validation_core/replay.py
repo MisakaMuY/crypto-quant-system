@@ -20,6 +20,10 @@ from validation_core.contracts import (
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
+# AGENTS.md §3: risk per trade <= 1% of equity; leverage hard cap 5x.
+RISK_FRACTION_MIN = Decimal("0.001")
+RISK_FRACTION_MAX = Decimal("0.01")
+LEVERAGE_MAX = Decimal("5")
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,8 @@ class SimulationConfig:
     slippage_bps: Decimal = Decimal("2")
     funding_complete: bool = False
     margin_mode: str = "ISOLATED"
+    # Research assumption, not a verified venue tier; drives the isolated liquidation bound.
+    maintenance_margin_rate: Decimal = Decimal("0.005")
 
     def __post_init__(self) -> None:
         for name in self.__dataclass_fields__:
@@ -62,8 +68,11 @@ class SimulationConfig:
                     "Use reserved_capital, not reserved_notional, in fixed-capital mode"
                 )
         elif self.sizing_mode == "RISK_BUDGET":
-            if self.risk_fraction is None or not ZERO < self.risk_fraction <= Decimal("0.01"):
-                raise ValueError("Risk must be positive and <=1%")
+            if (
+                self.risk_fraction is None
+                or not RISK_FRACTION_MIN <= self.risk_fraction <= RISK_FRACTION_MAX
+            ):
+                raise ValueError("Risk per trade must be between 0.1% and 1%")
             if self.reserved_capital != ZERO:
                 raise ValueError("Use reserved_notional in risk-budget mode")
         else:
@@ -72,7 +81,10 @@ class SimulationConfig:
             integer(self.maximum_holding_ms, "maximum_holding_ms")
             if not self.maximum_holding_ms:
                 raise ValueError("Holding cap must be positive")
-        if not ONE <= self.gross_leverage_cap <= 5 or not ONE <= self.exchange_leverage <= 5:
+        if not (
+            ONE <= self.gross_leverage_cap <= LEVERAGE_MAX
+            and ONE <= self.exchange_leverage <= LEVERAGE_MAX
+        ):
             raise ValueError("Leverage must be between 1 and 5")
         if self.gross_leverage_cap > self.exchange_leverage:
             raise ValueError("Gross cap cannot exceed configured margin leverage in this model")
@@ -83,6 +95,8 @@ class SimulationConfig:
             raise ValueError("Negative costs/reservation")
         if self.taker_fee >= ONE or self.slippage_bps >= 10_000:
             raise ValueError("Invalid cost magnitude")
+        if not ZERO < self.maintenance_margin_rate < ONE / self.exchange_leverage:
+            raise ValueError("Maintenance margin must be positive and below initial margin")
         if type(self.funding_complete) is not bool or self.margin_mode != "ISOLATED":
             raise ValueError("Explicit funding coverage and isolated mode required")
 
@@ -133,6 +147,25 @@ class ReplayResult:
     modeled_pnl: Decimal | None = None
     net_pnl: Decimal | None = None
     slippage_sensitivity: tuple[dict, ...] = ()
+    # Isolated-margin exposure of the filled position; null when nothing was opened.
+    notional: Decimal | None = None
+    margin: Decimal | None = None
+    effective_leverage: Decimal | None = None
+    liquidation_price: Decimal | None = None
+    risk_amount: Decimal | None = None
+    r_multiple: Decimal | None = None  # modeled PnL / 1R (funding may be unpriced)
+    net_r_multiple: Decimal | None = None  # net PnL / 1R; null whenever net cost is unknown
+
+
+def liquidation_price(entry: Decimal, direction: Decimal, config: SimulationConfig) -> Decimal:
+    """Isolated linear USDT-M bound where position equity reaches maintenance margin.
+
+    Margin posted = notional / exchange_leverage; fees and tiers are ignored (assumption).
+    """
+    inverse = ONE / config.exchange_leverage
+    if direction > ZERO:
+        return entry * (ONE - inverse) / (ONE - config.maintenance_margin_rate)
+    return entry * (ONE + inverse) / (ONE + config.maintenance_margin_rate)
 
 
 def size_position(
@@ -197,10 +230,15 @@ def replay(
     target = ZERO
     pending_exit_reason: str | None = None
     maximum_favorable_r = ZERO
+    notional = margin = liquidation = risk_amount = None
 
     def result(status: str, reason: str, ending: Decimal | None = None) -> ReplayResult:
         modeled = (ending / manifest.initial_equity - ONE) if ending is not None else None
         result_complete = complete and status not in {"CENSORED", "INCOMPLETE_DATA"}
+        modeled_pnl = (ending - manifest.initial_equity) if ending is not None else None
+        net_pnl = modeled_pnl if result_complete else None
+        opened = bool(quantity) and notional is not None
+        closed = opened and status == "CLOSED"
         return ReplayResult(
             manifest.schema_version,
             plan.case_id,
@@ -218,10 +256,15 @@ def replay(
             tuple(ledger),
             sizing_mode=config.sizing_mode,
             holding_cap_ms=holding_cap_ms,
-            modeled_pnl=(ending - manifest.initial_equity) if ending is not None else None,
-            net_pnl=(ending - manifest.initial_equity)
-            if ending is not None and result_complete
-            else None,
+            modeled_pnl=modeled_pnl,
+            net_pnl=net_pnl,
+            notional=notional if opened else None,
+            margin=margin if opened else None,
+            effective_leverage=notional / manifest.initial_equity if opened else None,
+            liquidation_price=liquidation if opened else None,
+            risk_amount=risk_amount if opened else None,
+            r_multiple=modeled_pnl / risk_amount if closed and modeled_pnl is not None else None,
+            net_r_multiple=net_pnl / risk_amount if closed and net_pnl is not None else None,
         )
 
     def close(price: Decimal, lo: int, hi: int, reason: str) -> ReplayResult:
@@ -229,6 +272,11 @@ def replay(
         price *= ONE - direction * config.slippage_bps / 10_000
         pnl = direction * quantity * config.contract_size * (price - entry)
         fee = abs(quantity * config.contract_size * price) * config.taker_fee
+        if pnl - fee <= -margin:
+            # Isolated margin: a gap through the liquidation bound loses the posted margin,
+            # not more; the venue's liquidation fee/insurance split is not modeled.
+            reason, price, pnl, fee = "LIQUIDATED", liquidation, -margin, ZERO
+            reasons.append("LIQUIDATION_FEE_NOT_MODELED")
         ledger.append(LedgerEvent(hi, lo, hi, "EXIT_PNL", quantity, price, pnl))
         ledger.append(LedgerEvent(hi, lo, hi, "EXIT_FEE", quantity, price, -fee))
         for event in funding:
@@ -263,6 +311,11 @@ def replay(
         raise ValueError("Incomplete trading plan")
     if direction * (plan.entry_limit - plan.stop_price) <= ZERO:
         raise ValueError("Stop is on wrong side of worst entry")
+    if direction * (plan.stop_price - liquidation_price(plan.entry_limit, direction, config)) <= 0:
+        # Red line, checked before any future bar: the entry limit is the worst admissible
+        # fill, so if the stop clears that liquidation bound it clears every actual fill's.
+        complete = True
+        return result("REJECTED", "STOP_BEYOND_LIQUIDATION", manifest.initial_equity)
     if plan.stop_reference == "MARK" and "MARK_OHLC" not in kinds:
         return result("INCOMPLETE_DATA", "MARK_SOURCE_MISSING")
 
@@ -307,6 +360,10 @@ def replay(
                 quantity = ZERO
                 complete = True
                 return result("REJECTED", "MIN_NOTIONAL_SKIP", manifest.initial_equity)
+            notional = quantity * config.contract_size * entry
+            margin = notional / config.exchange_leverage
+            liquidation = liquidation_price(entry, direction, config)
+            risk_amount = quantity * config.contract_size * abs(entry - plan.stop_price)
             entry_at = bar.start_ms
             target = entry + direction * plan.target_r * abs(entry - plan.stop_price)
             projected_cost = (

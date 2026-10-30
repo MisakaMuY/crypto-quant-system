@@ -8,9 +8,9 @@
 
 已实现：不可变计划与哈希、读取计划后再读评估数据、校验和、历史前缀、即时/条件意图、单案一仓多空回放、两种明确分离的定仓口径、成本记账、持仓上限、路径标记、滑点情景、旧窗口重叠检查、固定种子批量抽样与最终集元数据封存，以及版本化 JSON 输出。
 
-尚未实现：Binance 下载及历史币池重建、30 币真实行情批量回放/汇总评分、P01 指标/状态门插件、完整部分成交与订单状态机、组合共享资金/日亏与连亏熔断、多笔权益曲线与最大回撤、完整真实数据回测报告、GUI 接线。批量抽样计划不等于已经完成批量行情验证。当前不连接交易所、不读密钥、不发订单，不声称全部实盘风控模块完成。
+后续已增加 data 下载/本地桥接、G1 P01 插件与首条GUI单案例链路；双向/两模式和批次报告的研究扩展见 [批次迭代0.1](historical-generation-v0.1.md)。尚未完成历史币池重建、真实30币完整成本验收、完整部分成交与订单状态机、组合共享资金/日亏与连亏熔断、多笔权益曲线与最大回撤、完整真实数据回测报告。批次代码不等于批次实证；当前不连接交易账户、不读密钥、不发订单。
 
-P01 规格仍在 PR #3 审阅中，本核心没有偷偷实现一个自选 P01。通用条件模式只支持收盘上穿/下穿指定价格的预设谓词，不使用动态 eval，不等同于原生盘中触价单或所有触发策略。
+P01 原规格已由 PR #3 合并；G1旧插件与新增研究插件采用各自冻结的策略身份。通用条件模式只支持收盘上穿/下穿指定价格的预设谓词，不使用动态 eval，不等同于原生盘中触价单或所有触发策略。
 
 ## 2. Windows 原生运行
 
@@ -30,7 +30,7 @@ python -m validation_core run --frozen .\input\frozen.json --config .\input\conf
 
 `--mark/--funding` 按 manifest 声明选择；声明过的数据源必须提供文件。`--consumed` 为以往已消耗 RunManifest 的数组。即使数组为空，程序也不保证研究人员没有见过未来。不要把未提供登记簿等同于新样本证明。
 
-核心仅使用标准库；测试使用 pytest。当前从检出目录运行。PR #7 的 setuptools 只打包 app，发布安装包接线时由 Claude 统一处理核心分发，不在另一分支同时改 pyproject。只跑核心测试可用 `python -m pytest --confcutdir=tests/validation_core tests/validation_core`，避免 GUI 的全局 conftest 导入；完整 GUI 测试仍须安装其依赖。
+核心仅使用标准库；测试使用 pytest。当前 setuptools 已包含 app/data/relay/validation_core/validation_strategies。只跑核心测试可用 `python -m pytest --confcutdir=tests/validation_core tests/validation_core`，避免 GUI 的全局 conftest 导入；完整 GUI 测试仍须安装其依赖。
 
 ## 3. 共同编码约定
 
@@ -128,6 +128,8 @@ SourceRef：
 | modeled_pnl | decimal or null | 模型盈亏金额（USDT），ending_equity-initial_equity |
 | net_pnl | decimal or null | 完整成本条件满足时的盈亏金额，否则 null |
 | slippage_sensitivity | array of SlippageScenario | 基准滑点及 ±压力 bps 的独立重跑，不是统计置信区间 |
+| notional / margin / effective_leverage / liquidation_price | decimal or null | v0.4：开仓时的逐仓敞口；未开仓为 null。见 [杠杆研究模型](leveraged-research-v0.4.md) |
+| risk_amount / r_multiple / net_r_multiple | decimal or null | v0.4：1R（USDT）；模型盈亏 / 1R（仅 CLOSED）；净盈亏 / 1R（仅净成本完整时） |
 
 ### NO_TRADE 的零现金流例外
 
@@ -145,7 +147,7 @@ SourceRef：
 
 这里的 true 仅表示本案没有需要估算的持仓成本，不是资金费覆盖或费用来源已核实。不得据此改写 config 的 funding_complete 或 LocalDataReceipt.quality.funding_complete；原有 limitations、来源标签与冻结哈希全部保留。当前单案例模型不计算与持仓无关的账户维护费或闲置资金收益。
 
-NO_TRADE 必须连同计划与原因保留，并与实际成交数、交易胜率分开统计；已知零收益不构成策略有效或准入证据。这一例外只针对冻结的 NO_TRADE，不能推广到 LONG/SHORT 未触发的 EXPIRED、被拒绝的 REJECTED、CENSORED、INCOMPLETE_DATA 或读取/校验失败。资金费不完整的交易路径继续保持 net_return/net_pnl 为 null；未知值不得补成零。
+NO_TRADE 必须连同计划与原因保留，并与实际成交数、交易胜率分开统计；已知零收益不构成策略有效或准入证据。核心对确认未建仓且没有现金流的 EXPIRED、CANCELLED、REJECTED 同样返回已知零值与 cost_complete=true；这也不证明数据源完整。不得把 CENSORED、INCOMPLETE_DATA 或读取/校验失败归成此类零收益。资金费不完整且已实际建仓的交易路径继续保持 net_return/net_pnl 为 null；未知值不得补成零。
 
 核心可在没有未来行情元组时返回 NO_TRADE，但文件入口仍按现有流程验证归档、声明的数据文件和哈希；本例外不授权跳过缺文件、来源变更或输入损坏检查。
 
@@ -216,6 +218,7 @@ EvaluationWindow：
 | slippage_bps | decimal | 每次成交的不利滑点，basis points |
 | funding_complete | boolean | 显式的资金费覆盖声明，默认 false；必须同时有独立 FUNDING 来源 |
 | margin_mode | string enum | 本版只允许 ISOLATED |
+| maintenance_margin_rate | decimal | v0.4：逐仓强平边界用的维持保证金率，默认 0.005，研究假设；必须大于 0 且小于 1/exchange_leverage。旧 config.json 缺这个字段时按严格字段校验会被拒绝，不会被静默解释 |
 
 q 的单位始终为合约张数，`m=contract_size`。**默认 FIXED_CAPITAL**：
 

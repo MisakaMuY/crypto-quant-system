@@ -1,0 +1,18 @@
+{
+  "contract_size": "1",
+  "exchange_leverage": "3",
+  "funding_complete": false,
+  "gross_leverage_cap": "3",
+  "maintenance_margin_rate": "0.005",
+  "margin_mode": "ISOLATED",
+  "maximum_holding_ms": null,
+  "minimum_notional": "5",
+  "minimum_quantity": "0.001",
+  "quantity_step": "0.001",
+  "reserved_capital": "0",
+  "reserved_notional": "0",
+  "risk_fraction": "0.01",
+  "sizing_mode": "RISK_BUDGET",
+  "slippage_bps": "2",
+  "taker_fee": "0.0005"
+}

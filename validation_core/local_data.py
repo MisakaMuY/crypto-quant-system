@@ -67,8 +67,9 @@ class LocalCaseRequest:
             raise ValueError("Explicit BAR_CLOSE_ASSUMED research model required")
         if self.split not in {"TRAIN", "VALIDATION", "REGRESSION"}:
             raise ValueError("Local bridge cannot prepare/release a sealed final set")
-        if config.sizing_mode != "FIXED_CAPITAL" or config.funding_complete:
-            raise ValueError("Local bridge requires fixed capital and incomplete funding")
+        if config.funding_complete:
+            # Fixed-capital 1x and isolated risk-budget leverage are both allowed here.
+            raise ValueError("Local bridge requires incomplete funding")
         if self.front_start_ms % INTERVAL_MS:
             raise ValueError("History start must align with 5m")
         return RunManifest(
@@ -321,13 +322,22 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
 
 
 def plan_local_p01(
-    case: Path, parameters: dict, output: Path, last_exit_at_ms: int | None = None
+    case: Path,
+    parameters: dict,
+    output: Path,
+    last_exit_at_ms: int | None = None,
+    strategy: str = "G1_P01_5M_LONG",
 ) -> dict:
     from validation_strategies.p01 import P01Plugin
+    from validation_strategies.p01_dual import P01DualPlugin
+
+    plugins = {"G1_P01_5M_LONG": P01Plugin, "P01_DUAL_5M": P01DualPlugin}
+    if strategy not in plugins:
+        raise ValueError("Unknown registered local strategy")
 
     manifest, history, receipt = local_plan_inputs(case)
     plan = generate_frozen_plan(
-        P01Plugin(), manifest, parameters, history, output, last_exit_at_ms=last_exit_at_ms
+        plugins[strategy](), manifest, parameters, history, output, last_exit_at_ms=last_exit_at_ms
     )
     (output / "LocalDataReceipt.json").write_bytes(receipt)
     path = output / "PluginReceipt.json"
