@@ -80,7 +80,8 @@ def test_local_config_overrides_defaults(tmp_path):
         "listing_use_proxy: true\nworkers: 4\ntimeout_seconds: 60\nretries: 4\n",
         encoding="utf-8",
     )
-    (tmp_path / "data.local.yaml").write_text("store_dir: D:/somewhere\n", encoding="utf-8")
+    elsewhere = (tmp_path / "somewhere").as_posix()  # 任何系统上都是绝对路径
+    (tmp_path / "data.local.yaml").write_text(f"store_dir: {elsewhere}\n", encoding="utf-8")
     cfg = load_config(tmp_path)
-    assert cfg.store_dir.as_posix() == "D:/somewhere"
+    assert cfg.store_dir.as_posix() == elsewhere
     assert cfg.timeframes == ("1m",)
