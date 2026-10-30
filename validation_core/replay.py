@@ -236,7 +236,9 @@ def replay(
         modeled = (ending / manifest.initial_equity - ONE) if ending is not None else None
         result_complete = complete and status not in {"CENSORED", "INCOMPLETE_DATA"}
         modeled_pnl = (ending - manifest.initial_equity) if ending is not None else None
+        net_pnl = modeled_pnl if result_complete else None
         opened = bool(quantity) and notional is not None
+        closed = opened and status == "CLOSED"
         return ReplayResult(
             manifest.schema_version,
             plan.case_id,
@@ -255,18 +257,14 @@ def replay(
             sizing_mode=config.sizing_mode,
             holding_cap_ms=holding_cap_ms,
             modeled_pnl=modeled_pnl,
-            net_pnl=modeled_pnl if ending is not None and result_complete else None,
+            net_pnl=net_pnl,
             notional=notional if opened else None,
             margin=margin if opened else None,
             effective_leverage=notional / manifest.initial_equity if opened else None,
             liquidation_price=liquidation if opened else None,
             risk_amount=risk_amount if opened else None,
-            r_multiple=modeled_pnl / risk_amount
-            if opened and status == "CLOSED" and modeled_pnl is not None
-            else None,
-            net_r_multiple=modeled_pnl / risk_amount
-            if opened and status == "CLOSED" and modeled_pnl is not None and result_complete
-            else None,
+            r_multiple=modeled_pnl / risk_amount if closed and modeled_pnl is not None else None,
+            net_r_multiple=net_pnl / risk_amount if closed and net_pnl is not None else None,
         )
 
     def close(price: Decimal, lo: int, hi: int, reason: str) -> ReplayResult:
