@@ -338,7 +338,9 @@ def run_generation(
     previous: Path | None = None,
     *,
     data_api=None,
+    progress=None,
 ):
+    """progress(done, total) is called before each case and once at the end."""
     spec = read_json(spec_path)
     parent = load_previous(previous) if previous else None
     config, profile = validate_spec(spec, parent)
@@ -347,6 +349,8 @@ def run_generation(
     frozen.write_text(canonical(spec) + "\n", encoding="utf-8")
     rows = []
     for job in spec["jobs"]:
+        if progress:
+            progress(len(rows), len(spec["jobs"]))
         root = output / "cases" / job["run_id"]
         row = {
             "run_id": job["run_id"],
@@ -450,6 +454,8 @@ def run_generation(
             row["status"] = "ERROR"
             row["error"] = {"type": type(error).__name__, "message": str(error)}
         rows.append(row)
+    if progress:
+        progress(len(rows), len(spec["jobs"]))
     groups = defaultdict(list)
     for row in rows:
         key = (

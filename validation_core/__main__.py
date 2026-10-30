@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -310,7 +311,15 @@ def main() -> int:
         elif args.command == "run-generation":
             from validation_core.generation import run_generation
 
-            result = run_generation(args.spec, args.output, args.store_dir, args.previous)
+            result = run_generation(
+                args.spec,
+                args.output,
+                args.store_dir,
+                args.previous,
+                progress=lambda done, total: print(
+                    f"PROGRESS {done}/{total}", file=sys.stderr, flush=True
+                ),
+            )
         elif args.command == "sample-generation":
             from validation_core.generation import read_json, sample_generation
 
