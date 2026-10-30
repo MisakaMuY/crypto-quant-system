@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from urllib.parse import quote
 
 FILE_BASE = "https://data.binance.vision/data/futures/um/monthly"
 LISTING_BASE = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision"
@@ -33,10 +34,11 @@ def file_name(kind: str, symbol: str, month: str, interval: str | None = None) -
 
 
 def file_url(kind: str, symbol: str, month: str, interval: str | None = None) -> str:
-    name = file_name(kind, symbol, month, interval)
+    # 有的交易对名含中文等非 ASCII 字符，路径要做百分号编码
+    name = quote(file_name(kind, symbol, month, interval))
     if kind == "funding":
-        return f"{FILE_BASE}/{KIND_DIRS[kind]}/{symbol}/{name}"
-    return f"{FILE_BASE}/{KIND_DIRS[kind]}/{symbol}/{interval}/{name}"
+        return f"{FILE_BASE}/{KIND_DIRS[kind]}/{quote(symbol)}/{name}"
+    return f"{FILE_BASE}/{KIND_DIRS[kind]}/{quote(symbol)}/{interval}/{name}"
 
 
 class HttpFetcher:
@@ -83,7 +85,7 @@ def list_symbols(fetch: Fetch) -> list[str]:
     symbols: list[str] = []
     marker = ""
     while True:
-        url = f"{LISTING_BASE}?delimiter=/&prefix={LISTING_PREFIX}&marker={marker}"
+        url = f"{LISTING_BASE}?delimiter=/&prefix={quote(LISTING_PREFIX)}&marker={quote(marker)}"
         xml = fetch(url).decode()
         prefixes = re.findall(rf"<Prefix>{re.escape(LISTING_PREFIX)}([^/<]+)/</Prefix>", xml)
         symbols.extend(prefixes)
@@ -96,7 +98,7 @@ def list_symbols(fetch: Fetch) -> list[str]:
 def list_months(fetch: Fetch, symbol: str, interval: str = "1d") -> list[str]:
     """某交易对在数据站上有月度 K 线文件的月份（YYYY-MM），用于确定上市 / 下架范围。"""
     prefix = f"{LISTING_PREFIX}{symbol}/{interval}/"
-    xml = fetch(f"{LISTING_BASE}?prefix={prefix}").decode()
+    xml = fetch(f"{LISTING_BASE}?prefix={quote(prefix)}").decode()
     pattern = (
         rf"<Key>{re.escape(prefix)}{re.escape(symbol)}-{interval}-(\d{{4}}-\d{{2}})\.zip</Key>"
     )

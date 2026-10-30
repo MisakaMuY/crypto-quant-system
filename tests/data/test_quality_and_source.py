@@ -74,6 +74,22 @@ def test_month_listing():
     assert source.list_months(lambda _: xml.encode(), "BTCUSDT") == ["2019-12", "2020-01"]
 
 
+def test_non_ascii_symbols_are_percent_encoded():
+    # 币安确有中文名的合约；URL 未编码时 urllib 直接报 UnicodeEncodeError
+    url = source.file_url("trade", "币安USDT", "2025-10", "5m")
+    assert url.isascii() and url.endswith("/%E5%B8%81%E5%AE%89USDT-5m-2025-10.zip")
+    p = f"{source.LISTING_PREFIX}币安USDT/1d/"
+    xml = f"<Key>{p}币安USDT-1d-2025-10.zip</Key>"
+    urls = []
+
+    def fetch(u: str) -> bytes:
+        urls.append(u)
+        return xml.encode()
+
+    assert source.list_months(fetch, "币安USDT") == ["2025-10"]
+    assert urls[0].isascii()
+
+
 def test_local_config_overrides_defaults(tmp_path):
     (tmp_path / "data.yaml").write_text(
         "store_dir: data_store\nstart: '2023-01'\ntimeframes: [1m]\nfile_use_proxy: false\n"
