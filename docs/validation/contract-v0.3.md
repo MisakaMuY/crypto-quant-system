@@ -128,6 +128,8 @@ SourceRef：
 | modeled_pnl | decimal or null | 模型盈亏金额（USDT），ending_equity-initial_equity |
 | net_pnl | decimal or null | 完整成本条件满足时的盈亏金额，否则 null |
 | slippage_sensitivity | array of SlippageScenario | 基准滑点及 ±压力 bps 的独立重跑，不是统计置信区间 |
+| notional / margin / effective_leverage / liquidation_price | decimal or null | v0.4：开仓时的逐仓敞口；未开仓为 null。见 [杠杆研究模型](leveraged-research-v0.4.md) |
+| risk_amount / r_multiple | decimal or null | v0.4：1R（USDT）与模型盈亏 / 1R；r_multiple 只在 CLOSED 时有值 |
 
 ### NO_TRADE 的零现金流例外
 
@@ -216,6 +218,7 @@ EvaluationWindow：
 | slippage_bps | decimal | 每次成交的不利滑点，basis points |
 | funding_complete | boolean | 显式的资金费覆盖声明，默认 false；必须同时有独立 FUNDING 来源 |
 | margin_mode | string enum | 本版只允许 ISOLATED |
+| maintenance_margin_rate | decimal | v0.4：逐仓强平边界用的维持保证金率，默认 0.005，研究假设；必须大于 0 且小于 1/exchange_leverage。旧 config.json 缺这个字段时按严格字段校验会被拒绝，不会被静默解释 |
 
 q 的单位始终为合约张数，`m=contract_size`。**默认 FIXED_CAPITAL**：
 

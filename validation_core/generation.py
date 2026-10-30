@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import random
 import re
 from collections import Counter, defaultdict
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -167,12 +169,53 @@ def request(spec, job):
     )
 
 
+def r_statistics(rows):
+    """Per-trade R statistics on MODELED cashflows (funding may be unpriced).
+
+    R = modeled PnL / initial price risk, so cases of different size and leverage are
+    comparable. Observations for review only: never a ranking or admission score.
+    """
+    closed = [r for r in rows if r["status"] == "CLOSED" and r.get("r_multiple") is not None]
+    values = [Decimal(r["r_multiple"]) for r in closed]
+    if not values:
+        return {"trades": 0}
+    wins, losses = [x for x in values if x > 0], [x for x in values if x <= 0]
+    streak = longest = 0
+    for x in values:  # in frozen job order, not a time-ordered equity curve
+        streak = streak + 1 if x <= 0 else 0
+        longest = max(longest, streak)
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    median = ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+    return {
+        "trades": len(values),
+        "basis": "MODELED_CASHFLOW_FUNDING_MAY_BE_UNPRICED",
+        "win_rate": str(len(wins) / Decimal(len(values))),
+        "mean_r": str(sum(values) / len(values)),
+        "median_r": str(median),
+        "average_win_r": str(sum(wins) / len(wins)) if wins else None,
+        "average_loss_r": str(sum(losses) / len(losses)) if losses else None,
+        "payoff_ratio": str((sum(wins) / len(wins)) / abs(sum(losses) / len(losses)))
+        if wins and losses and sum(losses)
+        else None,
+        "profit_factor_r": str(sum(wins) / abs(sum(losses))) if wins and sum(losses) else None,
+        "worst_r": str(ordered[0]),
+        "best_r": str(ordered[-1]),
+        "longest_losing_streak_in_job_order": longest,
+        "liquidations": sum("LIQUIDATED" in r["reason_codes"] for r in closed),
+        "max_effective_leverage": str(
+            max(Decimal(r["effective_leverage"]) for r in closed if r["effective_leverage"])
+        ),
+    }
+
+
 def summarize(rows):
     closed = [r for r in rows if r["status"] == "CLOSED"]
     known_closed = [r for r in closed if r["net_return"] is not None]
     all_known = all(r["net_return"] is not None for r in rows)
     net = [Decimal(r["net_return"]) for r in known_closed]
     return {
+        "modeled_r": r_statistics(rows),
         "case_count": len(rows),
         "status_counts": dict(sorted(Counter(r["status"] for r in rows).items())),
         "closed_trades": len(closed),
@@ -219,6 +262,8 @@ def run_generation(
             "decision": None,
             "net_return": None,
             "modeled_return": None,
+            "r_multiple": None,
+            "effective_leverage": None,
             "reason_codes": [],
             "quality": None,
             "cost_complete": None,
@@ -256,6 +301,8 @@ def run_generation(
                         "status",
                         "net_return",
                         "modeled_return",
+                        "r_multiple",
+                        "effective_leverage",
                         "reason_codes",
                         "cost_complete",
                     )
@@ -341,6 +388,70 @@ def run_generation(
         "status": report["status"],
         **report["summary"],
     }
+
+
+STEP_MS = 300_000
+MAX_POOL_HISTORY_MS = 28 * 86_400_000  # stays within month M-1, which the pool downloads
+
+
+def _month_start_ms(month: str) -> int:
+    year, number = map(int, month.split("-"))
+    return int(datetime(year, number, 1, tzinfo=UTC).timestamp() * 1000)
+
+
+def pool_candidates(
+    pool_csv: Path,
+    first_month: str,
+    last_month: str,
+    split: str,
+    history_ms: int,
+    evaluation_ms: int,
+    per_symbol_month: int,
+    seed: int,
+):
+    """Point-in-time candidates from Claude's monthly pool (docs/data/universe.md).
+
+    A symbol is eligible for T in month M only if it is in M's pool, which was ranked
+    from data before M. T is a seeded 5m slot such that the whole evaluation stays in M.
+    """
+    for name, value in (("history_ms", history_ms), ("evaluation_ms", evaluation_ms)):
+        integer(value, name)
+        if not value or value % STEP_MS:
+            raise ValueError(f"{name} must be a positive multiple of 5m")
+    integer(per_symbol_month, "per_symbol_month")
+    if not per_symbol_month or history_ms > MAX_POOL_HISTORY_MS:
+        raise ValueError("Need >=1 window per symbol-month and history within the prior month")
+    if split not in {"TRAIN", "VALIDATION", "REGRESSION"}:
+        raise ValueError("Pool candidates are research splits; SEALED_OOS uses the release flow")
+    with pool_csv.open(encoding="utf-8", newline="") as stream:
+        members = sorted(
+            {
+                (row["month"], row["symbol"])
+                for row in csv.DictReader(stream)
+                if first_month <= row["month"] <= last_month
+            }
+        )
+    if not members:
+        raise ValueError("No pool members in the requested months")
+    rng = random.Random(seed)
+    candidates = []
+    for month, symbol in members:
+        start = _month_start_ms(month)
+        year, number = map(int, month.split("-"))
+        end = _month_start_ms(f"{year + number // 12}-{number % 12 + 1:02d}")
+        slots = (end - evaluation_ms - start) // STEP_MS + 1
+        for slot in sorted(rng.sample(range(slots), min(per_symbol_month, slots))):
+            decision = start + slot * STEP_MS
+            candidates.append(
+                {
+                    "symbol": symbol,
+                    "front_start_ms": decision - history_ms,
+                    "decision_at_ms": decision,
+                    "evaluation_end_ms": decision + evaluation_ms,
+                    "split": split,
+                }
+            )
+    return candidates
 
 
 def sample_generation(

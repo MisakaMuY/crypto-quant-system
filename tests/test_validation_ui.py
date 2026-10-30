@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,8 @@ from app.validation.results import (
     list_runs,
     load_summary,
     null_note,
+    position_text,
+    r_text,
 )
 
 NOW = datetime(2026, 10, 30, 12, tzinfo=UTC)
@@ -45,7 +48,7 @@ def test_request_payload_has_exact_local_case_request_fields():
         "availability_model": "BAR_CLOSE_ASSUMED",
         "code_version": "abc",
         "decision_at_ms": 1705881600000,
-        "evaluation_end_ms": 1705896000000,
+        "evaluation_end_ms": 1705903200000,  # 默认评估 6 小时
         "front_start_ms": 1704067200000,
         "generation": 1,
         "run_id": "rid",
@@ -53,6 +56,40 @@ def test_request_payload_has_exact_local_case_request_fields():
         "split": "TRAIN",
         "symbol": "BTCUSDT",
     }
+
+
+@pytest.mark.parametrize(
+    ("changes", "fragment"),
+    [
+        ({"risk_pct": Decimal("1.1")}, "每笔风险"),
+        ({"risk_pct": Decimal("0.05")}, "每笔风险"),
+        ({"leverage": 6}, "杠杆"),
+        ({"leverage": 0}, "杠杆"),
+        ({"strategy": "NOPE"}, "未知策略"),
+        ({"strategy": "DUAL_CONDITIONAL", "eval_hours": 4}, "评估时长至少 5"),
+    ],
+)
+def test_risk_and_leverage_stay_inside_red_lines(changes, fragment):
+    case = runner.CaseInput("BTCUSDT", T, **changes)
+    assert any(fragment in e for e in runner.validate(case, NOW))
+
+
+def test_config_carries_risk_and_leverage_into_isolated_risk_budget(tmp_path):
+    case = runner.CaseInput("BTCUSDT", T, risk_pct=Decimal("0.5"), leverage=2)
+    request = runner.write_request(case, tmp_path / "run", "rid", "abc")
+    config = json.loads((tmp_path / "run" / "config.json").read_text(encoding="utf-8"))
+    assert config["sizing_mode"] == "RISK_BUDGET" and config["margin_mode"] == "ISOLATED"
+    assert config["risk_fraction"] == "0.005"
+    assert config["gross_leverage_cap"] == config["exchange_leverage"] == "2"
+    steps = runner.plan_steps(case, tmp_path / "run", request)
+    assert str(tmp_path / "run" / "config.json") in steps[1].args
+    assert steps[2].args[steps[2].args.index("--strategy") + 1] == "P01_DUAL_5M"
+
+
+def test_default_case_is_dual_3x_one_percent():
+    case = runner.CaseInput("BTCUSDT", T)
+    assert (case.strategy, case.leverage, case.risk_pct) == ("DUAL_IMMEDIATE", 3, Decimal("1"))
+    assert runner.config_payload(case)["risk_fraction"] == "0.01"
 
 
 def test_run_ids_are_unique_per_launch():
@@ -132,6 +169,23 @@ def test_summary_keeps_nulls_and_all_limitations(tmp_path):
 def test_null_note_follows_replay_status(status, cost_complete, note):
     assert null_note(status, cost_complete) == note
     assert fmt_ratio(None, null_note(status, cost_complete)) == note
+
+
+def test_position_and_r_text_for_old_and_leveraged_runs(tmp_path):
+    _write_results(tmp_path / "old")  # 旧运行没有杠杆字段
+    old = load_summary(tmp_path / "old")
+    assert position_text(old) == "未开仓" and r_text(old).startswith("不计算")
+    _write_results(tmp_path / "new")
+    path = tmp_path / "new" / "results" / "ReplayResult.json"
+    replay = json.loads(path.read_text(encoding="utf-8"))
+    replay.update(notional="250.5", margin="83.5", effective_leverage="2.505",
+                  liquidation_price="67.01", risk_amount="0.99", r_multiple="1.8")  # fmt: skip
+    path.write_text(json.dumps(replay), encoding="utf-8")
+    s = load_summary(tmp_path / "new")
+    assert position_text(s) == (
+        "名义 250.50 USDT · 保证金 83.50 USDT · 实际杠杆 2.50 倍 · 强平价 67.01"
+    )
+    assert r_text(s) == "+1.80 R（1R = 0.99 USDT）"
 
 
 def test_incomplete_run_has_no_summary_and_is_not_listed(tmp_path):

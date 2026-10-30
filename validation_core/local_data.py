@@ -67,8 +67,9 @@ class LocalCaseRequest:
             raise ValueError("Explicit BAR_CLOSE_ASSUMED research model required")
         if self.split not in {"TRAIN", "VALIDATION", "REGRESSION"}:
             raise ValueError("Local bridge cannot prepare/release a sealed final set")
-        if config.sizing_mode != "FIXED_CAPITAL" or config.funding_complete:
-            raise ValueError("Local bridge requires fixed capital and incomplete funding")
+        if config.funding_complete:
+            # Fixed-capital 1x and isolated risk-budget leverage are both allowed here.
+            raise ValueError("Local bridge requires incomplete funding")
         if self.front_start_ms % INTERVAL_MS:
             raise ValueError("History start must align with 5m")
         return RunManifest(

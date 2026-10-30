@@ -10,20 +10,41 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = REPO_ROOT / "research-runs"
 EXAMPLES = REPO_ROOT / "docs" / "validation" / "examples"
-# 以下三份都是研究假设（费率、数量规则未核实），界面上如实标注
-CONFIG_FILE = EXAMPLES / "unverified-research-config.json"
+# 以下都是研究假设（费率、数量规则、维持保证金率未核实），界面上如实标注
+CONFIG_TEMPLATE = EXAMPLES / "leveraged-research-config.json"  # 逐仓、按风险定仓
 COST_PROFILE = EXAMPLES / "venue-cost-unverified.json"
-PARAMETERS = EXAMPLES / "p01-parameters.json"
+
+# 策略：(界面名称, plan-local-p01 --strategy, 参数文件, 最短评估小时)
+# 最短评估 = 入场截止 + 最长持有，向上取整（即时 5 分钟 + 4 小时；条件 1 小时 + 4 小时）
+STRATEGIES = {
+    "DUAL_IMMEDIATE": (
+        "P01 双向 · T 时立即判断",
+        "P01_DUAL_5M",
+        EXAMPLES / "p01-dual-immediate-parameters.json",
+        5,
+    ),
+    "DUAL_CONDITIONAL": (
+        "P01 双向 · T 后条件触发",
+        "P01_DUAL_5M",
+        EXAMPLES / "p01-dual-conditional-parameters.json",
+        5,
+    ),
+    "G1": ("P01 只做多（第一代）", "G1_P01_5M_LONG", EXAMPLES / "p01-parameters.json", 4),
+}
 
 BAR_MS = 300_000  # P01 固定 5m
 SPLITS = ("TRAIN", "VALIDATION", "REGRESSION")  # SEALED_OOS 走封存流程，不从这里开
 MIN_HISTORY_DAYS = 21  # P01 预热需要 21 天连续 5m 历史
 MIN_EVAL_HOURS = 4  # P01 默认最长持有 4 小时
+# AGENTS.md §3：每笔风险 ≤ 1% 权益；杠杆默认 3 倍、硬上限 5 倍（核心也会拒绝越界）
+RISK_PCT_MIN, RISK_PCT_MAX, RISK_PCT_DEFAULT = Decimal("0.1"), Decimal("1"), Decimal("1")
+LEVERAGE_MIN, LEVERAGE_MAX, LEVERAGE_DEFAULT = 1, 5, 3
 
 
 @dataclass(frozen=True)
@@ -31,10 +52,13 @@ class CaseInput:
     symbol: str
     decision_at: datetime  # UTC
     history_days: int = MIN_HISTORY_DAYS
-    eval_hours: int = MIN_EVAL_HOURS
+    eval_hours: int = 6
     split: str = "TRAIN"
     generation: int = 1
     seed: int = 7
+    strategy: str = "DUAL_IMMEDIATE"
+    risk_pct: Decimal = RISK_PCT_DEFAULT  # 每笔止损亏损占权益的百分比
+    leverage: int = LEVERAGE_DEFAULT
 
     @property
     def front_start(self) -> datetime:
@@ -68,12 +92,19 @@ def validate(case: CaseInput, now: datetime | None = None) -> list[str]:
         errors.append("决策时间 T 必须对齐 5 分钟（例如 00:00、00:05）")
     if case.history_days < MIN_HISTORY_DAYS:
         errors.append(f"历史天数至少 {MIN_HISTORY_DAYS} 天（P01 预热需要）")
-    if case.eval_hours < MIN_EVAL_HOURS:
-        errors.append(f"评估时长至少 {MIN_EVAL_HOURS} 小时（P01 最长持有 4 小时）")
+    need = STRATEGIES[case.strategy][3] if case.strategy in STRATEGIES else MIN_EVAL_HOURS
+    if case.eval_hours < need:
+        errors.append(f"评估时长至少 {need} 小时（入场截止 + 最长持有 4 小时）")
     if case.split not in SPLITS:
         errors.append(f"数据切分只能是 {' / '.join(SPLITS)}")
     if case.generation < 0 or case.seed < 0:
         errors.append("代数和种子不能为负")
+    if case.strategy not in STRATEGIES:
+        errors.append("未知策略")
+    if not RISK_PCT_MIN <= Decimal(case.risk_pct) <= RISK_PCT_MAX:
+        errors.append(f"每笔风险只能在 {RISK_PCT_MIN}% 到 {RISK_PCT_MAX}% 之间（风控红线）")
+    if not LEVERAGE_MIN <= case.leverage <= LEVERAGE_MAX:
+        errors.append(f"杠杆只能在 {LEVERAGE_MIN} 到 {LEVERAGE_MAX} 倍之间（风控红线）")
     if case.decision_at.tzinfo is not None:
         # 依赖数据模块"只提供已结束月份"（data.binance.vision 的月度归档）。
         # 以后数据模块若支持当月增量数据，这里要同步放宽。
@@ -111,11 +142,22 @@ def month_span(case: CaseInput) -> tuple[str, str]:
     return f"{case.front_start:%Y-%m}", f"{last:%Y-%m}"
 
 
+def config_payload(case: CaseInput) -> dict:
+    """SimulationConfig：模板 + 本次的风险比例与杠杆（逐仓，名义仓位上限 = 权益 × 杠杆）。"""
+    payload = json.loads(CONFIG_TEMPLATE.read_text(encoding="utf-8"))
+    payload["risk_fraction"] = str(Decimal(case.risk_pct) / 100)
+    payload["gross_leverage_cap"] = payload["exchange_leverage"] = str(case.leverage)
+    return payload
+
+
 def write_request(case: CaseInput, run_dir: Path, run_id: str, code_version: str) -> Path:
+    """建运行目录，写 request.json 和 config.json（本次运行的冻结设置）。"""
     run_dir.mkdir(parents=True, exist_ok=False)
     path = run_dir / "request.json"
     payload = request_payload(case, run_id, code_version)
     path.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    config = json.dumps(config_payload(case), sort_keys=True, indent=2)
+    (run_dir / "config.json").write_text(config + "\n", encoding="utf-8")
     return path
 
 
@@ -123,6 +165,7 @@ def plan_steps(case: CaseInput, run_dir: Path, request_path: Path) -> list[Step]
     first, last = month_span(case)
     inp, plugin = run_dir / "input", run_dir / "plugin"
     core = ("-m", "validation_core")
+    _, strategy_id, parameters, _ = STRATEGIES[case.strategy]
     return [
         Step(
             "data",
@@ -134,14 +177,14 @@ def plan_steps(case: CaseInput, run_dir: Path, request_path: Path) -> list[Step]
             "prepare",
             "准备案例",
             (*core, "prepare-local", "--request", str(request_path),
-             "--config", str(CONFIG_FILE), "--cost-profile", str(COST_PROFILE),
+             "--config", str(run_dir / "config.json"), "--cost-profile", str(COST_PROFILE),
              "--output", str(inp)),
         ),
         Step(
             "plan",
             "冻结 P01 判断",
-            (*core, "plan-local-p01", "--case", str(inp), "--parameters", str(PARAMETERS),
-             "--output", str(plugin)),
+            (*core, "plan-local-p01", "--case", str(inp), "--parameters", str(parameters),
+             "--strategy", strategy_id, "--output", str(plugin)),
         ),
         Step(
             "run",

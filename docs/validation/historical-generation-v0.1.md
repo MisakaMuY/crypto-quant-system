@@ -1,5 +1,7 @@
 # 双向、双模式历史回溯与批次迭代 0.1
 
+> 【Claude】v0.4 补充：下文"每案 100 USDT、无杠杆"已经按 Misaka 的更正改为**逐仓杠杆、按风险定仓**（默认 3 倍、1%）。批次报告新增 R 统计，候选窗口可以用 `pool-candidates` 从按时点生成的币池里生成。见 [leveraged-research-v0.4.md](leveraged-research-v0.4.md)；指标触发接口草案见 [indicator-trigger-v0.4.md](indicator-trigger-v0.4.md)。
+
 【Codex】Issue #32；承接沟通区评论6523448018。这里实现的是可重放的离线研究流程，最终产品仍面向OKX永续自动化。没有连接账户、下单或提高杠杆。研究本金继续按ADR0004采用每案100USDT、无杠杆；独立案例不能当成共享本金的连续交易账户。
 
 ## 与用户描述的对应
