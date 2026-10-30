@@ -114,6 +114,19 @@ QScrollBar::add-line, QScrollBar::sub-line {{
     border-radius: 8px;
     padding: 9px 28px;
 }}
+#Editor {{
+    background: {bg};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 6px;
+}}
+#Editor:focus {{
+    border-color: {muted};
+}}
+QSplitter::handle {{
+    background: transparent;
+    height: 12px;
+}}
 #SecondaryButton {{
     background: transparent;
     color: {text};

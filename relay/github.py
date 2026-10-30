@@ -1,4 +1,4 @@
-"""只读访问 GitHub：取最近的 Issue / PR 正文和评论。
+"""访问 GitHub：读取最近的 Issue / PR 正文和评论；唯一的写操作是在沟通区发评论。
 
 令牌从本机 gh 的登录状态读取，只放在内存里，不保存、不打印。
 网络走 Windows 系统代理（urllib 在环境变量为空时会读取注册表里的代理设置）。
@@ -57,25 +57,39 @@ def gh_token() -> str:
     return token
 
 
-def http_fetcher(token: str, timeout: float = 30) -> FetchJson:
+def _request(token: str, url: str, payload: dict | None = None, timeout: float = 30):
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method="GET" if payload is None else "POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+        },
+    )
     opener = urllib.request.build_opener()  # 默认使用系统代理
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as e:  # noqa: BLE001 — 统一转成不含令牌的错误信息
+        raise RelayError(f"访问 GitHub 失败：{type(e).__name__}: {e}") from None
 
-    def fetch(url: str) -> list[dict]:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
-        try:
-            with opener.open(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception as e:  # noqa: BLE001 — 统一转成不含令牌的错误信息
-            raise RelayError(f"访问 GitHub 失败：{type(e).__name__}: {e}") from None
 
-    return fetch
+def http_fetcher(token: str, timeout: float = 30) -> FetchJson:
+    return lambda url: _request(token, url, timeout=timeout)
+
+
+def post_comment(issue_number: int, body: str) -> str:
+    """以本机 gh 登录的身份（Misaka）在指定 Issue 下发评论，返回评论链接。
+
+    只由「沟通区」的「发送评论」按钮在 Misaka 确认后调用。
+    """
+    slug = local_repo_slug()
+    url = f"{API}/repos/{slug}/issues/{issue_number}/comments"
+    return _request(gh_token(), url, {"body": body})["html_url"]
 
 
 def _parse_time(value: str) -> datetime:
