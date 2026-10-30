@@ -1,0 +1,143 @@
+"""读取一次运行的 JSON 产物（合同 v0.3 + LocalDataReceipt），整理成界面要显示的摘要。"""
+
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+RESULT_FILES = ("RunManifest.json", "FrozenPlan.json", "ReplayResult.json", "LocalDataReceipt.json")
+
+
+@dataclass(frozen=True)
+class Scenario:
+    slippage_bps: str
+    status: str
+    modeled_return: str | None
+    net_return: str | None
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    run_id: str
+    path: Path
+    symbol: str
+    decision_at: datetime
+    split: str
+    generation: int
+    strategy: str
+    decision: str
+    plan_reasons: list[str]
+    status: str
+    replay_reasons: list[str]
+    initial_equity: str
+    modeled_return: str | None
+    net_return: str | None
+    modeled_pnl: str | None
+    net_pnl: str | None
+    cost_complete: bool
+    ledger_events: int
+    scenarios: list[Scenario] = field(default_factory=list)
+    requested_bars: dict = field(default_factory=dict)
+    present_bars: dict = field(default_factory=dict)
+    limitations: list[str] = field(default_factory=list)
+
+
+def _read(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_summary(run_dir: Path) -> RunSummary | None:
+    """结果不完整（例如运行失败）时返回 None。"""
+    results = run_dir / "results"
+    if not all((results / name).exists() for name in RESULT_FILES):
+        return None
+    manifest = _read(results / "RunManifest.json")
+    plan = _read(results / "FrozenPlan.json")
+    replay = _read(results / "ReplayResult.json")
+    quality = _read(results / "LocalDataReceipt.json").get("quality", {})
+    return RunSummary(
+        run_id=manifest["run_id"],
+        path=run_dir,
+        symbol=manifest["symbol"],
+        decision_at=datetime.fromtimestamp(manifest["decision_at_ms"] / 1000, UTC),
+        split=manifest["split"],
+        generation=manifest["generation"],
+        strategy=f"{plan['strategy_id']} v{plan['strategy_version']}",
+        decision=plan["decision"],
+        plan_reasons=list(plan["reason_codes"]),
+        status=replay["status"],
+        replay_reasons=list(replay["reason_codes"]),
+        initial_equity=replay["initial_equity"],
+        modeled_return=replay["modeled_return"],
+        net_return=replay["net_return"],
+        modeled_pnl=replay["modeled_pnl"],
+        net_pnl=replay["net_pnl"],
+        cost_complete=bool(replay["cost_complete"]),
+        ledger_events=len(replay["ledger"]),
+        scenarios=[
+            Scenario(s["slippage_bps"], s["status"], s["modeled_return"], s["net_return"])
+            for s in replay["slippage_sensitivity"]
+        ],
+        requested_bars=quality.get("requested_bars", {}),
+        present_bars=quality.get("present_bars", {}),
+        limitations=list(quality.get("limitations", [])),
+    )
+
+
+def list_runs(root: Path) -> list[Path]:
+    """有完整结果的运行目录，最新的在前。"""
+    if not root.exists():
+        return []
+    runs = [p for p in root.iterdir() if (p / "results" / "ReplayResult.json").exists()]
+    return sorted(runs, key=lambda p: (p / "results" / "ReplayResult.json").stat().st_mtime,
+                  reverse=True)  # fmt: skip
+
+
+# 常见代码的中文说明；没收录的代码原样显示，不猜含义
+CODE_NOTES = {
+    "NO_TRADE": "不交易",
+    "TREND_GATE_NOT_PASSED": "趋势过滤未通过",
+    "OHLC_MODEL_NOT_LIVE_EXECUTION": "按 K 线模型估算，不等于实盘成交",
+    "HISTORICAL_BAR_AVAILABILITY_ASSUMED_AT_CLOSE": "假设 K 线收盘即可知，未测真实延迟",
+    "UPSTREAM_FLOAT64_PRECISION_NOT_RECOVERABLE": "上游数据为 float64，原始精度无法恢复",
+    "RAW_ARCHIVE_PROVENANCE_NOT_EXPOSED_BY_DATA_API": "数据接口未提供原始文件来源证明",
+    "FUNDING_COVERAGE_UNCONFIRMED": "资金费覆盖范围未确认",
+    "FUNDING_SETTLEMENT_MARK_UNAVAILABLE": "缺少资金费结算价",
+    "EXCHANGE_RULES_UNVERIFIED_CONFIG_IS_RESEARCH_ASSUMPTION": "交易规则未核实，配置只是研究假设",
+    "NO_STRATEGY_ADMISSION": "不构成策略准入",
+    "TARGET_VENUE_DIFFERS_FROM_HISTORICAL_DATA": "目标交易所（欧易）与历史数据来源（币安）不同",
+    "FEE_VENUE_UNVERIFIED": "手续费来源未核实",
+}
+
+
+def explain(code: str) -> str:
+    note = CODE_NOTES.get(code)
+    return f"{note}（{code}）" if note else code
+
+
+def bar_counts(s: RunSummary) -> str:
+    """历史对应 requested.history；成交价 / 标记价格的评估流都对应 requested.future。"""
+    names = {
+        "history": ("历史", "history"),
+        "trade": ("成交价", "future"),
+        "mark": ("标记价格", "future"),
+    }
+    parts = []
+    for key, present in s.present_bars.items():
+        label, req_key = names.get(key, (key, key))
+        parts.append(f"{label} {s.requested_bars.get(req_key, '?')} / {present}")
+    return "；".join(parts)
+
+
+def fmt_ratio(value: str | None) -> str:
+    """比例转百分数；null 明确显示"不计算"，绝不显示成 0。"""
+    if value is None:
+        return "不计算（成本不完整）"
+    return f"{Decimal(value) * 100:.2f}%"
+
+
+def fmt_usdt(value: str | None) -> str:
+    if value is None:
+        return "不计算（成本不完整）"
+    return f"{Decimal(value):+.4f} USDT"
