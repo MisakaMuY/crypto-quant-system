@@ -9,6 +9,7 @@ from validation_core.contracts import canonical
 from validation_core.local_data import (
     LocalCaseRequest,
     bars_from_frame,
+    funding_observations,
     plan_local_p01,
     prepare_local_case,
     run_local_case,
@@ -177,9 +178,56 @@ def test_invalid_local_history_is_not_silently_repaired(fixture, bad):
     if bad == "naive":
         frame["open_time"] = frame.open_time.dt.tz_localize(None)
     if bad == "submillisecond":
+        # Construct the invalid input at ns precision; pandas 3 rejects inserting
+        # this value into a us column before the bridge can validate it.
+        frame["open_time"] = frame.open_time.dt.as_unit("ns")
         frame.loc[2, "open_time"] += pd.Timedelta(nanoseconds=1)
     with pytest.raises(ValueError):
         bars_from_frame(frame, 0, request.decision_at_ms, "trade")
+
+
+@pytest.mark.parametrize("unit", ["s", "ms", "us", "ns"])
+@pytest.mark.parametrize("kind", ["trade", "mark", "funding"])
+def test_parquet_time_units_preserve_exact_epoch_milliseconds(tmp_path, fixture, unit, kind):
+    api, _, _ = fixture
+    start = 1_704_067_200_000  # 2024-01-01T00:00:00Z
+    if kind == "funding":
+        frame, column = api.funding.copy(), "funding_time"
+        times = [start + (1000 if unit == "s" else 1008)]
+    else:
+        frame, column = api.trade.iloc[:3].copy(), "open_time"
+        times = [start + i * STEP for i in range(3)]
+    frame[column] = pd.Series(pd.to_datetime(times, unit="ms", utc=True)).dt.as_unit(unit)
+    path = tmp_path / "timestamps.parquet"
+    frame.to_parquet(path, index=False)
+    loaded = pd.read_parquet(path)
+    # Parquet represents seconds as milliseconds; us/ns remain distinct.
+    assert loaded[column].dt.unit == ("ms" if unit == "s" else unit)
+    for source in (frame, loaded):
+        if kind == "funding":
+            events = funding_observations(source, start, start + 3 * STEP)
+            assert [event["timestamp_ms"] for event in events] == times
+        else:
+            bars = bars_from_frame(source, start, start + 3 * STEP, kind)
+            assert [bar.start_ms for bar in bars] == times
+            assert [bar.end_ms for bar in bars] == [at + STEP for at in times]
+
+
+@pytest.mark.parametrize("unit,offset_ns", [("us", 1000), ("ns", 1)])
+@pytest.mark.parametrize("kind", ["trade", "funding"])
+def test_submillisecond_times_rejected_without_truncation(fixture, unit, offset_ns, kind):
+    api, request, _ = fixture
+    if kind == "funding":
+        frame, column = api.funding.copy(), "funding_time"
+    else:
+        frame, column = api.trade.iloc[:3].copy(), "open_time"
+    frame[column] = frame[column].dt.as_unit(unit)
+    frame.loc[0, column] += pd.Timedelta(nanoseconds=offset_ns)
+    with pytest.raises(ValueError, match="Timestamp must retain exact milliseconds"):
+        if kind == "funding":
+            funding_observations(frame, request.decision_at_ms, request.evaluation_end_ms)
+        else:
+            bars_from_frame(frame, 0, request.decision_at_ms, kind)
 
 
 def test_history_gap_is_counted_then_rejected_by_plugin(tmp_path, fixture):

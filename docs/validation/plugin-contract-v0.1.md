@@ -6,13 +6,18 @@
 
 ```python
 from pathlib import Path
+
 from validation_core.plugins import generate_frozen_plan
-from validation_strategies.p01 import P01Plugin, DEFAULT_PARAMETERS
+from validation_strategies.p01 import DEFAULT_PARAMETERS, P01Plugin
 
 plan = generate_frozen_plan(
-    P01Plugin(), manifest, dict(DEFAULT_PARAMETERS), history_prefix,
+    P01Plugin(),
+    manifest,
+    dict(DEFAULT_PARAMETERS),
+    history_prefix,
     Path("research-runs/case-001/plugin"),
-    background=(), last_exit_at_ms=None,
+    background=(),
+    last_exit_at_ms=None,
 )
 ```
 
