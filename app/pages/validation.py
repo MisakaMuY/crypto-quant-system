@@ -44,6 +44,7 @@ from app.validation.results import (
     fmt_usdt,
     list_runs,
     load_summary,
+    null_note,
 )
 
 STEP_ICONS = {"wait": "○", "run": "◐", "ok": "✓", "fail": "✕", "skip": "–"}
@@ -328,6 +329,8 @@ class ValidationPage(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(24)
         grid.setVerticalSpacing(6)
+        modeled_null = null_note(s.status)  # 模型收益不含资金费，null 与成本无关
+        net_null = null_note(s.status, s.cost_complete)
         rows = [
             ("交易对 / 决策时间", f"{s.symbol} · {s.decision_at:%Y-%m-%d %H:%M} UTC"),
             ("切分 / 代数", f"{s.split} · 第 {s.generation} 代"),
@@ -335,10 +338,10 @@ class ValidationPage(QWidget):
             ("P01 判断", s.decision),
             ("判断理由", "；".join(explain(c) for c in s.plan_reasons)),
             ("回放状态", s.status),
-            ("模型收益率", fmt_ratio(s.modeled_return)),
-            ("模型盈亏", fmt_usdt(s.modeled_pnl)),
-            ("净收益率", fmt_ratio(s.net_return)),
-            ("净盈亏", fmt_usdt(s.net_pnl)),
+            ("模型收益率", fmt_ratio(s.modeled_return, modeled_null)),
+            ("模型盈亏", fmt_usdt(s.modeled_pnl, modeled_null)),
+            ("净收益率", fmt_ratio(s.net_return, net_null)),
+            ("净盈亏", fmt_usdt(s.net_pnl, net_null)),
             ("成本完整", "是" if s.cost_complete else "否"),
             ("账本事件", str(s.ledger_events)),
             ("回放说明", "；".join(explain(c) for c in s.replay_reasons)),
@@ -359,8 +362,9 @@ class ValidationPage(QWidget):
         for sc in s.scenarios:
             self.result_layout.addWidget(
                 QLabel(
-                    f"{sc.slippage_bps} bps · {sc.status} · 模型 {fmt_ratio(sc.modeled_return)}"
-                    f" · 净 {fmt_ratio(sc.net_return)}"
+                    f"{sc.slippage_bps} bps · {sc.status}"
+                    f" · 模型 {fmt_ratio(sc.modeled_return, null_note(sc.status))}"
+                    f" · 净 {fmt_ratio(sc.net_return, null_note(sc.status, s.cost_complete))}"
                 )
             )
 

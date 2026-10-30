@@ -130,14 +130,28 @@ def bar_counts(s: RunSummary) -> str:
     return "；".join(parts)
 
 
-def fmt_ratio(value: str | None) -> str:
+# 这些状态下收益为 null 是因为评估窗口数据不够，而不是成本问题
+DATA_SHORT_STATUSES = ("CENSORED", "INCOMPLETE_DATA")
+NULL_GENERIC = "不计算（见回放状态与说明）"
+
+
+def null_note(status: str, cost_complete: bool | None = None) -> str:
+    """null 的显示文案：按回放状态说明原因；判断不了就指向回放说明，不猜。"""
+    if status in DATA_SHORT_STATUSES:
+        return "不计算（数据不足或截尾）"
+    if cost_complete is False:
+        return "不计算（成本不完整）"
+    return NULL_GENERIC
+
+
+def fmt_ratio(value: str | None, null: str = NULL_GENERIC) -> str:
     """比例转百分数；null 明确显示"不计算"，绝不显示成 0。"""
     if value is None:
-        return "不计算（成本不完整）"
+        return null
     return f"{Decimal(value) * 100:.2f}%"
 
 
-def fmt_usdt(value: str | None) -> str:
+def fmt_usdt(value: str | None, null: str = NULL_GENERIC) -> str:
     if value is None:
-        return "不计算（成本不完整）"
+        return null
     return f"{Decimal(value):+.4f} USDT"
