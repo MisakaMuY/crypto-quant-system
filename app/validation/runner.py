@@ -75,6 +75,8 @@ def validate(case: CaseInput, now: datetime | None = None) -> list[str]:
     if case.generation < 0 or case.seed < 0:
         errors.append("代数和种子不能为负")
     if case.decision_at.tzinfo is not None:
+        # 依赖数据模块"只提供已结束月份"（data.binance.vision 的月度归档）。
+        # 以后数据模块若支持当月增量数据，这里要同步放宽。
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         if case.evaluation_end > month_start:
             errors.append("评估窗口必须在上个月底之前结束（数据站只提供已结束月份的数据）")

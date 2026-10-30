@@ -5,7 +5,15 @@ from pathlib import Path
 import pytest
 
 from app.validation import runner
-from app.validation.results import bar_counts, explain, fmt_ratio, fmt_usdt, list_runs, load_summary
+from app.validation.results import (
+    bar_counts,
+    explain,
+    fmt_ratio,
+    fmt_usdt,
+    list_runs,
+    load_summary,
+    null_note,
+)
 
 NOW = datetime(2026, 10, 30, 12, tzinfo=UTC)
 T = datetime(2024, 1, 22, tzinfo=UTC)
@@ -103,11 +111,27 @@ def test_summary_keeps_nulls_and_all_limitations(tmp_path):
     assert s.net_return is None and not s.cost_complete
     assert fmt_ratio(s.net_return).startswith("不计算")  # null 不显示成 0
     assert fmt_usdt(s.net_pnl).startswith("不计算")
+    assert fmt_ratio("0") == "0.00%"  # NO_TRADE 的已知零收益照常显示
     assert fmt_ratio(s.modeled_return) == "1.23%"
     assert s.limitations == ["FEE_VENUE_UNVERIFIED", "NEW_ONE"]
     assert explain("NEW_ONE") == "NEW_ONE"  # 不认识的代码原样显示
     assert "手续费" in explain("FEE_VENUE_UNVERIFIED")
     assert bar_counts(s) == "历史 10 / 10；成交价 4 / 4；标记价格 4 / 3"
+
+
+@pytest.mark.parametrize(
+    ("status", "cost_complete", "note"),
+    [
+        ("CENSORED", False, "不计算（数据不足或截尾）"),
+        ("INCOMPLETE_DATA", None, "不计算（数据不足或截尾）"),
+        ("CLOSED", False, "不计算（成本不完整）"),
+        ("CLOSED", None, "不计算（见回放状态与说明）"),  # 模型收益：与成本无关
+        ("SOMETHING_NEW", True, "不计算（见回放状态与说明）"),
+    ],
+)
+def test_null_note_follows_replay_status(status, cost_complete, note):
+    assert null_note(status, cost_complete) == note
+    assert fmt_ratio(None, null_note(status, cost_complete)) == note
 
 
 def test_incomplete_run_has_no_summary_and_is_not_listed(tmp_path):
