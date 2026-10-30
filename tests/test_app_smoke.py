@@ -16,6 +16,13 @@ def test_main_window_lists_registered_pages(qapp):
     assert isinstance(window.stack.currentWidget(), ValidationPage)
 
 
+def test_start_page_option(qapp):
+    from app.pages.relay import RelayPage
+
+    assert isinstance(MainWindow(start_page="relay").stack.currentWidget(), RelayPage)
+    assert isinstance(MainWindow(start_page="nope").stack.currentWidget(), ValidationPage)
+
+
 def test_status_bar_shows_paper_mode(qapp):
     window = MainWindow()
     assert window.mode_label.text() == MODE_TEXT
