@@ -92,6 +92,46 @@ def test_cli_prints_demo_mode_and_never_the_secret(monkeypatch, capsys):
     assert all(secret not in out for secret in FAKE.values())
 
 
+GOOD_SHAPE = {"OKX_API_KEY": "0a1b2c3d-1111-2222-3333-444455556666",
+              "OKX_API_SECRET": "ABCDEF0123456789ABCDEF0123456789",
+              "OKX_API_PASSPHRASE": "Fake-pass-1"}  # fmt: skip
+
+
+def test_shape_report_flags_copy_mistakes_without_showing_values():
+    good = okx.shape_report(GOOD_SHAPE)
+    assert all(line.startswith("✓") for line in good)
+    bad = okx.shape_report({"OKX_API_KEY": "0a1b 2c3d", "OKX_API_SECRET": "ＡＢＣ",
+                            "OKX_API_PASSPHRASE": ""})  # fmt: skip
+    text = "\n".join(bad)
+    assert "中间有空格" in text and "全角" in text and "没有填" in text
+    assert "0a1b" not in text and "ＡＢＣ" not in text
+
+
+def test_environment_report_tells_demo_from_live_keys():
+    class Client:
+        def __init__(self, demo, works_on):
+            self.demo, self.works_on = demo, works_on
+
+        def privateGetAccountConfig(self):  # noqa: N802
+            if self.demo != self.works_on:
+                raise RuntimeError('okx {"msg":"Invalid OK-ACCESS-KEY","code":"50111"}')
+            return {"data": [{"perm": "read_only,trade"}]}
+
+    live_key = okx.environment_report(GOOD_SHAPE, lambda env, demo: Client(demo, False))
+    assert live_key[0].startswith("✕ 【模拟盘】") and "50111" in live_key[0]
+    assert live_key[1].startswith("✓ 这把 Key 在【实盘】可用")
+    demo_key = okx.environment_report(GOOD_SHAPE, lambda env, demo: Client(demo, True))
+    assert demo_key[0].startswith("✓ 这把 Key 在【模拟盘】可用")
+
+
+def test_diagnose_cli_never_prints_values(monkeypatch, capsys):
+    monkeypatch.setattr(okx, "load_env", lambda: dict(GOOD_SHAPE))
+    monkeypatch.setattr(okx, "environment_report", lambda env: ["✓ 这把 Key 在【模拟盘】可用"])
+    assert cli.main(["diagnose"]) == 0
+    out = capsys.readouterr().out
+    assert all(value not in out for value in GOOD_SHAPE.values())
+
+
 def test_cli_shouts_when_live(monkeypatch, capsys):
     monkeypatch.setattr(okx, "load_env", lambda: {**FAKE, "LIVE_TRADING": "true"})
     monkeypatch.setattr(okx, "make_client", lambda env: FakeClient())

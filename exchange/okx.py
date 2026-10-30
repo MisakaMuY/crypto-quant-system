@@ -4,6 +4,7 @@
 """
 
 import os
+import re
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,7 +49,8 @@ def proxy_url(env: dict[str, str]) -> str | None:
     return env.get("OKX_PROXY") or urllib.request.getproxies().get("https")
 
 
-def make_client(env: dict[str, str]):
+def make_client(env: dict[str, str], demo: bool | None = None):
+    """demo=None 按 LIVE_TRADING 决定；诊断时可显式指定模拟盘 / 实盘（只用于只读查询）。"""
     import ccxt
 
     options = {"enableRateLimit": True, "timeout": 20_000}
@@ -61,9 +63,72 @@ def make_client(env: dict[str, str]):
             "password": env["OKX_API_PASSPHRASE"],
         }
     client = ccxt.okx(options)
-    if not live_trading(env):
+    if (not live_trading(env)) if demo is None else demo:
         client.set_sandbox_mode(True)  # 请求头带 x-simulated-trading: 1，走欧易模拟交易
     return client
+
+
+# ---------- 诊断：不显示密钥，只报告格式和这把 Key 属于哪个环境 ----------
+
+UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+SECRET = re.compile(r"[0-9a-zA-Z]{32}")
+# 欧易私有接口常见错误码（以欧易文档为准）
+ERROR_HINTS = {
+    "50101": "这把 Key 和当前环境不匹配（模拟盘 Key 连了实盘，或反过来）",
+    "50105": "Passphrase 不对",
+    "50110": "IP 不在这把 Key 的白名单里",
+    "50111": "欧易不认识这个 API Key（复制错了，或者 Key 已删除）",
+    "50113": "签名不对，通常是 Secret Key 填错",
+    "50119": "这个 API Key 不存在",
+}
+LABELS = {
+    "OKX_API_KEY": "API Key",
+    "OKX_API_SECRET": "Secret Key",
+    "OKX_API_PASSPHRASE": "Passphrase",
+}
+
+
+def shape_report(env: dict[str, str]) -> list[str]:
+    """只检查格式，不输出内容：长度、有没有空格 / 中文全角字符、像不像欧易的格式。"""
+    lines = []
+    for name in KEY_NAMES:
+        value, label = env.get(name, ""), LABELS[name]
+        if not value:
+            lines.append(f"✕ {label}：没有填")
+            continue
+        issues = []
+        if any(ch.isspace() for ch in value):
+            issues.append("中间有空格")
+        if not value.isascii():
+            issues.append("含中文、全角或不可见字符")
+        if name == "OKX_API_KEY" and not UUID.fullmatch(value):
+            issues.append("不像欧易 API Key 的格式（应为 36 位、8-4-4-4-12 带横线）")
+        if name == "OKX_API_SECRET" and not SECRET.fullmatch(value):
+            issues.append("不像欧易 Secret Key 的格式（通常 32 位字母数字）")
+        mark = "✕" if issues else "✓"
+        lines.append(
+            f"{mark} {label}：{len(value)} 位" + (f"，{'；'.join(issues)}" if issues else "")
+        )
+    return lines
+
+
+def _code(error: Exception) -> str | None:
+    found = re.search(r'"code"\s*:\s*"(\d+)"', str(error))
+    return found.group(1) if found else None
+
+
+def environment_report(env: dict[str, str], factory=make_client) -> list[str]:
+    """分别用模拟盘、实盘做一次只读的账户配置查询，判断这把 Key 属于哪边。不下单。"""
+    lines = []
+    for demo, name in ((True, "模拟盘"), (False, "实盘")):
+        try:
+            perm = factory(env, demo=demo).privateGetAccountConfig()["data"][0].get("perm")
+            lines.append(f"✓ 这把 Key 在【{name}】可用，权限：{perm}")
+        except Exception as error:  # noqa: BLE001 — 只读诊断，把原因翻译出来
+            code = _code(error)
+            hint = ERROR_HINTS.get(code, f"{type(error).__name__}")
+            lines.append(f"✕ 【{name}】不可用：{hint}" + (f"（错误码 {code}）" if code else ""))
+    return lines
 
 
 @dataclass

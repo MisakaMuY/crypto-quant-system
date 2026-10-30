@@ -17,9 +17,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m exchange", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="只读检查：公开行情、Key 权限、账户配置、USDT 余额")
-    parser.parse_args(argv)
+    sub.add_parser("diagnose", help="Key 连不上时用：检查格式，并判断是模拟盘还是实盘的 Key")
+    args = parser.parse_args(argv)
 
     env = okx.load_env()
+    if args.command == "diagnose":
+        print("诊断（只读，不下单，不显示密钥）：")
+        for line in okx.shape_report(env):
+            print("  " + line)
+        if okx.has_keys(env):
+            for line in okx.environment_report(env):
+                print("  " + line)
+        print("\n模拟盘那一行是 ✓ 就说明 Key 没问题，再运行 python -m exchange check。")
+        return 0
     if okx.live_trading(env):
         print(LIVE_WARNING)
     else:
