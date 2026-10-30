@@ -356,7 +356,7 @@ def test_invalid_decimal_types(value):
     "changes",
     [
         {"risk_fraction": "0.02"},
-        {"exchange_leverage": "6"},
+        {"exchange_leverage": "101"},
         {"margin_mode": "CROSS"},
         {"slippage_bps": "-1"},
     ],

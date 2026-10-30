@@ -50,6 +50,14 @@ def test_stop_beyond_liquidation_is_rejected_before_reading_future():
     assert result.cost_complete and result.net_return == 0  # nothing opened, known zero
 
 
+def test_100x_allowed_but_a_one_percent_stop_is_beyond_liquidation():
+    m, p, c, _ = setup_case(
+        gross_leverage_cap="100", exchange_leverage="100", minimum_notional="1"
+    )  # 100x long liquidates ~0.5% below the 100.5 limit, the 99 stop is 1.5% away
+    result = replay(m, p, c, ())
+    assert result.status == "REJECTED" and "STOP_BEYOND_LIQUIDATION" in result.reason_codes
+
+
 def test_short_stop_beyond_liquidation_is_mirrored():
     m, p, c, _ = setup_case(gross_leverage_cap="5", exchange_leverage="5", minimum_notional="1")
     p = replace(p, decision="SHORT", entry_limit="99.5", stop_price="120")  # liq ~ 118.8
@@ -89,7 +97,7 @@ def test_risk_per_trade_allowed_range(risk):
         {"risk_fraction": "0.0101"},  # above the 1% red line
         {"maintenance_margin_rate": "0"},
         {"maintenance_margin_rate": "0.34"},  # >= initial margin at 3x
-        {"gross_leverage_cap": "5.5", "exchange_leverage": "5.5"},
+        {"gross_leverage_cap": "100.5", "exchange_leverage": "100.5"},
     ],
 )
 def test_leverage_and_risk_red_lines(changes):
