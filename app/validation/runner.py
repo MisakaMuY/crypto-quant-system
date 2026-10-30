@@ -42,9 +42,9 @@ BAR_MS = 300_000  # P01 固定 5m
 SPLITS = ("TRAIN", "VALIDATION", "REGRESSION")  # SEALED_OOS 走封存流程，不从这里开
 MIN_HISTORY_DAYS = 21  # P01 预热需要 21 天连续 5m 历史
 MIN_EVAL_HOURS = 4  # P01 默认最长持有 4 小时
-# AGENTS.md §3：每笔风险 ≤ 1% 权益；杠杆默认 3 倍、硬上限 5 倍（核心也会拒绝越界）
+# AGENTS.md §3：每笔风险 ≤ 1% 权益；杠杆默认 3 倍、硬上限 100 倍（决策 0009，核心也会拒绝越界）
 RISK_PCT_MIN, RISK_PCT_MAX, RISK_PCT_DEFAULT = Decimal("0.1"), Decimal("1"), Decimal("1")
-LEVERAGE_MIN, LEVERAGE_MAX, LEVERAGE_DEFAULT = 1, 5, 3
+LEVERAGE_MIN, LEVERAGE_MAX, LEVERAGE_DEFAULT = 1, 100, 3
 
 
 @dataclass(frozen=True)
@@ -140,6 +140,14 @@ def request_payload(case: CaseInput, run_id: str, code_version: str) -> dict:
 def month_span(case: CaseInput) -> tuple[str, str]:
     last = case.evaluation_end - timedelta(milliseconds=1)  # 评估窗口左闭右开
     return f"{case.front_start:%Y-%m}", f"{last:%Y-%m}"
+
+
+def liquidation_distance(leverage: int) -> Decimal:
+    """逐仓多单：价格反向走多少会强平（用模板里的维持保证金率，研究假设）。"""
+    mmr = Decimal(
+        json.loads(CONFIG_TEMPLATE.read_text(encoding="utf-8"))["maintenance_margin_rate"]
+    )
+    return 1 - (1 - Decimal(1) / leverage) / (1 - mmr)
 
 
 def config_payload(case: CaseInput) -> dict:

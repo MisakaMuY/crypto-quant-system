@@ -63,7 +63,7 @@ def test_request_payload_has_exact_local_case_request_fields():
     [
         ({"risk_pct": Decimal("1.1")}, "每笔风险"),
         ({"risk_pct": Decimal("0.05")}, "每笔风险"),
-        ({"leverage": 6}, "杠杆"),
+        ({"leverage": 101}, "杠杆"),
         ({"leverage": 0}, "杠杆"),
         ({"strategy": "NOPE"}, "未知策略"),
         ({"strategy": "DUAL_CONDITIONAL", "eval_hours": 4}, "评估时长至少 5"),
@@ -84,6 +84,18 @@ def test_config_carries_risk_and_leverage_into_isolated_risk_budget(tmp_path):
     steps = runner.plan_steps(case, tmp_path / "run", request)
     assert str(tmp_path / "run" / "config.json") in steps[1].args
     assert steps[2].args[steps[2].args.index("--strategy") + 1] == "P01_DUAL_5M"
+
+
+def test_leverage_up_to_100_with_liquidation_hint(qapp, tmp_path):
+    from app.pages.validation import ValidationPage
+
+    assert runner.validate(runner.CaseInput("BTCUSDT", T, leverage=100), NOW) == []
+    assert runner.liquidation_distance(3) > Decimal("0.32")
+    assert Decimal("0.004") < runner.liquidation_distance(100) < Decimal("0.006")
+    page = ValidationPage(runs_dir=tmp_path)
+    assert page.leverage.maximum() == 100 and page.leverage.value() == 3  # 默认仍是 3 倍
+    page.leverage.setValue(100)
+    assert "0.5%" in page.leverage_hint.text()
 
 
 def test_default_case_is_dual_3x_one_percent():

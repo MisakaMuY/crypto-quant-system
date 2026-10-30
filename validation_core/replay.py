@@ -20,10 +20,10 @@ from validation_core.contracts import (
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
-# AGENTS.md §3: risk per trade <= 1% of equity; leverage hard cap 5x.
+# AGENTS.md §3: risk per trade <= 1% of equity; leverage hard cap 100x (decision 0009).
 RISK_FRACTION_MIN = Decimal("0.001")
 RISK_FRACTION_MAX = Decimal("0.01")
-LEVERAGE_MAX = Decimal("5")
+LEVERAGE_MAX = Decimal("100")
 
 
 @dataclass(frozen=True)

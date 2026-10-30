@@ -137,6 +137,9 @@ class ValidationPage(QWidget):
         self.leverage.setRange(runner.LEVERAGE_MIN, runner.LEVERAGE_MAX)
         self.leverage.setValue(runner.LEVERAGE_DEFAULT)
         self.leverage.setSuffix(" 倍")
+        self.leverage_hint = _muted()
+        self.leverage.valueChanged.connect(self._update_leverage_hint)
+        self._update_leverage_hint(self.leverage.value())
         self.history_days = QSpinBox()
         self.history_days.setRange(runner.MIN_HISTORY_DAYS, 365)
         self.eval_hours = QSpinBox()
@@ -158,6 +161,7 @@ class ValidationPage(QWidget):
         form.addRow("策略", self.strategy)
         form.addRow("每笔风险（占权益）", self.risk_pct)
         form.addRow("杠杆上限（逐仓）", self.leverage)
+        form.addRow("", self.leverage_hint)
         form.addRow("历史天数", self.history_days)
         form.addRow("评估时长（小时）", self.eval_hours)
         form.addRow("数据切分", self.split)
@@ -201,6 +205,13 @@ class ValidationPage(QWidget):
         self.log.setPlaceholderText("运行日志")
         layout.addWidget(self.log, 1)
         return card
+
+    def _update_leverage_hint(self, leverage: int) -> None:
+        distance = runner.liquidation_distance(leverage)
+        text = f"价格反向走约 {distance:.1%} 就会强平；止损必须比这更近，否则不开仓"
+        if leverage > runner.LEVERAGE_DEFAULT:
+            text += "。杠杆越高，同样仓位放的保证金越少，并不会让 1% 风险的收益变多"
+        self.leverage_hint.setText(text)
 
     def case_input(self) -> runner.CaseInput:
         t = self.decision_at.dateTime().toSecsSinceEpoch()
