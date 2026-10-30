@@ -21,7 +21,7 @@ MODE_TEXT = "模拟模式 · 未连接交易所"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, start_page: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · {APP_SUBTITLE}")
         self.setMinimumSize(1100, 700)
@@ -38,7 +38,8 @@ class MainWindow(QMainWindow):
             self.stack.addWidget(spec.factory())
 
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.setCurrentRow(0)
+        keys = [spec.key for spec in PAGES]
+        self.nav.setCurrentRow(keys.index(start_page) if start_page in keys else 0)
 
         root = QWidget()
         layout = QHBoxLayout(root)
