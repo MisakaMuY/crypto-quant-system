@@ -177,3 +177,90 @@ def summarize(rows: list[dict]) -> list[ModeSummary]:
 
 def load_report(batch_dir: Path) -> dict:
     return json.loads((batch_dir / "run" / "BatchReport.json").read_text(encoding="utf-8"))
+
+
+DECISIONS = {"LONG": "做多", "SHORT": "做空", "NO_TRADE": "不交易"}
+OUTCOMES = {
+    "CLOSED": "已平仓",
+    "NO_TRADE": "不交易",
+    "EXPIRED": "没等到入场",
+    "CANCELLED": "触发前失效",
+    "REJECTED": "不开仓",
+    "INCOMPLETE_DATA": "数据不足",
+    "CENSORED": "结果未定",
+    "ERROR": "出错",
+}
+# 平仓原因优先显示这些（回放原因码里还混有模型说明）
+EXIT_CODES = ("LIQUIDATED", "TARGET", "STOP_GAP", "STOP", "STRUCTURE_FAILED",
+              "NO_FOLLOW_THROUGH", "HOLDING_CAP", "TIME_EXIT")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class CaseRow:
+    """清单里的一行：系统挑的一个币、一个时间点，策略怎么判断，结果如何。"""
+
+    symbol: str
+    decided_at: datetime | None  # 策略做判断的时刻（盯盘模式是出信号的时刻）
+    watch_start: datetime | None  # 系统随机挑的时间点 T
+    mode: str
+    decision: str
+    outcome: str
+    pnl: Decimal | None  # 本金 100 USDT 的模型盈亏
+    r: Decimal | None
+    note: str
+
+
+def _utc(ms: int | None) -> datetime | None:
+    return datetime.fromtimestamp(ms / 1000, UTC) if ms is not None else None
+
+
+def _note(row: dict) -> str:
+    from app.validation.results import CODE_NOTES
+
+    def plain(code: str) -> str:
+        return CODE_NOTES.get(code, code)
+
+    if row["status"] == "ERROR":
+        error = row.get("error") or {}
+        return f"出错：{error.get('message', '')[:80]}"
+    if row["status"] == "CLOSED":
+        exits = [c for c in EXIT_CODES if c in row["reason_codes"]]
+        return plain(exits[0]) if exits else ""
+    if row["status"] == "NO_TRADE":
+        reasons = row.get("signal_reasons") or row["reason_codes"]
+        return plain(reasons[0]) if reasons else ""
+    meaningful = [c for c in row["reason_codes"] if c != "OHLC_MODEL_NOT_LIVE_EXECUTION"]
+    return plain(meaningful[-1]) if meaningful else ""
+
+
+def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
+    """把批次报告整理成清单；时间点从冻结的批次设置里取，盈亏从每次检验的结果里取。"""
+    run = batch_dir / "run"
+    spec = json.loads((run / "GenerationSpec.json").read_text(encoding="utf-8"))
+    jobs = {job["run_id"]: job for job in spec["jobs"]}
+    rows = []
+    for row in report["rows"]:
+        job = jobs.get(row["run_id"], {})
+        start = job.get("decision_at_ms")
+        decided = start
+        if row.get("mode") == "SCAN":
+            decided = (row.get("scan") or {}).get("signal_at_ms")
+        pnl = None
+        result = run / row["artifact_dir"] / "results" / "ReplayResult.json"
+        if row["status"] == "CLOSED" and result.exists():
+            modeled = json.loads(result.read_text(encoding="utf-8")).get("modeled_pnl")
+            pnl = Decimal(modeled) if modeled is not None else None
+        rows.append(
+            CaseRow(
+                symbol=row.get("symbol") or job.get("symbol", "?"),
+                decided_at=_utc(decided),
+                watch_start=_utc(start),
+                mode=MODES.get(row.get("mode"), row.get("mode") or "?"),
+                decision=DECISIONS.get(row.get("decision"), "—"),
+                outcome=OUTCOMES.get(row["status"], row["status"]),
+                pnl=pnl,
+                r=Decimal(row["r_multiple"]) if row.get("r_multiple") is not None else None,
+                note=_note(row),
+            )
+        )
+    return rows

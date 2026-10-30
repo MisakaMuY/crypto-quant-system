@@ -1,4 +1,4 @@
-"""「批量回测」页面：按时点币池随机抽币和时间点，一次跑完一整批，再按模式汇总。
+"""「历史回溯」页面：列出系统随机挑的币和时间点、策略的判断和结果；也可以再跑一批。
 
 只调用命令行（python -m validation_core），只读取 BatchReport.json。
 """
@@ -15,15 +15,15 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -46,11 +46,12 @@ class BatchPage(QWidget):
         self._batch_dir: Path | None = None
         self._proc: QProcess | None = None
 
-        title = QLabel("批量回测")
+        title = QLabel("历史回溯")
         title.setObjectName("PageTitle")
         desc = QLabel(
-            "程序按固定种子，从当时成交额前 50 的币里随机抽币和时间点，一次跑完一整批，"
-            "再按模式汇总胜率和 R。"
+            "系统自己在历史上随机挑币和时间点（只从当时成交额前 50 的币里挑），用策略判断做多、"
+            "做空还是不交易，再用之后真实发生的行情检验结果。右边清单里每一行就是一次检验。"
+            "你不需要下单，也不需要设置交易；想再跑一批时才用左边。"
         )
         desc.setObjectName("PageDesc")
         desc.setWordWrap(True)
@@ -76,7 +77,7 @@ class BatchPage(QWidget):
     # ---------- 新建批次 ----------
 
     def _build_form(self) -> QFrame:
-        card, layout = _card("新建批次")
+        card, layout = _card("再跑一批（可选）")
         card.setFixedWidth(380)
 
         pool = batch.default_pool()
@@ -283,31 +284,54 @@ class BatchPage(QWidget):
         self.log.insertPlainText(text)
         self.log.ensureCursorVisible()
 
-    # ---------- 结果 ----------
+    # ---------- 回溯清单 ----------
 
     def _build_results(self) -> QFrame:
-        card, layout = _card("批次结果")
+        card, layout = _card("回溯清单")
         self.batches = QComboBox()
         self.batches.currentIndexChanged.connect(self._on_batch_selected)
         open_dir = QPushButton("打开文件夹")
         open_dir.setObjectName("SecondaryButton")
         open_dir.clicked.connect(self._open_dir)
         row = QHBoxLayout()
-        row.addWidget(_muted("已完成批次"), 0)
+        row.addWidget(_muted("选择一批"), 0)
         row.addWidget(self.batches, 1)
         row.addWidget(open_dir)
         layout.addLayout(row)
 
-        self.result_body = QWidget()
-        self.result_body.setObjectName("RelayList")
-        self.result_layout = QVBoxLayout(self.result_body)
-        self.result_layout.setContentsMargins(0, 0, 0, 0)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.setWidget(self.result_body)
-        layout.addWidget(scroll, 1)
+        self.summary = _muted()
+        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(self.summary)
+
+        self.show_filter = QComboBox()
+        self.show_filter.addItems(list(SHOW_FILTERS))
+        self.mode_filter = QComboBox()
+        self.mode_filter.addItem("全部方式")
+        self.mode_filter.addItems(list(batch.MODES.values()))
+        self.show_filter.currentIndexChanged.connect(self._fill_table)
+        self.mode_filter.currentIndexChanged.connect(self._fill_table)
+        self.count_label = _muted()
+        filters = QHBoxLayout()
+        filters.addWidget(_muted("显示"), 0)
+        filters.addWidget(self.show_filter)
+        filters.addWidget(self.mode_filter)
+        filters.addStretch(1)
+        filters.addWidget(self.count_label)
+        layout.addLayout(filters)
+
+        self.table = QTableWidget(0, len(COLUMNS))
+        self.table.setHorizontalHeaderLabels(COLUMNS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setSortingEnabled(True)
+        layout.addWidget(self.table, 1)
+        layout.addWidget(_muted(
+            "R = 这笔赚或亏了几个「止损额」；每笔止损额约为本金的 1%（每笔风险）。"
+            "盈亏按每次检验本金 100 USDT 计算，未计资金费，是模型结果，不是实盘。"
+        ))  # fmt: skip
+        self.cases: list[batch.CaseRow] = []
         return card
 
     def reload_batches(self, select: Path | None = None) -> None:
@@ -324,66 +348,106 @@ class BatchPage(QWidget):
             self.batches.setCurrentIndex(index)
             self._on_batch_selected(index)
         else:
-            self.show_report(None)
+            self.show_batch(None)
 
     def _on_batch_selected(self, index: int) -> None:
         path = self.batches.itemData(index)
-        self.show_report(batch.load_report(Path(path)) if path else None)
+        self.show_batch(Path(path) if path else None)
 
     def _open_dir(self) -> None:
         path = self.batches.currentData()
         if path:
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
-    def show_report(self, report: dict | None) -> None:
-        while self.result_layout.count():
-            item = self.result_layout.takeAt(0)
-            if item.widget() is not None:
-                item.widget().deleteLater()
-        self.report = report
-        if report is None:
-            self.result_layout.addWidget(
-                _muted("还没有完成的批次。在左边设置好后点「开始批量回测」。")
+    def show_batch(self, batch_dir: Path | None) -> None:
+        self.report = batch.load_report(batch_dir) if batch_dir else None
+        if self.report is None:
+            self.cases = []
+            self.summary.setText(
+                "还没有跑完的回溯批次。左边设置好后点「开始批量回测」，跑完会列在这里。"
             )
-            self.result_layout.addStretch(1)
+            self._fill_table()
             return
-        rows = report["rows"]
-        symbols = len({r.get("symbol") for r in rows})
+        self.cases = batch.case_rows(batch_dir, self.report)
+        rows = self.report["rows"]
+        symbols = len({c.symbol for c in self.cases})
         errors = sum(r["status"] == "ERROR" for r in rows)
-        self.result_layout.addWidget(QLabel(
-            f"第 {report['generation']} 代 · {len(rows)} 个案例 · {symbols} 个币 · "
-            f"报告状态 {report['status']} · 出错 {errors}"
-        ))  # fmt: skip
-
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(6)
-        headers = ("模式", "案例", "成交", "胜率", "平均 R（按笔）", "平均 R（按币）",
-                   "有成交的币", "均 R>0 的币", "强平", "不交易 / 其他")  # fmt: skip
-        for c, h in enumerate(headers):
-            grid.addWidget(_muted(h), 0, c)
-        for r, s in enumerate(batch.summarize(rows), start=1):
-            other = s.cases - s.trades
-            cells = (
-                batch.MODES[s.mode], str(s.cases), str(s.trades),
-                f"{s.win_rate:.0%}" if s.win_rate is not None else "—",
-                f"{s.mean_r:+.2f}" if s.mean_r is not None else "—",
-                f"{s.mean_of_symbol_mean_r:+.2f}" if s.mean_of_symbol_mean_r is not None else "—",
-                str(s.symbols_with_trades), str(s.symbols_positive), str(s.liquidations),
-                f"{s.status.get('NO_TRADE', 0)} / {other - s.status.get('NO_TRADE', 0)}",
+        lines = [
+            f"共检验 {len(rows)} 次，涉及 {symbols} 个币"
+            f"（第 {self.report['generation']} 代，出错 {errors} 次）。"
+        ]
+        for s in batch.summarize(rows):
+            name = batch.MODES[s.mode]
+            if not s.trades:
+                lines.append(f"· {name}：检验 {s.cases} 次，没有成交。")
+                continue
+            lines.append(
+                f"· {name}：检验 {s.cases} 次，成交 {s.trades} 笔，胜率 {s.win_rate:.0%}，"
+                f"平均每笔 {s.mean_r:+.2f}R；按币平均 {s.mean_of_symbol_mean_r:+.2f}R"
+                f"（有成交的 {s.symbols_with_trades} 个币里 {s.symbols_positive} 个为正），"
+                f"强平 {s.liquidations} 次。"
             )  # fmt: skip
-            for c, text in enumerate(cells):
-                label = QLabel(text)
-                label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-                grid.addWidget(label, r, c)
-        self.result_layout.addLayout(grid)
-        self.result_layout.addSpacing(10)
-        self.result_layout.addWidget(_muted(
-            "胜率和 R 只算已平仓的交易。「按币」= 先算每个币自己的平均 R，再跨币平均，"
-            "有效样本是币数；按笔平均容易被少数几个币主导。"
-        ))  # fmt: skip
-        self.result_layout.addSpacing(10)
-        self.result_layout.addWidget(_muted("报告限制"))
-        for code in report.get("limitations", []):
-            self.result_layout.addWidget(QLabel(f"· {code}"))
-        self.result_layout.addStretch(1)
+        lines.append("同一个币的多次检验不是独立样本，看效果以「按币平均」为准。")
+        self.summary.setText("\n".join(lines))
+        self._fill_table()
+
+    def visible_cases(self) -> list[batch.CaseRow]:
+        wanted = SHOW_FILTERS[self.show_filter.currentText()]
+        mode = self.mode_filter.currentText()
+        return [
+            c for c in self.cases
+            if (wanted is None or wanted(c)) and (mode == "全部方式" or c.mode == mode)
+        ]  # fmt: skip
+
+    def _fill_table(self) -> None:
+        shown = self.visible_cases()
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(shown))
+        for r, c in enumerate(shown):
+            cells = (
+                SortItem(c.symbol, c.symbol),
+                SortItem(_time(c.watch_start), c.watch_start.timestamp() if c.watch_start else 0),
+                SortItem(c.mode, c.mode),
+                SortItem(_time(c.decided_at), c.decided_at.timestamp() if c.decided_at else 0),
+                SortItem(c.decision, c.decision),
+                SortItem(c.outcome, c.outcome),
+                SortItem(f"{c.pnl:+.2f}" if c.pnl is not None else "—", _num(c.pnl)),
+                SortItem(f"{c.r:+.2f}" if c.r is not None else "—", _num(c.r)),
+                SortItem(c.note, c.note),
+            )
+            for col, item in enumerate(cells):
+                self.table.setItem(r, col, item)
+        self.table.setSortingEnabled(True)
+        self.table.resizeColumnsToContents()
+        self.count_label.setText(f"显示 {len(shown)} / {len(self.cases)} 条")
+
+
+COLUMNS = ("币种", "系统挑的时间 T（UTC）", "方式", "策略判断时刻", "判断", "结果",
+           "盈亏（USDT）", "R", "说明")  # fmt: skip
+SHOW_FILTERS = {
+    "全部": None,
+    "只看成交的": lambda c: c.outcome == "已平仓",
+    "只看不交易的": lambda c: c.outcome == "不交易",
+    "只看其他（没入场、数据不足等）": lambda c: c.outcome not in {"已平仓", "不交易"},
+}
+
+
+class SortItem(QTableWidgetItem):
+    """按真实数值 / 时间排序，而不是按显示的文字排序。"""
+
+    def __init__(self, text: str, key) -> None:
+        super().__init__(text)
+        self._key = key
+
+    def __lt__(self, other: QTableWidgetItem) -> bool:
+        if isinstance(other, SortItem) and type(self._key) is type(other._key):
+            return self._key < other._key
+        return super().__lt__(other)
+
+
+def _time(at) -> str:
+    return f"{at:%Y-%m-%d %H:%M}" if at else "—"
+
+
+def _num(value) -> float:
+    return float(value) if value is not None else float("-inf")

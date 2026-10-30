@@ -65,20 +65,57 @@ def test_progress_lines_are_parsed():
 
 
 def _report(tmp_path: Path) -> Path:
-    rows = []
-    for symbol, mode, status, r, reasons in [
-        ("A", "SCAN", "CLOSED", "2", []), ("A", "SCAN", "CLOSED", "2", []),
-        ("B", "SCAN", "CLOSED", "-1", ["LIQUIDATED"]), ("B", "SCAN", "NO_TRADE", None, []),
-        ("A", "IMMEDIATE", "NO_TRADE", None, []), ("B", "IMMEDIATE", "ERROR", None, []),
-    ]:  # fmt: skip
-        rows.append({"symbol": symbol, "mode": mode, "status": status, "r_multiple": r,
-                     "reason_codes": reasons})  # fmt: skip
+    rows, jobs = [], []
+    t0 = 1_704_067_200_000  # 2024-01-01 00:00 UTC
+    for i, (symbol, mode, status, r, reasons, decision) in enumerate([
+        ("A", "SCAN", "CLOSED", "2", ["OHLC_MODEL_NOT_LIVE_EXECUTION", "TARGET"], "LONG"),
+        ("A", "SCAN", "CLOSED", "2", ["TARGET"], "SHORT"),
+        ("B", "SCAN", "CLOSED", "-1", ["LIQUIDATED", "LIQUIDATION_FEE_NOT_MODELED"], "LONG"),
+        ("B", "SCAN", "NO_TRADE", None, ["SCAN_NO_SIGNAL"], "NO_TRADE"),
+        ("A", "IMMEDIATE", "NO_TRADE", None, ["NO_TRADE"], "NO_TRADE"),
+        ("B", "IMMEDIATE", "ERROR", None, [], None),
+    ]):  # fmt: skip
+        run_id = f"case{i}"
+        signal = ["RELATIVE_VOLUME_NOT_CONFIRMED"] if mode == "IMMEDIATE" else reasons
+        error = {"message": "Unavailable historical data"} if status == "ERROR" else None
+        row = {"run_id": run_id, "symbol": symbol, "mode": mode, "status": status,
+               "decision": decision, "r_multiple": r, "reason_codes": reasons,
+               "signal_reasons": signal, "artifact_dir": f"cases/{run_id}",
+               "error": error}  # fmt: skip
+        if mode == "SCAN":
+            row["scan"] = {"signal_at_ms": t0 + i * 3_600_000 + 1_800_000 if r else None}
+        rows.append(row)
+        jobs.append({"run_id": run_id, "symbol": symbol, "decision_at_ms": t0 + i * 3_600_000})
     run = tmp_path / "batch-1" / "run"
     run.mkdir(parents=True)
+    for i, pnl in ((0, "1.9"), (1, "2.1"), (2, "-33.3")):
+        result = run / "cases" / f"case{i}" / "results"
+        result.mkdir(parents=True)
+        (result / "ReplayResult.json").write_text(json.dumps({"modeled_pnl": pnl}), "utf-8")
     report = {"generation": 1, "status": "COMPLETE_WITH_ERRORS", "rows": rows,
               "limitations": ["NO_LIVE_EXECUTION"]}  # fmt: skip
     (run / "BatchReport.json").write_text(json.dumps(report), encoding="utf-8")
+    (run / "GenerationSpec.json").write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
     return tmp_path / "batch-1"
+
+
+def test_case_list_shows_coin_time_judgment_and_result_in_plain_words(tmp_path):
+    folder = _report(tmp_path)
+    cases = batch.case_rows(folder, batch.load_report(folder))
+    first = cases[0]
+    assert (first.symbol, first.mode, first.decision, first.outcome) == (
+        "A",
+        "盯盘",
+        "做多",
+        "已平仓",
+    )
+    assert f"{first.watch_start:%Y-%m-%d %H:%M}" == "2024-01-01 00:00"
+    assert f"{first.decided_at:%H:%M}" == "00:30"  # 盯盘：出信号的时刻，不是 T
+    assert first.pnl == Decimal("1.9") and first.r == 2 and "目标" in first.note
+    assert cases[2].note.startswith("跳空穿过强平价") and cases[2].pnl == Decimal("-33.3")
+    assert cases[3].decided_at is None and "没出现信号" in cases[3].note
+    assert cases[4].decided_at == cases[4].watch_start and "成交量" in cases[4].note
+    assert cases[5].outcome == "出错" and "Unavailable" in cases[5].note
 
 
 def test_summary_is_per_mode_and_clusters_by_coin(tmp_path):
@@ -102,6 +139,16 @@ def test_batch_page_lists_reports_without_running(qapp, tmp_path):
     assert page.batches.count() == 1 and page.report["generation"] == 1
     assert page.start_button.isEnabled() and not page.cancel_button.isEnabled()
     assert page.leverage.maximum() == batch.runner.LEVERAGE_MAX and page.leverage.value() == 3
+    assert page.table.rowCount() == 6 and "共检验 6 次" in page.summary.text()
+    assert "盯盘：检验 4 次，成交 3 笔" in page.summary.text()
+    page.show_filter.setCurrentText("只看成交的")
+    assert page.table.rowCount() == 3
+    page.mode_filter.setCurrentText("即时")
+    assert page.table.rowCount() == 0 and page.count_label.text() == "显示 0 / 6 条"
+    page.show_filter.setCurrentText("全部")
+    page.mode_filter.setCurrentText("全部方式")
+    page.table.sortItems(6)  # 按盈亏排序：数值顺序，不是文字顺序
+    assert page.table.item(0, 6).text() == "—" and page.table.item(5, 6).text() == "+2.10"
 
 
 def test_main_window_has_batch_page(qapp):
