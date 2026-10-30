@@ -75,17 +75,32 @@ def test_copy_text_skips_noop_and_done(tmp_path):
     text = copy_text("DeepSeek", board["DeepSeek"], state.keys)
     assert "审 PR #8 的字段" in text and "PR #8" in text
 
-    state.set_done(board["DeepSeek"][0].key, True)
+    state.mark(board["DeepSeek"][0])
     assert "没有需要你处理" in copy_text("DeepSeek", board["DeepSeek"], state.keys)
     assert "没有需要你处理" in copy_text("Claude", board["Claude"], state.keys)
 
 
-def test_done_state_persists(tmp_path):
+def test_done_state_keeps_history_snapshot_and_time(tmp_path):
     path = tmp_path / "state.json"
-    DoneState(path).set_done("k1", True)
-    assert DoneState(path).keys == {"k1"}
-    DoneState(path).set_done("k1", False)
-    assert DoneState(path).keys == set()
+    d1, d2 = build_board([_src(ROUND_1, 9)])["DeepSeek"] + build_board([_src(ROUND_1, 9)])["Misaka"]
+    DoneState(path).mark(d1, now=datetime(2026, 10, 30, 1, tzinfo=UTC))
+    DoneState(path).mark(d2, now=datetime(2026, 10, 30, 2, tzinfo=UTC))
+
+    history = DoneState(path).history()
+    assert [e.target for e in history] == ["Misaka", "DeepSeek"]  # 最近的在前
+    assert history[1].text == d1.text and history[1].done_at.startswith("2026-10-30T01:00")
+
+    state = DoneState(path)
+    state.unmark(d1.key)
+    assert DoneState(path).keys == {d2.key}
+
+
+def test_old_key_list_format_is_migrated(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text('["k1", "k2"]', encoding="utf-8")
+    state = DoneState(path)
+    assert state.keys == {"k1", "k2"}
+    assert all(e.done_at == "" for e in state.history())
 
 
 @pytest.mark.parametrize(
