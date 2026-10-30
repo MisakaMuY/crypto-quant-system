@@ -1,4 +1,7 @@
-"""「转达板」页面：按收件人分四栏显示各 AI 的最新转达。只读，不在 GitHub 上写任何东西。"""
+"""「转达板」页面：按收件人分四栏显示各 AI 的最新转达；下方是沟通区面板。
+
+除沟通区的「发送评论」外，本页面只读，不在 GitHub 上写任何东西。
+"""
 
 from collections.abc import Callable
 from datetime import datetime
@@ -15,13 +18,16 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from app.pages.channel_panel import ChannelPanel, Poster
 from relay.board import Directive, Source, build_board, copy_text
+from relay.channel import ChannelConfig, load_channel_config
 from relay.parse import AGENTS
 from relay.state import DoneState
 
@@ -177,7 +183,13 @@ class _Column(QFrame):
 
 
 class RelayPage(QWidget):
-    def __init__(self, loader: Loader | None = None, state: DoneState | None = None) -> None:
+    def __init__(
+        self,
+        loader: Loader | None = None,
+        state: DoneState | None = None,
+        channel: ChannelConfig | None = None,
+        poster: Poster | None = None,
+    ) -> None:
         super().__init__()
         self._loader = loader or _default_loader
         self._state = state or DoneState()
@@ -212,20 +224,33 @@ class RelayPage(QWidget):
         bar.addWidget(self.refresh_button)
 
         self.columns = {name: _Column(name, self._state) for name in AGENTS}
-        grid = QHBoxLayout()
+        board = QWidget()
+        grid = QHBoxLayout(board)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(16)
         for column in self.columns.values():
             grid.addWidget(column, 1)
 
+        self.channel = ChannelPanel(channel or load_channel_config(), poster=poster)
+        self.channel.posted.connect(self.refresh)
+
+        # 上下可拖动分隔：上面转达四栏，下面沟通区
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.addWidget(board)
+        splitter.addWidget(self.channel)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(48, 40, 48, 40)
+        layout.setContentsMargins(48, 32, 48, 32)
         layout.setSpacing(8)
         layout.addWidget(title)
         layout.addWidget(desc)
-        layout.addSpacing(12)
-        layout.addLayout(bar)
         layout.addSpacing(8)
-        layout.addLayout(grid, 1)
+        layout.addLayout(bar)
+        layout.addSpacing(4)
+        layout.addWidget(splitter, 1)
 
     def showEvent(self, event) -> None:  # noqa: N802 — Qt 的方法名
         super().showEvent(event)
@@ -245,6 +270,7 @@ class RelayPage(QWidget):
             column.show_directives(board[name])
             if column.copy_button is not None:
                 column.copy_button.setText(f"复制给 {name} 的话")
+        self.channel.show_thread(sources)
 
     def _on_loaded(self, sources: list[Source]) -> None:
         self.apply_sources(sources)
