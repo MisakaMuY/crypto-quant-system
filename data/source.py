@@ -4,6 +4,7 @@
 """
 
 import hashlib
+import json
 import re
 import time
 import urllib.error
@@ -93,6 +94,27 @@ def list_symbols(fetch: Fetch) -> list[str]:
         if "<IsTruncated>true</IsTruncated>" not in xml or not next_marker:
             return sorted(set(symbols))
         marker = next_marker.group(1)
+
+
+TESTNET_EXCHANGE_INFO = "https://testnet.binancefuture.com/fapi/v1/exchangeInfo"
+
+
+def fetch_contract_types(fetch: Fetch) -> list[dict[str, str]]:
+    """合约分类（加密币 / 股票 / 商品…）。正式盘 API 在当前网络返回 451，只能用测试网的公开接口；
+    测试网合约比正式盘少，查不到的由候选池规则另行处理（见决策 0007）。"""
+    info = json.loads(fetch(TESTNET_EXCHANGE_INFO).decode())
+    return sorted(
+        (
+            {
+                "symbol": s["symbol"],
+                "contract_type": s.get("contractType", ""),
+                "underlying_type": s.get("underlyingType", ""),
+                "underlying_sub_type": "|".join(s.get("underlyingSubType") or []),
+            }
+            for s in info["symbols"]
+        ),
+        key=lambda row: row["symbol"],
+    )
 
 
 def list_months(fetch: Fetch, symbol: str, interval: str = "1d") -> list[str]:
