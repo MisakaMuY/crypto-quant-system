@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 
 from tests.validation_core.test_research_core import risk_config, setup_case
-from validation_core.contracts import Bar
+from validation_core.contracts import Bar, digest
 from validation_core.generation import r_statistics
 from validation_core.replay import SimulationConfig, liquidation_price, replay
 
@@ -29,14 +29,33 @@ def test_filled_position_reports_exposure_and_r_multiple():
     assert result.effective_leverage == result.notional / 100 <= 3
     assert result.risk_amount == result.quantity * 1  # |entry 100 - stop 99|
     assert result.r_multiple == 2  # target 2R, zero costs in this fixture
+    assert result.net_r_multiple == 2  # fixture declares complete funding coverage
 
 
-def test_stop_beyond_liquidation_is_rejected_before_opening():
-    m, p, c, bars = setup_case(gross_leverage_cap="5", exchange_leverage="5", minimum_notional="1")
-    p = replace(p, stop_price="80")  # 5x long liquidates near 80.4, before this stop
+def test_net_r_is_null_when_net_cost_is_unknown():
+    m, p, c, bars = setup_case()
+    c = replace(c, funding_complete=False)
+    m = replace(m, simulation_config_hash=digest(c))
+    p = replace(p, manifest_hash=digest(m))
     result = replay(m, p, c, bars)
+    assert result.r_multiple == 2 and result.net_r_multiple is None and result.net_return is None
+
+
+def test_stop_beyond_liquidation_is_rejected_before_reading_future():
+    m, p, c, _ = setup_case(gross_leverage_cap="5", exchange_leverage="5", minimum_notional="1")
+    p = replace(p, stop_price="80")  # 5x long at the 100.5 limit liquidates near 80.8
+    result = replay(m, p, c, ())  # no future bars needed: decided from the frozen plan alone
     assert result.status == "REJECTED" and "STOP_BEYOND_LIQUIDATION" in result.reason_codes
     assert result.quantity == 0 and result.ledger == () and result.margin is None
+    assert result.cost_complete and result.net_return == 0  # nothing opened, known zero
+
+
+def test_short_stop_beyond_liquidation_is_mirrored():
+    m, p, c, _ = setup_case(gross_leverage_cap="5", exchange_leverage="5", minimum_notional="1")
+    p = replace(p, decision="SHORT", entry_limit="99.5", stop_price="120")  # liq ~ 118.8
+    assert "STOP_BEYOND_LIQUIDATION" in replay(m, p, c, ()).reason_codes
+    p = replace(p, stop_price="118")
+    assert "STOP_BEYOND_LIQUIDATION" not in replay(m, p, c, ()).reason_codes
 
 
 def test_gap_through_liquidation_loses_posted_margin_not_more():
@@ -112,6 +131,8 @@ def test_leveraged_batch_reports_r_statistics(tmp_path):
     assert D(closed[0]["effective_leverage"]) <= 3
     assert report["summary"]["modeled_r"]["trades"] == len(closed)
     assert report["summary"]["ranking_allowed"] is False
+    assert {g["sizing_mode"] for g in report["groups"]} == {"RISK_BUDGET"}
+    assert all(r["net_r_multiple"] is None for r in closed)  # funding unpriced in the bridge
 
 
 def _pool(tmp_path):

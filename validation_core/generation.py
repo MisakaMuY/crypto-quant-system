@@ -262,7 +262,9 @@ def run_generation(
             "decision": None,
             "net_return": None,
             "modeled_return": None,
+            "sizing_mode": config.sizing_mode,
             "r_multiple": None,
+            "net_r_multiple": None,
             "effective_leverage": None,
             "reason_codes": [],
             "quality": None,
@@ -302,6 +304,7 @@ def run_generation(
                         "net_return",
                         "modeled_return",
                         "r_multiple",
+                        "net_r_multiple",
                         "effective_leverage",
                         "reason_codes",
                         "cost_complete",
@@ -322,6 +325,7 @@ def run_generation(
             row["side_policy"],
             row["decision"] or "UNAVAILABLE",
             row["split"],
+            row["sizing_mode"],  # fixed-capital and risk-budget results are never pooled
         )
         groups[key].append(row)
     windows = (parent[1]["consumed_windows"] if parent else []) + [window(j) for j in spec["jobs"]]
@@ -342,6 +346,7 @@ def run_generation(
                 "side_policy": key[2],
                 "decision": key[3],
                 "split": key[4],
+                "sizing_mode": key[5],
                 **summarize(group),
             }
             for key, group in sorted(groups.items())

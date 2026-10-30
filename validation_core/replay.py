@@ -153,7 +153,8 @@ class ReplayResult:
     effective_leverage: Decimal | None = None
     liquidation_price: Decimal | None = None
     risk_amount: Decimal | None = None
-    r_multiple: Decimal | None = None
+    r_multiple: Decimal | None = None  # modeled PnL / 1R (funding may be unpriced)
+    net_r_multiple: Decimal | None = None  # net PnL / 1R; null whenever net cost is unknown
 
 
 def liquidation_price(entry: Decimal, direction: Decimal, config: SimulationConfig) -> Decimal:
@@ -263,6 +264,9 @@ def replay(
             r_multiple=modeled_pnl / risk_amount
             if opened and status == "CLOSED" and modeled_pnl is not None
             else None,
+            net_r_multiple=modeled_pnl / risk_amount
+            if opened and status == "CLOSED" and modeled_pnl is not None and result_complete
+            else None,
         )
 
     def close(price: Decimal, lo: int, hi: int, reason: str) -> ReplayResult:
@@ -309,6 +313,11 @@ def replay(
         raise ValueError("Incomplete trading plan")
     if direction * (plan.entry_limit - plan.stop_price) <= ZERO:
         raise ValueError("Stop is on wrong side of worst entry")
+    if direction * (plan.stop_price - liquidation_price(plan.entry_limit, direction, config)) <= 0:
+        # Red line, checked before any future bar: the entry limit is the worst admissible
+        # fill, so if the stop clears that liquidation bound it clears every actual fill's.
+        complete = True
+        return result("REJECTED", "STOP_BEYOND_LIQUIDATION", manifest.initial_equity)
     if plan.stop_reference == "MARK" and "MARK_OHLC" not in kinds:
         return result("INCOMPLETE_DATA", "MARK_SOURCE_MISSING")
 
@@ -356,11 +365,6 @@ def replay(
             notional = quantity * config.contract_size * entry
             margin = notional / config.exchange_leverage
             liquidation = liquidation_price(entry, direction, config)
-            if direction * (plan.stop_price - liquidation) <= ZERO:
-                # Red line: the protective stop must trigger before isolated liquidation.
-                quantity = ZERO
-                complete = True
-                return result("REJECTED", "STOP_BEYOND_LIQUIDATION", manifest.initial_equity)
             risk_amount = quantity * config.contract_size * abs(entry - plan.stop_price)
             entry_at = bar.start_ms
             target = entry + direction * plan.target_r * abs(entry - plan.stop_price)

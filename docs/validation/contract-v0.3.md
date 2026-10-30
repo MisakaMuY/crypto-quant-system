@@ -129,7 +129,7 @@ SourceRef：
 | net_pnl | decimal or null | 完整成本条件满足时的盈亏金额，否则 null |
 | slippage_sensitivity | array of SlippageScenario | 基准滑点及 ±压力 bps 的独立重跑，不是统计置信区间 |
 | notional / margin / effective_leverage / liquidation_price | decimal or null | v0.4：开仓时的逐仓敞口；未开仓为 null。见 [杠杆研究模型](leveraged-research-v0.4.md) |
-| risk_amount / r_multiple | decimal or null | v0.4：1R（USDT）与模型盈亏 / 1R；r_multiple 只在 CLOSED 时有值 |
+| risk_amount / r_multiple / net_r_multiple | decimal or null | v0.4：1R（USDT）；模型盈亏 / 1R（仅 CLOSED）；净盈亏 / 1R（仅净成本完整时） |
 
 ### NO_TRADE 的零现金流例外
 
