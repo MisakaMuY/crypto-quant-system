@@ -1,0 +1,285 @@
+"""批量回测：组装三条命令（候选窗口 → 抽样冻结 → 批量运行），读取批次报告做汇总。
+
+和单案例页一样，只调用命令行、只读 JSON 产物，不 import 验证核心的内部类。
+"""
+
+import json
+import re
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+
+from app.validation import runner
+
+MODES = {"IMMEDIATE": "即时", "CONDITIONAL": "条件", "SCAN": "盯盘"}
+# 决策 0011：训练 / 验证各自只能用自己的时间段；最终考试（2026-01 至 09）不从这里跑。
+# REGRESSION 是在训练期里重测旧窗口。
+SPLIT_PERIODS = {
+    "TRAIN": ("2021-01", "2024-12"),
+    "VALIDATION": ("2025-01", "2025-12"),
+    "REGRESSION": ("2021-01", "2024-12"),
+}
+ENTRY_PLUS_HOLD_HOURS = 5  # 条件模式等 1 小时 + 最长持有 4 小时，向上取整
+MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+PROGRESS = re.compile(r"PROGRESS (\d+)/(\d+)")
+
+
+@dataclass(frozen=True)
+class BatchInput:
+    pool: Path
+    first_month: str
+    last_month: str
+    split: str = "TRAIN"
+    count: int = 30
+    windows_per_symbol: int = 3
+    modes: tuple[str, ...] = ("IMMEDIATE", "CONDITIONAL", "SCAN")
+    scan_hours: int = 24
+    risk_pct: Decimal = runner.RISK_PCT_DEFAULT
+    leverage: int = runner.LEVERAGE_DEFAULT
+    seed: int = 7
+    generation: int = 1
+
+    @property
+    def eval_hours(self) -> int:
+        """评估窗口要盖住"盯盘时长 + 入场等待 + 最长持有"；没有盯盘就 6 小时。"""
+        watch = self.scan_hours if "SCAN" in self.modes else 1
+        return watch + ENTRY_PLUS_HOLD_HOURS
+
+
+def default_pool() -> Path | None:
+    """数据目录里最新的候选池文件（python -m data pool 生成）。"""
+    from data.config import load_config
+
+    folder = load_config().store_dir / "binance_um" / "universe"
+    pools = sorted(folder.glob("pool_top*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return pools[0] if pools else None
+
+
+def validate(b: BatchInput, now: datetime | None = None) -> list[str]:
+    now = now or datetime.now(UTC)
+    errors = []
+    if not b.pool.is_file():
+        errors.append("找不到候选池文件，请先运行 python -m data pool")
+    if not (MONTH.fullmatch(b.first_month) and MONTH.fullmatch(b.last_month)):
+        errors.append("月份格式应为 YYYY-MM")
+    elif b.first_month > b.last_month:
+        errors.append("起始月份不能晚于结束月份")
+    elif b.last_month >= f"{now:%Y-%m}":
+        errors.append("结束月份必须早于本月（数据只到上个完整月份）")
+    elif b.split in SPLIT_PERIODS:
+        low, high = SPLIT_PERIODS[b.split]
+        if not low <= b.first_month <= b.last_month <= high:
+            errors.append(f"{b.split} 只能用 {low} 至 {high} 的数据（决策 0011）")
+    if b.split not in runner.SPLITS:
+        errors.append(f"数据切分只能是 {' / '.join(runner.SPLITS)}")
+    if not 1 <= b.count <= 500 or not 1 <= b.windows_per_symbol <= 5:
+        errors.append("币数 1–500，每币窗口 1–5")
+    if not b.modes or not set(b.modes) <= set(MODES):
+        errors.append("至少选一种模式")
+    if "SCAN" in b.modes and not 1 <= b.scan_hours <= 168:
+        errors.append("盯盘时长 1–168 小时")
+    if not runner.RISK_PCT_MIN <= Decimal(b.risk_pct) <= runner.RISK_PCT_MAX:
+        errors.append(
+            f"每笔风险只能在 {runner.RISK_PCT_MIN}% 到 {runner.RISK_PCT_MAX}% 之间（风控红线）"
+        )
+    if not runner.LEVERAGE_MIN <= b.leverage <= runner.LEVERAGE_MAX:
+        errors.append(
+            f"杠杆只能在 {runner.LEVERAGE_MIN} 到 {runner.LEVERAGE_MAX} 倍之间（风控红线）"
+        )
+    return errors
+
+
+def make_batch_id(b: BatchInput, now: datetime | None = None) -> str:
+    now = now or datetime.now(UTC)
+    return f"batch-g{b.generation}-{b.split}-{b.first_month}_{b.last_month}-{now:%Y%m%d%H%M%S}"
+
+
+def write_config(b: BatchInput, batch_dir: Path) -> Path:
+    batch_dir.mkdir(parents=True, exist_ok=False)
+    case = runner.CaseInput("BATCH", datetime.now(UTC), risk_pct=b.risk_pct, leverage=b.leverage)
+    path = batch_dir / "config.json"
+    path.write_text(json.dumps(runner.config_payload(case), sort_keys=True, indent=2) + "\n",
+                    encoding="utf-8")  # fmt: skip
+    return path
+
+
+def plan_steps(
+    b: BatchInput, batch_dir: Path, config: Path, code_version: str
+) -> list[runner.Step]:
+    core = ("-m", "validation_core")
+    candidates, spec = batch_dir / "candidates.json", batch_dir / "spec.json"
+    scan = ("--scan-hours", str(b.scan_hours)) if "SCAN" in b.modes else ()
+    return [
+        runner.Step("candidates", "生成候选窗口（按时点币池）",
+                    (*core, "pool-candidates", "--pool", str(b.pool),
+                     "--first-month", b.first_month, "--last-month", b.last_month,
+                     "--split", b.split, "--history-days", str(runner.MIN_HISTORY_DAYS),
+                     "--eval-hours", str(b.eval_hours), "--seed", str(b.seed),
+                     "--output", str(candidates))),
+        runner.Step("sample", "随机抽样并冻结批次",
+                    (*core, "sample-generation", "--candidates", str(candidates),
+                     "--count", str(b.count), "--seed", str(b.seed),
+                     "--generation", str(b.generation), "--code-version", code_version,
+                     "--universe-source", b.pool.stem, "--config", str(config),
+                     "--cost-profile", str(runner.COST_PROFILE),
+                     "--windows-per-symbol", str(b.windows_per_symbol),
+                     "--modes", *b.modes, *scan, "--output", str(spec))),
+        runner.Step("run", "批量回放",
+                    (*core, "run-generation", "--spec", str(spec),
+                     "--output", str(batch_dir / "run"))),
+    ]  # fmt: skip
+
+
+def parse_progress(text: str) -> tuple[int, int] | None:
+    found = PROGRESS.findall(text)
+    return (int(found[-1][0]), int(found[-1][1])) if found else None
+
+
+def list_batches(root: Path) -> list[Path]:
+    """有完整报告的批次目录，最新的在前。"""
+    if not root.exists():
+        return []
+    done = [p for p in root.iterdir() if (p / "run" / "BatchReport.json").exists()]
+    return sorted(done, key=lambda p: (p / "run" / "BatchReport.json").stat().st_mtime,
+                  reverse=True)  # fmt: skip
+
+
+@dataclass
+class ModeSummary:
+    mode: str
+    cases: int = 0
+    status: Counter = field(default_factory=Counter)
+    trades: int = 0
+    win_rate: Decimal | None = None
+    mean_r: Decimal | None = None
+    mean_of_symbol_mean_r: Decimal | None = None
+    symbols_with_trades: int = 0
+    symbols_positive: int = 0
+    liquidations: int = 0
+
+
+def summarize(rows: list[dict]) -> list[ModeSummary]:
+    """按模式汇总；R 先按币平均再跨币平均（同一币的多个窗口不是独立样本）。"""
+    out = []
+    for mode in MODES:
+        subset = [r for r in rows if r.get("mode") == mode]
+        if not subset:
+            continue
+        s = ModeSummary(mode, len(subset), Counter(r["status"] for r in subset))
+        closed = [r for r in subset if r["status"] == "CLOSED" and r.get("r_multiple") is not None]
+        if closed:
+            values = [Decimal(r["r_multiple"]) for r in closed]
+            per_symbol = defaultdict(list)
+            for r, v in zip(closed, values, strict=True):
+                per_symbol[r.get("symbol")].append(v)
+            means = [sum(v) / len(v) for v in per_symbol.values()]
+            s.trades = len(values)
+            s.win_rate = Decimal(sum(v > 0 for v in values)) / len(values)
+            s.mean_r = sum(values) / len(values)
+            s.mean_of_symbol_mean_r = sum(means) / len(means)
+            s.symbols_with_trades = len(means)
+            s.symbols_positive = sum(m > 0 for m in means)
+            s.liquidations = sum("LIQUIDATED" in r["reason_codes"] for r in closed)
+        out.append(s)
+    return out
+
+
+def load_report(batch_dir: Path) -> dict:
+    return json.loads((batch_dir / "run" / "BatchReport.json").read_text(encoding="utf-8"))
+
+
+DECISIONS = {"LONG": "做多", "SHORT": "做空", "NO_TRADE": "不交易"}
+OUTCOMES = {
+    "CLOSED": "已平仓",
+    "NO_TRADE": "不交易",
+    "EXPIRED": "没等到入场",
+    "CANCELLED": "触发前失效",
+    "REJECTED": "不开仓",
+    "INCOMPLETE_DATA": "数据不足",
+    "CENSORED": "结果未定",
+    "ERROR": "出错",
+}
+# 平仓原因优先显示这些（回放原因码里还混有模型说明）
+EXIT_CODES = ("LIQUIDATED", "TARGET", "STOP_GAP", "STOP", "STRUCTURE_FAILED",
+              "NO_FOLLOW_THROUGH", "HOLDING_CAP", "TIME_EXIT")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class CaseRow:
+    """清单里的一行：系统挑的一个币、一个时间点，策略怎么判断，结果如何。"""
+
+    symbol: str
+    decided_at: datetime | None  # 策略做判断的时刻（盯盘模式是出信号的时刻）
+    watch_start: datetime | None  # 系统随机挑的时间点 T
+    mode: str
+    decision: str
+    outcome: str
+    pnl: Decimal | None  # 本金 100 USDT 的模型盈亏
+    r: Decimal | None
+    note: str
+
+
+def _utc(ms: int | None) -> datetime | None:
+    return datetime.fromtimestamp(ms / 1000, UTC) if ms is not None else None
+
+
+def _note(row: dict) -> str:
+    from app.validation.results import CODE_NOTES
+
+    def plain(code: str) -> str:
+        return CODE_NOTES.get(code, code)
+
+    if row["status"] == "ERROR":
+        error = row.get("error") or {}
+        return f"出错：{error.get('message', '')[:80]}"
+    if row["status"] == "CLOSED":
+        exits = [c for c in EXIT_CODES if c in row["reason_codes"]]
+        return plain(exits[0]) if exits else ""
+    if row["status"] == "NO_TRADE":
+        reasons = row.get("signal_reasons") or row["reason_codes"]
+        return plain(reasons[0]) if reasons else ""
+    meaningful = [c for c in row["reason_codes"] if c != "OHLC_MODEL_NOT_LIVE_EXECUTION"]
+    return plain(meaningful[-1]) if meaningful else ""
+
+
+def report_rows(batch_dir: Path, report: dict) -> list[dict]:
+    """报告行，缺币种时从冻结的批次设置补上（早期报告行里没有 symbol 字段）。"""
+    spec = json.loads((batch_dir / "run" / "GenerationSpec.json").read_text(encoding="utf-8"))
+    symbols = {job["run_id"]: job.get("symbol") for job in spec["jobs"]}
+    return [{**row, "symbol": row.get("symbol") or symbols.get(row["run_id"])} for row in
+            report["rows"]]  # fmt: skip
+
+
+def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
+    """把批次报告整理成清单；时间点从冻结的批次设置里取，盈亏从每次检验的结果里取。"""
+    run = batch_dir / "run"
+    spec = json.loads((run / "GenerationSpec.json").read_text(encoding="utf-8"))
+    jobs = {job["run_id"]: job for job in spec["jobs"]}
+    rows = []
+    for row in report["rows"]:
+        job = jobs.get(row["run_id"], {})
+        start = job.get("decision_at_ms")
+        decided = start
+        if row.get("mode") == "SCAN":
+            decided = (row.get("scan") or {}).get("signal_at_ms")
+        pnl = None
+        result = run / row["artifact_dir"] / "results" / "ReplayResult.json"
+        if row["status"] == "CLOSED" and result.exists():
+            modeled = json.loads(result.read_text(encoding="utf-8")).get("modeled_pnl")
+            pnl = Decimal(modeled) if modeled is not None else None
+        rows.append(
+            CaseRow(
+                symbol=row.get("symbol") or job.get("symbol", "?"),
+                decided_at=_utc(decided),
+                watch_start=_utc(start),
+                mode=MODES.get(row.get("mode"), row.get("mode") or "?"),
+                decision=DECISIONS.get(row.get("decision"), "—"),
+                outcome=OUTCOMES.get(row["status"], row["status"]),
+                pnl=pnl,
+                r=Decimal(row["r_multiple"]) if row.get("r_multiple") is not None else None,
+                note=_note(row),
+            )
+        )
+    return rows

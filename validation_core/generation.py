@@ -8,6 +8,7 @@ import json
 import random
 import re
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -125,7 +126,12 @@ def validate_spec(spec, previous=None):
         if job["run_id"] in seen:
             raise ValueError("Duplicate run_id")
         seen.add(job["run_id"])
-        if job["strategy"] == "P01_DUAL_5M":
+        if job["strategy"] == "P01_DUAL_5M" and job["parameters"].get("mode") == "SCAN":
+            base, scan_ms = scan_parameters(job["parameters"])
+            watch_end = job["decision_at_ms"] + scan_ms
+            if job["evaluation_end_ms"] < watch_end + base["entry_deadline_ms"] + base["hold_ms"]:
+                raise ValueError("SCAN window must cover the watch period plus entry and holding")
+        elif job["strategy"] == "P01_DUAL_5M":
             validate_parameters(job["parameters"])
         elif job["strategy"] != "G1_P01_5M_LONG" or set(job["parameters"]) != set(
             DEFAULT_PARAMETERS
@@ -151,7 +157,84 @@ def validate_spec(spec, previous=None):
         for right in spec["jobs"][i + 1 :]:
             if left["split"] != right["split"] and overlaps(left, right):
                 raise ValueError("History/label overlap across batch splits")
+            if (
+                window(left) != window(right)
+                and left["symbol"] == right["symbol"]
+                and left["decision_at_ms"] < right["evaluation_end_ms"]
+                and right["decision_at_ms"] < left["evaluation_end_ms"]
+            ):
+                # Overlapping watch/evaluation periods would count one signal twice.
+                raise ValueError("Windows of one symbol must not share evaluation time")
     return config, profile
+
+
+SCAN_MAX_MS = 7 * 86_400_000
+SAMPLED_MODES = ("IMMEDIATE", "CONDITIONAL", "SCAN")
+
+
+def scan_parameters(parameters):
+    """A SCAN job = frozen dual IMMEDIATE rules + a frozen watch length (scan_ms)."""
+    if not isinstance(parameters, dict) or parameters.get("mode") != "SCAN":
+        raise ValueError("Not a SCAN job")
+    base = {k: v for k, v in parameters.items() if k != "scan_ms"}
+    base["mode"] = "IMMEDIATE"
+    validate_parameters(base)
+    scan_ms = parameters.get("scan_ms")
+    integer(scan_ms, "scan_ms")
+    if not 0 < scan_ms <= SCAN_MAX_MS or scan_ms % STEP_MS:
+        raise ValueError("scan_ms must be a positive 5m multiple of at most 7 days")
+    return base, scan_ms
+
+
+def first_signal(job, config, store_dir=None, data_api=None):
+    """Watch from T bar by bar; return the first decision time whose P01 plan trades.
+
+    Each candidate time t sees only bars that closed by t (the same history prefix the
+    single-case pipeline would freeze). Relative volume is a necessary condition of the
+    plugin, so bars failing it are skipped without changing which signal is first.
+    """
+    from validation_core.local_data import bars_from_frame, iso
+    from validation_core.plugins import StrategyContext, clean_parameters, readonly
+    from validation_strategies.p01_dual import P01DualPlugin, relative_volume
+
+    base, scan_ms = scan_parameters(job["parameters"])
+    history_ms = job["decision_at_ms"] - job["front_start_ms"]
+    start, stop = job["front_start_ms"], job["decision_at_ms"] + scan_ms
+    if data_api is None:
+        import data as data_api
+    frame = data_api.load_klines(
+        job["symbol"], "5m", iso(start), iso(stop), kind="trade", store_dir=store_dir
+    )
+    bars = bars_from_frame(frame, start, stop, "trade")
+    index = {bar.start_ms: i for i, bar in enumerate(bars)}
+    by_start = {bar.start_ms: bar for bar in bars}
+    plugin, minimum = P01DualPlugin(), Decimal(base["rvol_min"])
+    parameters = readonly(clean_parameters(base))
+    deadline_hold = base["entry_deadline_ms"] + base["hold_ms"]
+    stats = Counter()
+    for t in range(job["decision_at_ms"], stop, STEP_MS):
+        stats["bars_watched"] += 1
+        current = by_start.get(t - STEP_MS)
+        if current is None:
+            stats["missing_bars"] += 1
+            continue
+        rvol = relative_volume(by_start, current)
+        if rvol is None or rvol < minimum:
+            continue
+        stats["volume_prefilter_passed"] += 1
+        first = index.get(t - history_ms)
+        history = bars[first : index[current.start_ms] + 1] if first is not None else ()
+        if len(history) != history_ms // STEP_MS:
+            stats["history_gaps"] += 1  # the single-case pipeline would reject this prefix
+            continue
+        manifest = LocalCaseRequest(
+            job["run_id"], 0, 0, job["symbol"], t - history_ms, t, t + deadline_hold,
+            job["split"], "scan", AVAILABILITY_MODEL,
+        ).manifest(config, (SourceRef("TRADE_OHLCV", "scan://trade", "0" * 64),))  # fmt: skip
+        plan = plugin.analyze(history, StrategyContext(manifest, parameters, "scan", ()))
+        if plan.decision != "NO_TRADE":
+            return t, dict(stats)
+    return None, dict(stats)
 
 
 def request(spec, job):
@@ -169,6 +252,12 @@ def request(spec, job):
     )
 
 
+def _median(values):
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
 def r_statistics(rows):
     """Per-trade R statistics on MODELED cashflows (funding may be unpriced).
 
@@ -184,23 +273,30 @@ def r_statistics(rows):
     for x in values:  # in frozen job order, not a time-ordered equity curve
         streak = streak + 1 if x <= 0 else 0
         longest = max(longest, streak)
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    median = ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+    # Windows of one coin share regime and look-back data: aggregate per coin first.
+    by_symbol = defaultdict(list)
+    for row, x in zip(closed, values, strict=True):
+        by_symbol[row.get("symbol")].append(x)
+    symbol_means = [sum(xs) / len(xs) for xs in by_symbol.values()]
     return {
         "trades": len(values),
+        "effective_sample_size": len(symbol_means),
+        "effective_sample_unit": "SYMBOL",
+        "mean_of_symbol_mean_r": str(sum(symbol_means) / len(symbol_means)),
+        "median_of_symbol_mean_r": str(_median(symbol_means)),
+        "symbols_with_positive_mean_r": sum(x > 0 for x in symbol_means),
         "basis": "MODELED_CASHFLOW_FUNDING_MAY_BE_UNPRICED",
         "win_rate": str(len(wins) / Decimal(len(values))),
         "mean_r": str(sum(values) / len(values)),
-        "median_r": str(median),
+        "median_r": str(_median(values)),
         "average_win_r": str(sum(wins) / len(wins)) if wins else None,
         "average_loss_r": str(sum(losses) / len(losses)) if losses else None,
         "payoff_ratio": str((sum(wins) / len(wins)) / abs(sum(losses) / len(losses)))
         if wins and losses and sum(losses)
         else None,
         "profit_factor_r": str(sum(wins) / abs(sum(losses))) if wins and sum(losses) else None,
-        "worst_r": str(ordered[0]),
-        "best_r": str(ordered[-1]),
+        "worst_r": str(min(values)),
+        "best_r": str(max(values)),
         "longest_losing_streak_in_job_order": longest,
         "liquidations": sum("LIQUIDATED" in r["reason_codes"] for r in closed),
         "max_effective_leverage": str(
@@ -242,7 +338,9 @@ def run_generation(
     previous: Path | None = None,
     *,
     data_api=None,
+    progress=None,
 ):
+    """progress(done, total) is called before each case and once at the end."""
     spec = read_json(spec_path)
     parent = load_previous(previous) if previous else None
     config, profile = validate_spec(spec, parent)
@@ -251,9 +349,12 @@ def run_generation(
     frozen.write_text(canonical(spec) + "\n", encoding="utf-8")
     rows = []
     for job in spec["jobs"]:
+        if progress:
+            progress(len(rows), len(spec["jobs"]))
         root = output / "cases" / job["run_id"]
         row = {
             "run_id": job["run_id"],
+            "symbol": job["symbol"],
             "strategy": job["strategy"],
             "mode": job["parameters"].get("mode", "IMMEDIATE"),
             "split": job["split"],
@@ -276,8 +377,42 @@ def run_generation(
             "stage": "PREPARE",
         }
         try:
+            case_request, parameters = request(spec, job), job["parameters"]
+            if row["mode"] == "SCAN":
+                row["stage"] = "SCAN"
+                signal_at, watched = first_signal(job, config, store_dir, data_api)
+                row["scan"] = {
+                    "watch_start_ms": job["decision_at_ms"],
+                    "signal_at_ms": signal_at,
+                    **watched,
+                }
+                if signal_at is None:
+                    # Watched the whole frozen period without a signal: a known zero, no position.
+                    row.update(
+                        status="NO_TRADE",
+                        decision="NO_TRADE",
+                        net_return="0",
+                        modeled_return="0",
+                        cost_complete=True,
+                        stage="COMPLETE",
+                        reason_codes=["SCAN_NO_SIGNAL"],
+                        signal_reasons=["SCAN_NO_SIGNAL"],
+                    )
+                    rows.append(row)
+                    continue
+                parameters, _ = scan_parameters(job["parameters"])
+                history_ms = job["decision_at_ms"] - job["front_start_ms"]
+                case_request = replace(
+                    case_request,
+                    front_start_ms=signal_at - history_ms,
+                    decision_at_ms=signal_at,
+                    evaluation_end_ms=signal_at
+                    + parameters["entry_deadline_ms"]
+                    + parameters["hold_ms"],
+                )
+            row["stage"] = "PREPARE"
             prepared = prepare_local_case(
-                request(spec, job),
+                case_request,
                 config,
                 root / "input",
                 store_dir,
@@ -287,8 +422,10 @@ def run_generation(
             row["quality"] = prepared["quality"]
             row["stage"] = "PLAN"
             planned = plan_local_p01(
-                root / "input", job["parameters"], root / "plugin", strategy=job["strategy"]
+                root / "input", parameters, root / "plugin", strategy=job["strategy"]
             )
+            if row["mode"] == "SCAN" and planned["decision"] == "NO_TRADE":
+                raise ValueError("Scan signal was not reproduced by the frozen single-case plan")
             row["decision"] = planned["decision"]
             plan = read_json(root / "plugin" / "frozen.json")["plan"]
             row["plan_hash"] = planned["plan_hash"]
@@ -317,6 +454,8 @@ def run_generation(
             row["status"] = "ERROR"
             row["error"] = {"type": type(error).__name__, "message": str(error)}
         rows.append(row)
+    if progress:
+        progress(len(rows), len(spec["jobs"]))
     groups = defaultdict(list)
     for row in rows:
         key = (
@@ -468,10 +607,26 @@ def sample_generation(
     config: dict,
     cost_profile: dict,
     universe_source: str,
+    windows_per_symbol: int = 1,
+    modes: tuple[str, ...] = ("IMMEDIATE", "CONDITIONAL"),
+    scan_ms: int | None = None,
 ):
-    """Seeded sampling from an explicit eligibility list, paired across both modes."""
+    """Seeded sampling from an explicit eligibility list, paired across the given modes.
+
+    With windows_per_symbol > 1 each coin gets up to that many windows whose evaluation
+    periods do not overlap; they are still one coin (see effective_sample_size).
+    """
     integer(seed, "seed")
     integer(count, "count")
+    integer(windows_per_symbol, "windows_per_symbol")
+    if (
+        not windows_per_symbol
+        or not modes
+        or not set(modes) <= {"IMMEDIATE", "CONDITIONAL", "SCAN"}
+    ):
+        raise ValueError("Need >=1 window per symbol and known modes")
+    if ("SCAN" in modes) != (scan_ms is not None):
+        raise ValueError("scan_ms is required exactly when SCAN is sampled")
     by_symbol = defaultdict(list)
     for item in candidates:
         if not isinstance(item, dict) or set(item) != WINDOW_KEYS:
@@ -482,16 +637,38 @@ def sample_generation(
     rng = random.Random(seed)
     jobs = []
     for index, symbol in enumerate(rng.sample(sorted(by_symbol), count)):
-        selected = rng.choice(sorted(by_symbol[symbol], key=canonical))
-        for mode in ("IMMEDIATE", "CONDITIONAL"):
-            jobs.append(
-                {
-                    **selected,
-                    "run_id": f"g{generation}_{index}_{mode}",
-                    "strategy": "P01_DUAL_5M",
-                    "parameters": {**DUAL_PARAMETERS, "mode": mode},
-                }
-            )
+        options = sorted(by_symbol[symbol], key=canonical)
+        if windows_per_symbol == 1:
+            chosen = [rng.choice(options)]
+        else:
+            rng.shuffle(options)
+            chosen = []
+            for item in options:
+                if len(chosen) == windows_per_symbol:
+                    break
+                if all(
+                    item["evaluation_end_ms"] <= c["decision_at_ms"]
+                    or c["evaluation_end_ms"] <= item["decision_at_ms"]
+                    for c in chosen
+                ):
+                    chosen.append(item)
+            chosen.sort(key=lambda c: c["decision_at_ms"])
+        for number, selected in enumerate(chosen):
+            for mode in modes:
+                parameters = {**DUAL_PARAMETERS, "mode": mode}
+                if mode == "SCAN":
+                    parameters["scan_ms"] = scan_ms
+                suffix = (
+                    f"{index}_{mode}" if windows_per_symbol == 1 else f"{index}_{number}_{mode}"
+                )
+                jobs.append(
+                    {
+                        **selected,
+                        "run_id": f"g{generation}_{suffix}",
+                        "strategy": "P01_DUAL_5M",
+                        "parameters": parameters,
+                    }
+                )
     spec = {
         "version": VERSION,
         "generation": generation,

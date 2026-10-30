@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from PySide6.QtWidgets import QWidget
 
+from app.pages.batch import BatchPage
 from app.pages.relay import RelayPage
 from app.pages.validation import ValidationPage
 
@@ -17,6 +18,7 @@ class PageSpec:
 
 
 PAGES: tuple[PageSpec, ...] = (
-    PageSpec(key="validation", title="历史回溯验证", factory=ValidationPage),
+    PageSpec(key="batch", title="历史回溯", factory=BatchPage),
     PageSpec(key="relay", title="转达板", factory=RelayPage),
+    PageSpec(key="validation", title="单点调试", factory=ValidationPage),
 )

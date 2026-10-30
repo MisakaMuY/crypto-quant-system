@@ -1,5 +1,6 @@
 from app.main_window import MODE_TEXT, MainWindow
 from app.pages import PAGES
+from app.pages.batch import BatchPage
 from app.pages.validation import ValidationPage
 from app.theme import apply_theme
 
@@ -10,17 +11,18 @@ def test_main_window_lists_registered_pages(qapp):
 
     titles = [window.nav.item(i).text() for i in range(window.nav.count())]
     assert titles == [spec.title for spec in PAGES]
-    assert titles[0] == "历史回溯验证"
+    assert titles[0] == "历史回溯"  # 系统自己挑币和时间的清单放在第一页
     assert "转达板" in titles
     assert window.stack.count() == len(PAGES)
-    assert isinstance(window.stack.currentWidget(), ValidationPage)
+    assert isinstance(window.stack.currentWidget(), BatchPage)
 
 
 def test_start_page_option(qapp):
     from app.pages.relay import RelayPage
 
     assert isinstance(MainWindow(start_page="relay").stack.currentWidget(), RelayPage)
-    assert isinstance(MainWindow(start_page="nope").stack.currentWidget(), ValidationPage)
+    assert isinstance(MainWindow(start_page="nope").stack.currentWidget(), BatchPage)
+    assert isinstance(MainWindow(start_page="validation").stack.currentWidget(), ValidationPage)
 
 
 def test_status_bar_shows_paper_mode(qapp):

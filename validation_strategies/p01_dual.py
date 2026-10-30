@@ -54,6 +54,21 @@ def validate_parameters(p):
         raise ValueError("P01 time limits must align with 5m and holding limits")
 
 
+def relative_volume(by_start: dict, current: Bar) -> Decimal | None:
+    """Current volume over the 20 prior UTC days' same 5m slot; None if any sample is missing.
+
+    Shared by analyze() and the batch scan prefilter so both use one definition.
+    """
+    day, slot = divmod(current.start_ms, DAY_MS)
+    samples = [by_start.get((day - back) * DAY_MS + slot) for back in range(1, 21)]
+    if any(x is None or x.volume is None for x in samples):
+        return None
+    average = sum(x.volume for x in samples) / 20
+    if average <= 0 or current.volume is None:
+        return None
+    return current.volume / average
+
+
 class P01DualPlugin:
     spec = PluginSpec("P01_DUAL_5M", "1.0.0", STEP, 21 * 288, True, ("IMMEDIATE", "CONDITIONAL"))
 
@@ -111,15 +126,10 @@ class P01DualPlugin:
         if p["side_policy"] not in {"AUTO", side}:
             return make("SIDE_POLICY_NOT_PASSED")
         d = Decimal(1) if side == "LONG" else Decimal(-1)
-        by_start = {x.start_ms: x for x in history}
-        day, slot = divmod(current.start_ms, DAY_MS)
-        samples = [by_start.get((day - back) * DAY_MS + slot) for back in range(1, 21)]
-        if any(x is None or x.volume is None for x in samples):
+        rvol = relative_volume({x.start_ms: x for x in history}, current)
+        if rvol is None:
             return make("RVOL_BASELINE_UNAVAILABLE")
-        average = sum(x.volume for x in samples) / 20
-        if average <= 0 or current.volume is None:
-            return make("RVOL_BASELINE_UNAVAILABLE")
-        if current.volume / average < decimal(p["rvol_min"]):
+        if rvol < decimal(p["rvol_min"]):
             return make("RELATIVE_VOLUME_NOT_CONFIRMED")
         boundary = (
             max(x.high for x in history[-21:-1])

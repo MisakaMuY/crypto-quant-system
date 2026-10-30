@@ -86,9 +86,12 @@ class ValidationPage(QWidget):
         self._run_dir: Path | None = None
         self._proc: QProcess | None = None
 
-        title = QLabel("历史回溯验证")
+        title = QLabel("单点调试（开发用）")
         title.setObjectName("PageTitle")
-        desc = QLabel("在历史时间点 T 只用此前的数据做出判断，再用 T 之后的真实行情检验并打分。")
+        desc = QLabel(
+            "开发调试用：手动指定一个币和一个时间点，看策略在那一刻怎么判断。"
+            "正式的回溯请看「历史回溯」页，那里的币和时间都由系统随机挑选。"
+        )
         desc.setObjectName("PageDesc")
         desc.setWordWrap(True)
         notice = QLabel(NOTICE)

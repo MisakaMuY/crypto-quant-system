@@ -140,6 +140,33 @@ CODE_NOTES = {
     "ENTRY_EXPIRED": "截止时间前没有入场",
     "INVALIDATED_BEFORE_TRIGGER": "触发前已失效",
     "MIN_NOTIONAL_SKIP": "仓位低于最小下单金额",
+    # 策略在判断时刻给出的理由
+    "RELATIVE_VOLUME_NOT_CONFIRMED": "成交量没有放大到 1.5 倍",
+    "RVOL_BASELINE_UNAVAILABLE": "成交量基准数据不全",
+    "ATR_UNAVAILABLE": "波动率数据不足",
+    "BREAKOUT_NOT_CONFIRMED": "价格没有突破通道",
+    "BREAKOUT_OVEREXTENDED": "突破得太远或这根 K 线太长，不追",
+    "CONDITION_ALREADY_PASSED_AT_T": "判断时价格已经越过触发价，不追",
+    "SETUP_TOO_FAR_FROM_TRIGGER": "离触发价太远",
+    "SIDE_POLICY_NOT_PASSED": "方向不在允许范围内",
+    "COOLDOWN_ACTIVE": "刚平仓，冷却中",
+    "INVALID_PRICE_LEVEL": "价格水平无效",
+    "CHANNEL_VOLUME_BREAKOUT": "放量突破通道",
+    "FROZEN_CHANNEL_BREAKOUT_SETUP": "定好突破触发价，等待触发",
+    "SCAN_NO_SIGNAL": "盯盘期间一直没出现信号",
+    # 回放中的结果
+    "HOLDING_CAP": "到达最长持有时间",
+    "ENTRY_LIMIT_EXCEEDED": "开盘价超过入场限价，不追",
+    "ENTRY_BEYOND_STOP": "开盘已越过止损，不开仓",
+    "ENTRY_REFERENCE_BEYOND_STOP": "标记价格已越过止损，不开仓",
+    "COST_OR_TARGET_REJECTED": "目标太近，扣掉成本不划算",
+    "MIN_QUANTITY_SKIP": "仓位低于最小数量",
+    "DATA_GAP_OR_ORDER_ERROR": "行情数据有缺口",
+    "MARK_BAR_MISSING": "标记价格数据缺失",
+    "MARK_SOURCE_MISSING": "没有标记价格数据",
+    "INSUFFICIENT_FUTURE_OR_EXIT_QUOTE": "后续行情不够，结果未定",
+    "PATH_UNCERTAIN_STOP_FIRST": "同一根 K 线里止损和目标都碰到，保守算止损",
+    "FUNDING_ORDER_UNCERTAIN": "资金费时点和进出场重叠，顺序不确定",
 }
 
 
