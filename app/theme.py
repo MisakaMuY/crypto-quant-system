@@ -1,6 +1,6 @@
 """黑白主题：所有颜色集中在这里，页面代码只用 objectName。"""
 
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
 COLORS = {
@@ -70,12 +70,74 @@ QWidget {{
     font-size: 18px;
     font-weight: 600;
 }}
+#Card QScrollArea, #RelayList, #Card QCheckBox {{
+    background: transparent;
+}}
+#RelayItem {{
+    background: {bg};
+    border: 1px solid {border};
+    border-radius: 8px;
+}}
+#RelayItem QLabel, #RelayItem QCheckBox {{
+    background: transparent;
+}}
+#RelayMeta, #RelayNoop {{
+    color: {muted};
+}}
+QCheckBox::indicator {{
+    width: 14px;
+    height: 14px;
+    border: 1px solid {muted};
+    border-radius: 3px;
+    background: transparent;
+}}
+QCheckBox::indicator:checked {{
+    background: {text};
+    border-color: {text};
+}}
+QScrollBar:vertical {{
+    background: transparent;
+    width: 8px;
+}}
+QScrollBar::handle:vertical {{
+    background: {border};
+    border-radius: 4px;
+    min-height: 24px;
+}}
+QScrollBar::add-line, QScrollBar::sub-line {{
+    height: 0;
+}}
 #PrimaryButton {{
     background: {accent};
     color: {bg};
     border: none;
     border-radius: 8px;
     padding: 9px 28px;
+}}
+#SecondaryButton {{
+    background: transparent;
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 8px 20px;
+}}
+#SecondaryButton:hover {{
+    border-color: {muted};
+}}
+QTableWidget {{
+    background: {card};
+    border: 1px solid {border};
+    border-radius: 8px;
+    gridline-color: {border};
+    selection-background-color: {accent_soft};
+    selection-color: {text};
+}}
+QHeaderView::section {{
+    background: {sidebar};
+    color: {muted};
+    border: none;
+    border-bottom: 1px solid {border};
+    padding: 6px 8px;
 }}
 #PrimaryButton:disabled {{
     background: {border};
@@ -99,4 +161,8 @@ QStatusBar::item {{
 def apply_theme(app: QApplication) -> None:
     font = QFont("Microsoft YaHei UI", 10)
     app.setFont(font)
+    # 富文本链接的颜色 QSS 管不到，只能走调色板；保持黑白
+    palette = app.palette()
+    palette.setColor(QPalette.ColorRole.Link, QColor(COLORS["text"]))
+    app.setPalette(palette)
     app.setStyleSheet(STYLESHEET)
