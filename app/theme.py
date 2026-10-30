@@ -114,6 +114,21 @@ QScrollBar::add-line, QScrollBar::sub-line {{
     border-radius: 8px;
     padding: 9px 28px;
 }}
+#Notice {{
+    color: {text};
+    border: 1px solid {border};
+    border-radius: 8px;
+    padding: 8px 12px;
+}}
+#ResultValue {{
+    background: transparent;
+}}
+#Card QComboBox, #Card QLineEdit, #Card QSpinBox, #Card QDateTimeEdit {{
+    background: {bg};
+    border: 1px solid {border};
+    border-radius: 6px;
+    padding: 4px 8px;
+}}
 #Editor {{
     background: {bg};
     border: 1px solid {border};

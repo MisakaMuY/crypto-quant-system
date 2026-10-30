@@ -29,9 +29,10 @@ def test_status_bar_shows_paper_mode(qapp):
     assert "模拟模式" in MODE_TEXT
 
 
-def test_validation_not_runnable_until_strategy_exists(qapp):
-    page = ValidationPage()
-    assert not page.start_button.isEnabled()
+def test_validation_page_is_ready_to_start(qapp, tmp_path):
+    page = ValidationPage(runs_dir=tmp_path)
+    assert page.start_button.isEnabled() and not page.cancel_button.isEnabled()
+    assert page.summary is None
 
 
 def test_relay_page_renders_columns_without_network(qapp, tmp_path):
