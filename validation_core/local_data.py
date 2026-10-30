@@ -321,13 +321,22 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
 
 
 def plan_local_p01(
-    case: Path, parameters: dict, output: Path, last_exit_at_ms: int | None = None
+    case: Path,
+    parameters: dict,
+    output: Path,
+    last_exit_at_ms: int | None = None,
+    strategy: str = "G1_P01_5M_LONG",
 ) -> dict:
     from validation_strategies.p01 import P01Plugin
+    from validation_strategies.p01_dual import P01DualPlugin
+
+    plugins = {"G1_P01_5M_LONG": P01Plugin, "P01_DUAL_5M": P01DualPlugin}
+    if strategy not in plugins:
+        raise ValueError("Unknown registered local strategy")
 
     manifest, history, receipt = local_plan_inputs(case)
     plan = generate_frozen_plan(
-        P01Plugin(), manifest, parameters, history, output, last_exit_at_ms=last_exit_at_ms
+        plugins[strategy](), manifest, parameters, history, output, last_exit_at_ms=last_exit_at_ms
     )
     (output / "LocalDataReceipt.json").write_bytes(receipt)
     path = output / "PluginReceipt.json"

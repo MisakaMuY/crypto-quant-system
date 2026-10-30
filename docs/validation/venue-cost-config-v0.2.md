@@ -62,6 +62,6 @@ quality新增cost_profile对象、explicit_funding_input_events数量及raw_fund
 
 本地桥接两种模式都继续强制funding_complete=false。外部文件不自动补足原始来源、事件覆盖、真实精度和历史交易规则证据；其提供的mark也只是输入值，未核实为真实结算价。因此 LONG/SHORT 交易路径的净收益/净PnL仍为null，模型收益不能作为真实OKX回测、策略排名或准入成绩。完整成本验收待新数据合同，不因profile写了OKX就放行。
 
-冻结计划为 `NO_TRADE` 时，核心没有建立仓位，返回cost_complete=true，modeled_return/net_return/modeled_pnl/net_pnl均为"0"，账本为空、权益不变。这是零持仓现金流的确定性，不是外部成本文件通过了覆盖验收；两种funding_mode都保留config与receipt中的funding_complete=false，以及全部费用来源/跨交易所limitations。此例外不能推广到未触发条件计划、数据不足或回放失败，详见 [核心合同](contract-v0.3.md#no_trade-的零现金流例外)。
+冻结计划为 `NO_TRADE` 时，核心没有建立仓位，返回cost_complete=true，modeled_return/net_return/modeled_pnl/net_pnl均为"0"，账本为空、权益不变。这是零持仓现金流的确定性，不是外部成本文件通过了覆盖验收；两种funding_mode都保留config与receipt中的funding_complete=false，以及全部费用来源/跨交易所limitations。核心对确认未建仓的EXPIRED/CANCELLED/REJECTED也可报告已知零现金流，但不能把数据不足或回放失败补零；详见 [核心合同](contract-v0.3.md#no_trade-的零现金流例外)。
 
 验证：配置费率变化、正负资金费现金流、未知覆盖/空文件、未来资金费文件不进入规划、改写哈希拒绝、跨交易所标签、0.1兼容与CLI参数传递均有离线测试；没有访问交易账户或填入欧易实际费率。

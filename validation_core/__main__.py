@@ -217,6 +217,21 @@ def main() -> int:
     for name in ("case", "parameters", "output"):
         local_plan.add_argument(f"--{name}", type=Path, required=True)
     local_plan.add_argument("--last-exit-at-ms", type=int)
+    local_plan.add_argument(
+        "--strategy", choices=("G1_P01_5M_LONG", "P01_DUAL_5M"), default="G1_P01_5M_LONG"
+    )
+    generation = commands.add_parser("run-generation", help="Run a frozen local research batch")
+    for name in ("spec", "output"):
+        generation.add_argument(f"--{name}", type=Path, required=True)
+    generation.add_argument("--store-dir", type=Path)
+    generation.add_argument("--previous", type=Path)
+    sample_generation = commands.add_parser("sample-generation", help="Seeded paired-mode jobs")
+    for name in ("candidates", "config", "cost-profile", "output"):
+        sample_generation.add_argument(f"--{name}", type=Path, required=True)
+    for name, default in (("count", 30), ("seed", 7), ("generation", 1)):
+        sample_generation.add_argument(f"--{name}", type=int, default=default)
+    sample_generation.add_argument("--code-version", required=True)
+    sample_generation.add_argument("--universe-source", required=True)
     local_run = commands.add_parser(
         "run-local", help="Replay a frozen local case with quality flags"
     )
@@ -272,7 +287,32 @@ def main() -> int:
                 json.loads(args.parameters.read_text(encoding="utf-8")),
                 args.output,
                 args.last_exit_at_ms,
+                args.strategy,
             )
+        elif args.command == "run-generation":
+            from validation_core.generation import run_generation
+
+            result = run_generation(args.spec, args.output, args.store_dir, args.previous)
+        elif args.command == "sample-generation":
+            from validation_core.generation import read_json, sample_generation
+
+            spec = sample_generation(
+                read_json(args.candidates),
+                args.count,
+                args.seed,
+                args.generation,
+                args.code_version,
+                read_json(args.config),
+                read_json(args.cost_profile),
+                args.universe_source,
+            )
+            with args.output.open("x", encoding="utf-8") as target:
+                target.write(canonical(spec) + "\n")
+            result = {
+                "output": str(args.output),
+                "spec_hash": digest(spec),
+                "jobs": len(spec["jobs"]),
+            }
         elif args.command == "run-local":
             from validation_core.local_data import run_local_case
 

@@ -73,7 +73,7 @@ LocalDataReceipt 包含 bridge_version=0.1.0、manifest_hash、files（以上七
 - **资金费结算价**：保留原始毫秒时刻、费率、间隔与settlement_mark=null；不取包含结算时点那根bar的未来收盘当结算价，不向下取整篡改事件先后。空表亦不证明没有资金费。该审计流不传为已定价FundingEvent，不产生资金费现金流。
 - **交易规则**：仍未知，配置中正数不能替代真实步长、最小数量/名义和生效历史证据。
 
-因此config强制资金费不完整；对于 LONG/SHORT 交易计划，本桥接的净收益/净PnL保持null，模型收益仅含当前可建模部分，不能用于排名、策略准入或宣传。即使目标退出或条件计划没有触发，也不会因案例碰巧没有被计入资金费而自动升级为完整成本。
+因此config强制资金费不完整；对于 LONG/SHORT 交易计划，本桥接的净收益/净PnL保持null，模型收益仅含当前可建模部分，不能用于排名、策略准入或宣传。实际建仓后即使目标退出或本次没有被计入资金费，也不会自动升级为完整成本。确认没有建仓的EXPIRED/CANCELLED/REJECTED沿用核心的零现金流处理，不能与数据不足或回放失败混同。
 
 冻结计划 `decision=NO_TRADE` 是既有设计例外：本案没有建立仓位，quantity="0"、ledger=[]、ending_equity等于initial_equity，modeled_return/net_return/modeled_pnl/net_pnl均为十进制字符串"0"，cost_complete=true。此true只说明本案零持仓现金流确定，不表示资金费数据覆盖完整。config.funding_complete和LocalDataReceipt.quality.funding_complete仍为false，limitations完整保留。
 
