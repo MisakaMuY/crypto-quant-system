@@ -35,13 +35,13 @@
 ## 命令行
 
 ```powershell
-python -m validation_core prepare-local --request request.json --config config.json --cost-profile docs/validation/examples/venue-cost-unverified.json --store-dir D:/crypto-quant-data --output research-runs/new-case/input
+python -m validation_core prepare-local --request request.json --config config.json --cost-profile docs/validation/examples/venue-cost-unverified.json --output research-runs/new-case/input
 ```
 
 若事先准备了外部资金费与结算价事件文件，则使用显式事件profile：
 
 ```powershell
-python -m validation_core prepare-local --request request.json --config config.json --cost-profile docs/validation/examples/venue-cost-external-template.json --funding-events external-funding.json --store-dir D:/crypto-quant-data --output research-runs/new-scenario/input
+python -m validation_core prepare-local --request request.json --config config.json --cost-profile docs/validation/examples/venue-cost-external-template.json --funding-events external-funding.json --output research-runs/new-scenario/input
 ```
 
 external-funding.json必须是FundingEvent数组，每项恰好包含timestamp_ms（非负整数UTC毫秒）、rate（十进制字符串，正负按核心多空现金流语义）、mark_price（正十进制字符串）。时刻须在[T, evaluation_end)中、有序且唯一，不取整。数组允许为空，但只表示调用者交了空文件，不证明没有资金费。

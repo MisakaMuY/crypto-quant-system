@@ -33,12 +33,12 @@
 
 ```powershell
 python -m data download --symbols BTCUSDT --timeframes 5m --kinds trade mark funding --start 2024-01 --end 2024-01
-python -m validation_core prepare-local --request docs/validation/examples/btcusdt-20240122-smoke-request.json --config docs/validation/examples/unverified-research-config.json --store-dir D:/crypto-quant-data --output research-runs/btcusdt-20240122/input
+python -m validation_core prepare-local --request docs/validation/examples/btcusdt-20240122-smoke-request.json --config docs/validation/examples/unverified-research-config.json --output research-runs/btcusdt-20240122/input
 python -m validation_core plan-local-p01 --case research-runs/btcusdt-20240122/input --parameters docs/validation/examples/p01-parameters.json --output research-runs/btcusdt-20240122/plugin
 python -m validation_core run-local --case research-runs/btcusdt-20240122/input --frozen research-runs/btcusdt-20240122/plugin/frozen.json --output research-runs/btcusdt-20240122/results
 ```
 
-先由Misaka按流程处理依赖PR，或在隔离检出中审阅/运行PR #14；不要把未合并代码当成main已具备的功能。D盘是已确定的本机配置示例，不存在该盘的环境须换实际store-dir，不能照抄后误判无数据。
+先由Misaka按流程处理依赖PR，或在隔离检出中审阅/运行PR #14；不要把未合并代码当成main已具备的功能。数据目录由 `config/data.local.yaml` 决定，未传 `--store-dir` 时由数据模块的 `load_config()` 读取；不再沿用搬迁前的D盘示例。显式覆盖时应传实际路径，不能因目录错误误判无数据。
 
 请只回传：代码提交、请求/计划哈希、各流实际根数/缺口、LONG或NO_TRADE理由、回放状态、cost_complete与净收益null、原始来源与校验信息。NO_TRADE是有效工程结果，不为了展示成交而调整T/参数。不需要贴整月行情或重复读取策略总册。
 

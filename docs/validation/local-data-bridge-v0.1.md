@@ -6,7 +6,7 @@
 
 ## 可用范围
 
-先完成一个固定5m、100 USDT初始本金、无杠杆的独立P01案例。接口调用 `data.load_klines(..., kind="trade"|"mark", store_dir=...)` 与 `data.load_funding(...)`。Windows 可显式传 `--store-dir D:/crypto-quant-data`；不传时交给数据模块读取本地配置。该路径不写入代码或公开仓库。
+先完成一个固定5m、100 USDT初始本金、无杠杆的独立P01案例。接口调用 `data.load_klines(..., kind="trade"|"mark", store_dir=...)` 与 `data.load_funding(...)`。数据目录默认由数据模块的 `load_config()` 读取 `config/data.local.yaml` 决定；不在代码中写死。只有显式覆盖时才传 `--store-dir`，下面命令沿用本机配置。
 
 三步有不同职责：
 
@@ -42,7 +42,7 @@ config.json 是 `SimulationConfig` 的完整字段对象（合同0.3）；拒绝
 在已安装项目依赖、已有本地数据的原生Windows环境中运行：
 
 ```powershell
-python -m validation_core prepare-local --request request.json --config config.json --store-dir D:/crypto-quant-data --output research-runs/case-001/input
+python -m validation_core prepare-local --request request.json --config config.json --output research-runs/case-001/input
 python -m validation_core plan-local-p01 --case research-runs/case-001/input --parameters parameters.json --output research-runs/case-001/plugin
 python -m validation_core run-local --case research-runs/case-001/input --frozen research-runs/case-001/plugin/frozen.json --output research-runs/case-001/results
 ```
