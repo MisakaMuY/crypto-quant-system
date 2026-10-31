@@ -34,8 +34,10 @@ class DoneState:
         self._entries: dict[str, HistoryEntry] = {}
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
         except (OSError, ValueError):
-            if strict and path.exists():
+            if strict:
                 raise ValueError("转达完成记录损坏或无法读取") from None
             raw = None
         try:
@@ -44,10 +46,26 @@ class DoneState:
                     raise ValueError("invalid legacy keys")
                 self._entries = {k: HistoryEntry(k, "") for k in raw}
             elif isinstance(raw, dict):
-                if not isinstance(raw.get("entries", []), list):
+                if (
+                    set(raw) != {"version", "entries"}
+                    or type(raw["version"]) is not int
+                    or raw["version"] != 2
+                    or not isinstance(raw["entries"], list)
+                ):
                     raise ValueError("invalid entries")
-                self._entries = {e["key"]: HistoryEntry(**e) for e in raw.get("entries", [])}
-            elif raw is not None:
+                for values in raw["entries"]:
+                    if not isinstance(values, dict) or any(
+                        not isinstance(v, str) for v in values.values()
+                    ):
+                        raise ValueError("invalid entry")
+                    entry = HistoryEntry(**values)
+                    if not entry.key or entry.key in self._entries:
+                        raise ValueError("invalid or duplicate key")
+                    if entry.done_at:
+                        if datetime.fromisoformat(entry.done_at).tzinfo is None:
+                            raise ValueError("history time must include timezone")
+                    self._entries[entry.key] = entry
+            else:
                 raise ValueError("invalid state")
         except (TypeError, KeyError, ValueError):
             if strict:
@@ -62,16 +80,26 @@ class DoneState:
         when = (now or datetime.now(UTC)).isoformat(timespec="seconds")
         with file_lock(self._lock_path()):
             self.reload()
+            previous = dict(self._entries)
             self._entries[d.key] = HistoryEntry(
                 d.key, when, d.target, d.sender, d.text, d.label, d.url
             )
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                self._entries = previous
+                raise
 
     def unmark(self, key: str) -> None:
         with file_lock(self._lock_path()):
             self.reload()
+            previous = dict(self._entries)
             self._entries.pop(key, None)
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                self._entries = previous
+                raise
 
     def _lock_path(self) -> Path:
         return self.path.with_name(self.path.stem.replace(".local", "") + "_lock.local.json")
