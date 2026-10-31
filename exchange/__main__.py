@@ -22,19 +22,26 @@ def main(argv: list[str] | None = None) -> int:
 
     env = okx.load_env()
     if args.command == "diagnose":
+        if okx.live_trading(env):
+            print(LIVE_WARNING)
         print("诊断（只读，不下单，不显示密钥）：")
         for line in okx.shape_report(env):
             print("  " + line)
         if okx.has_keys(env):
             for line in okx.environment_report(env):
                 print("  " + line)
-        print("\n模拟盘那一行是 ✓ 就说明 Key 没问题，再运行 python -m exchange check。")
+        print("\n检查对应环境的 ✓ / ✕；默认仅诊断模拟盘，实盘需明确设置 LIVE_TRADING=true。")
         return 0
     if okx.live_trading(env):
         print(LIVE_WARNING)
     else:
         print("模式：欧易【模拟盘】（默认；实盘需要显式设置 LIVE_TRADING=true）")
-    report = okx.check(okx.make_client(env), env)
+    try:
+        client = okx.make_client(env)
+    except Exception as error:  # noqa: BLE001 — client errors may contain credentials
+        print("  ✕ 无法初始化欧易客户端：" + okx.safe_error(error))
+        return 1
+    report = okx.check(client, env)
     for line in report.lines:
         print("  ✓ " + line)
     for problem in report.problems:

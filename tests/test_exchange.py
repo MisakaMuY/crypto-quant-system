@@ -68,7 +68,7 @@ def test_full_check_reports_permissions_and_balance_without_secrets():
     [
         (FakeClient(perm="read_only,trade,withdraw"), "提币权限"),
         (FakeClient(perm="read_only"), "没有交易权限"),
-        (FakeClient(fail_private=True), "Invalid Sign"),
+        (FakeClient(fail_private=True), "私有接口失败"),
     ],
 )
 def test_check_flags_red_line_and_key_problems(client, fragment):
@@ -107,7 +107,9 @@ def test_shape_report_flags_copy_mistakes_without_showing_values():
     assert "0a1b" not in text and "ＡＢＣ" not in text
 
 
-def test_environment_report_tells_demo_from_live_keys():
+def test_environment_report_tells_demo_from_live_keys(monkeypatch):
+    monkeypatch.delenv("LIVE_TRADING", raising=False)
+
     class Client:
         def __init__(self, demo, works_on):
             self.demo, self.works_on = demo, works_on
@@ -117,7 +119,9 @@ def test_environment_report_tells_demo_from_live_keys():
                 raise RuntimeError('okx {"msg":"Invalid OK-ACCESS-KEY","code":"50111"}')
             return {"data": [{"perm": "read_only,trade"}]}
 
-    live_key = okx.environment_report(GOOD_SHAPE, lambda env, demo: Client(demo, False))
+    live_key = okx.environment_report(
+        {**GOOD_SHAPE, "LIVE_TRADING": "true"}, lambda env, demo: Client(demo, False)
+    )
     assert live_key[0].startswith("✕ 【模拟盘】") and "50111" in live_key[0]
     assert live_key[1].startswith("✓ 这把 Key 在【实盘】可用")
     demo_key = okx.environment_report(GOOD_SHAPE, lambda env, demo: Client(demo, True))
@@ -137,3 +141,65 @@ def test_cli_shouts_when_live(monkeypatch, capsys):
     monkeypatch.setattr(okx, "make_client", lambda env: FakeClient())
     cli.main(["check"])
     assert "实盘" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("stage", ["public", "private", "balance"])
+def test_exception_messages_never_echo_credentials(stage):
+    class LeakyClient(FakeClient):
+        def fail(self):
+            raise RuntimeError(" ".join(FAKE.values()))
+
+        def fetch_time(self):
+            return self.fail() if stage == "public" else super().fetch_time()
+
+        def privateGetAccountConfig(self):
+            return self.fail() if stage == "private" else super().privateGetAccountConfig()
+
+        def fetch_balance(self):
+            return self.fail() if stage == "balance" else super().fetch_balance()
+
+    report = okx.check(LeakyClient(), FAKE)
+    output = "\n".join(report.lines + report.problems)
+    assert not report.ok and all(value not in output for value in FAKE.values())
+
+
+def test_diagnose_default_does_not_probe_live(monkeypatch):
+    monkeypatch.delenv("LIVE_TRADING", raising=False)
+    probes = []
+
+    def factory(env, demo):
+        probes.append(demo)
+        return FakeClient()
+
+    okx.environment_report(GOOD_SHAPE, factory)
+    assert probes == [True]
+
+
+def test_diagnose_live_requires_explicit_flag_and_prints_warning(monkeypatch, capsys):
+    monkeypatch.delenv("LIVE_TRADING", raising=False)
+    probes = []
+
+    def factory(env, demo):
+        probes.append(demo)
+        return FakeClient()
+
+    env = {**GOOD_SHAPE, "LIVE_TRADING": "true"}
+    monkeypatch.setattr(okx, "load_env", lambda: env)
+    okx_report = okx.environment_report
+    monkeypatch.setattr(okx, "environment_report", lambda current: okx_report(current, factory))
+    assert cli.main(["diagnose"]) == 0
+    assert probes == [True, False]
+    assert "LIVE_TRADING=true" in capsys.readouterr().out
+
+
+def test_client_initialization_error_does_not_print_exception_text(monkeypatch, capsys):
+    monkeypatch.delenv("LIVE_TRADING", raising=False)
+    monkeypatch.setattr(okx, "load_env", lambda: dict(FAKE))
+
+    def broken_client(env):
+        raise RuntimeError(" ".join(env.values()))
+
+    monkeypatch.setattr(okx, "make_client", broken_client)
+    assert cli.main(["check"]) == 1
+    output = capsys.readouterr().out
+    assert "无法初始化" in output and all(value not in output for value in FAKE.values())
