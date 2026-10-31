@@ -277,6 +277,7 @@ def replay(
             # not more; the venue's liquidation fee/insurance split is not modeled.
             reason, price, pnl, fee = "LIQUIDATED", liquidation, -margin, ZERO
             reasons.append("LIQUIDATION_FEE_NOT_MODELED")
+            complete = False
         ledger.append(LedgerEvent(hi, lo, hi, "EXIT_PNL", quantity, price, pnl))
         ledger.append(LedgerEvent(hi, lo, hi, "EXIT_FEE", quantity, price, -fee))
         for event in funding:
@@ -327,6 +328,12 @@ def replay(
         ):
             return result("INCOMPLETE_DATA", "DATA_GAP_OR_ORDER_ERROR")
         expected_start = bar.end_ms
+        if quantity and plan.stop_reference == "MARK":
+            open_mark = mark_by_time.get(bar.start_ms)
+            if open_mark is None or open_mark.end_ms != bar.end_ms:
+                return result("INCOMPLETE_DATA", "MARK_BAR_MISSING")
+            if direction * (open_mark.open - liquidation) <= ZERO:
+                return result("INCOMPLETE_DATA", "MARK_LIQUIDATION_PATH_UNCERTAIN")
         if quantity and (pending_exit_reason or bar.start_ms >= manifest.evaluation_end_ms):
             return close(bar.open, bar.start_ms, bar.start_ms, pending_exit_reason or "TIME_EXIT")
         if not quantity and bar.start_ms >= plan.valid_until_ms:
@@ -352,6 +359,15 @@ def replay(
             quantity, reason = size_position(
                 manifest.initial_equity, sizing_price, plan.stop_price, config
             )
+            if quantity and config.sizing_mode == "RISK_BUDGET":
+                # A short may fill above its lower entry limit; recheck the cap
+                # using the actual fill, while never increasing the original size.
+                fill_quantity, fill_reason = size_position(
+                    manifest.initial_equity, entry, plan.stop_price, config
+                )
+                quantity = min(quantity, fill_quantity)
+                if not quantity:
+                    reason = fill_reason
             if not quantity:
                 complete = True
                 return result("REJECTED", reason, manifest.initial_equity)
@@ -377,6 +393,15 @@ def replay(
             ledger.append(
                 LedgerEvent(entry_at, entry_at, entry_at, "ENTRY_FEE", quantity, entry, -fee)
             )
+
+        if quantity and plan.stop_reference == "MARK":
+            liquidation_hit = (
+                reference.low <= liquidation if direction > ZERO else reference.high >= liquidation
+            )
+            if liquidation_hit:
+                # OHLC cannot establish whether a stop, liquidation, or target
+                # executed first, nor the liquidation fill/fees.
+                return result("INCOMPLETE_DATA", "MARK_LIQUIDATION_PATH_UNCERTAIN")
 
         stop_hit = (
             reference.low <= plan.stop_price
