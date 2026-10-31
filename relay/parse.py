@@ -9,7 +9,7 @@ AI_SENDERS = ("Claude", "Codex", "DeepSeek")
 _SECTION = re.compile(r"^#{1,6}\s*接下来该谁动")
 _HEADING = re.compile(r"^#{1,6}\s")
 _ITEM = re.compile(r"^\s*[-*]\s*→\s*(DeepSeek|Codex|Claude|Misaka)\s*[：:]\s*(.*)$", re.IGNORECASE)
-_NOOP = re.compile(r"^(无需动作|无|无待办|暂无)[。.！!]?$")
+_NOOP = re.compile(r"^(无需动作|无|无待办|暂无)(?:[（(][^）)]*[）)])?[。.！!]?$")
 
 
 @dataclass(frozen=True)

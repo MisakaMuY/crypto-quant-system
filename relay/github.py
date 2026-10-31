@@ -102,7 +102,16 @@ def fetch_sources(fetch: FetchJson, slug: str, days: int = 14) -> list[Source]:
     sources: list[Source] = []
     labels: dict[str, str] = {}
 
-    issues = fetch(f"{API}/repos/{slug}/issues?state=all&sort=updated&since={since}&per_page=100")
+    issues = []
+    for page in range(1, 11):
+        batch = fetch(
+            f"{API}/repos/{slug}/issues?state=all&sort=updated&since={since}&per_page=100&page={page}"
+        )
+        issues.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
+        raise RelayError("Issue 数量超过读取上限，请缩短查询时间范围")
     for issue in issues:
         kind = "PR" if "pull_request" in issue else "Issue"
         label = f"{kind} #{issue['number']}"
@@ -111,7 +120,7 @@ def fetch_sources(fetch: FetchJson, slug: str, days: int = 14) -> list[Source]:
             when = _parse_time(issue["created_at"])
             sources.append(Source(issue["html_url"], label, when, issue["body"]))
 
-    for page in range(1, 4):
+    for page in range(1, 11):
         comments = fetch(
             f"{API}/repos/{slug}/issues/comments?since={since}&per_page=100&page={page}"
         )
@@ -120,6 +129,8 @@ def fetch_sources(fetch: FetchJson, slug: str, days: int = 14) -> list[Source]:
             sources.append(Source(c["html_url"], label, _parse_time(c["created_at"]), c["body"]))
         if len(comments) < 100:
             break
+    else:
+        raise RelayError("评论数量超过读取上限，请缩短查询时间范围")
     return sources
 
 

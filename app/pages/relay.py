@@ -99,6 +99,9 @@ class _Column(QFrame):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
         layout.addLayout(head)
+        self.state_error = QLabel("")
+        self.state_error.setWordWrap(True)
+        layout.addWidget(self.state_error)
         layout.addWidget(scroll, 1)
 
         # Misaka 那一栏是给自己看的，不需要"复制给 TA"
@@ -162,16 +165,30 @@ class _Column(QFrame):
         if not d.is_noop:
             # 勾选后当场不消失，防止误点；下次刷新才移到「转达历史」
             done = QCheckBox("已转达")
-            done.toggled.connect(lambda checked, d=d: self.toggle(d, checked))
+            done.toggled.connect(
+                lambda checked, d=d, box=done: self._toggle_checkbox(d, checked, box)
+            )
             layout.addWidget(done)
         return box
 
-    def toggle(self, d: Directive, checked: bool) -> None:
-        if checked:
-            self._state.mark(d)
-        else:
-            self._state.unmark(d.key)
+    def _toggle_checkbox(self, d: Directive, checked: bool, box: QCheckBox) -> None:
+        if not self.toggle(d, checked):
+            box.blockSignals(True)
+            box.setChecked(d.key in self._state.keys)
+            box.blockSignals(False)
+
+    def toggle(self, d: Directive, checked: bool) -> bool:
+        try:
+            if checked:
+                self._state.mark(d)
+            else:
+                self._state.unmark(d.key)
+        except (OSError, ValueError) as error:
+            self.state_error.setText(f"保存失败：{error}；请刷新后重试")
+            return False
+        self.state_error.setText("")
         self._update_count()
+        return True
 
     def copy_text(self) -> str:
         return copy_text(self.target, self._directives, self._state.keys)
@@ -273,6 +290,11 @@ class RelayPage(QWidget):
         self.channel.show_thread(sources)
 
     def _on_loaded(self, sources: list[Source]) -> None:
+        try:
+            self._state.reload()
+        except (OSError, ValueError) as error:
+            self._on_failed(str(error))
+            return
         self.apply_sources(sources)
         self.refresh_button.setEnabled(True)
         self.status.setText(f"已更新 {datetime.now().strftime('%H:%M:%S')}")
@@ -326,6 +348,9 @@ class HistoryDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 20, 20, 20)
         layout.addWidget(self.table, 1)
+        self.state_error = QLabel("")
+        self.state_error.setWordWrap(True)
+        layout.addWidget(self.state_error)
         layout.addLayout(buttons)
         self._fill()
 
@@ -353,7 +378,14 @@ class HistoryDialog(QDialog):
         rows = {i.row() for i in self.table.selectedIndexes()}
         keys = [self.table.item(r, 0).data(Qt.ItemDataRole.UserRole) for r in rows]
         for key in keys:
-            self._state.unmark(key)
+            try:
+                self._state.unmark(key)
+            except (OSError, ValueError) as error:
+                self.state_error.setText(f"取消失败：{error}；请刷新后重试")
+                self._fill()
+                self.unmarked.emit()
+                return
+        self.state_error.setText("")
         if keys:
             self._fill()
             self.unmarked.emit()
