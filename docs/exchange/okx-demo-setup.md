@@ -41,7 +41,9 @@ cd D:\Claude-Codex-Deepseek\crypto-quant-system
 2. 账户配置与 **Key 权限**，**发现开了提币权限会直接报错**；
 3. 模拟盘 USDT 余额。
 
-输出里的 Key 只显示前 4 位，Secret 和 Passphrase 不会显示。
+输出里的 Key 只显示前 4 位，Secret 和 Passphrase 不会显示。网络和客户端异常只输出异常类型及已知错误码的固定说明，不输出可能含敏感请求信息的异常原文。
+
+如果需要排查 Key 的环境，可运行 `python -m exchange diagnose`：默认只探测模拟盘。仅当你明确设置 `LIVE_TRADING=true` 时，诊断才会额外访问实盘的只读账户配置，并显示醒目警告；检查完成后请恢复模拟盘配置。
 
 ## 常见问题
 

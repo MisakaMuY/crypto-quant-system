@@ -6,7 +6,9 @@ from relay.board import Source
 NOW = datetime(2026, 10, 31, 2, 0, tzinfo=UTC)
 
 
-def src(body: str, minutes_ago: int, url: str = "https://github.com/o/r/issues/23#c") -> Source:
+def src(
+    body: str, minutes_ago: int, url: str = "https://github.com/o/r/issues/23#issuecomment-"
+) -> Source:
     return Source(f"{url}{minutes_ago}", "Issue #23", NOW - timedelta(minutes=minutes_ago), body)
 
 
@@ -34,4 +36,13 @@ def test_auto_rounds_count_marked_comments_since_misaka_within_24h():
         src(f"【Claude】{mark}第四轮", 10),
     ]
     assert auto.auto_rounds("Claude", sources, NOW) == 2
+    assert auto.auto_rounds("DeepSeek", sources, NOW) == 1
+
+
+def test_unsigned_issue_body_does_not_reset_auto_count():
+    sources = [
+        src("【DeepSeek】（自动处理）review", 30),
+        src("unsigned PR description", 5, "https://github.com/o/r/pull/"),
+        src("future human", -10),
+    ]
     assert auto.auto_rounds("DeepSeek", sources, NOW) == 1

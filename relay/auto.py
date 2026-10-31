@@ -22,12 +22,17 @@ def pending_for(target: str, sources: list[Source], done: set[str]) -> list[Dire
 def auto_rounds(agent: str, sources: list[Source], now: datetime | None = None) -> int:
     """Misaka 最近一次发言之后、最近 24 小时内，agent 的自动处理评论数。"""
     now = now or datetime.now(UTC)
-    misaka = [s.time for s in sources if detect_sender(s.body) == "Misaka"]
+    # An unsigned issue/PR body is not evidence of a new human comment.
+    misaka = [
+        s.time
+        for s in sources
+        if "#issuecomment-" in s.url and detect_sender(s.body) == "Misaka" and s.time <= now
+    ]
     since = max([now - WINDOW, *misaka])
     return sum(
         1
         for s in sources
-        if s.time > since
+        if since < s.time <= now
         and detect_sender(s.body) == agent
         and AUTO_MARK in s.body.lstrip().splitlines()[0]
     )

@@ -117,10 +117,21 @@ def _code(error: Exception) -> str | None:
     return found.group(1) if found else None
 
 
+def safe_error(error: Exception) -> str:
+    """Do not expose exception text: request URLs/headers may contain credentials."""
+    code = _code(error)
+    if code in ERROR_HINTS:
+        return f"{type(error).__name__}（错误码 {code}：{ERROR_HINTS[code]}）"
+    return type(error).__name__
+
+
 def environment_report(env: dict[str, str], factory=make_client) -> list[str]:
-    """分别用模拟盘、实盘做一次只读的账户配置查询，判断这把 Key 属于哪边。不下单。"""
+    """默认只查模拟盘；显式开启实盘时才额外查询实盘账户配置。"""
     lines = []
-    for demo, name in ((True, "模拟盘"), (False, "实盘")):
+    environments = [(True, "模拟盘")]
+    if live_trading(env):
+        environments.append((False, "实盘"))
+    for demo, name in environments:
         try:
             perm = factory(env, demo=demo).privateGetAccountConfig()["data"][0].get("perm")
             lines.append(f"✓ 这把 Key 在【{name}】可用，权限：{perm}")
@@ -150,7 +161,7 @@ def check(client, env: dict[str, str]) -> CheckReport:
         last = client.fetch_ticker(CHECK_SYMBOL)["last"]
         report.lines.append(f"公开行情正常：BTC-USDT 永续最新价 {last}")
     except Exception as error:  # noqa: BLE001 — 网络问题原样报告，不吞掉
-        report.problems.append(f"连不上欧易公开接口：{type(error).__name__}: {error}")
+        report.problems.append(f"连不上欧易公开接口：{safe_error(error)}")
         return report
 
     if not has_keys(env):
@@ -166,7 +177,7 @@ def check(client, env: dict[str, str]) -> CheckReport:
         config = client.privateGetAccountConfig()["data"][0]
     except Exception as error:  # noqa: BLE001
         report.problems.append(
-            f"私有接口失败：{type(error).__name__}: {error}。常见原因：Key / Secret / Passphrase "
+            f"私有接口失败：{safe_error(error)}。常见原因：Key / Secret / Passphrase "
             "填错；用实盘 Key 连了模拟盘（或反过来）；Key 绑定了 IP 白名单但出口 IP 不同。"
         )
         return report
@@ -187,5 +198,5 @@ def check(client, env: dict[str, str]) -> CheckReport:
         usdt = balance.get("USDT", {})
         report.lines.append(f"USDT 余额：总额 {usdt.get('total')}，可用 {usdt.get('free')}")
     except Exception as error:  # noqa: BLE001
-        report.problems.append(f"查询余额失败：{type(error).__name__}: {error}")
+        report.problems.append(f"查询余额失败：{safe_error(error)}")
     return report

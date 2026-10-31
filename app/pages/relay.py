@@ -273,6 +273,11 @@ class RelayPage(QWidget):
         self.channel.show_thread(sources)
 
     def _on_loaded(self, sources: list[Source]) -> None:
+        try:
+            self._state.reload()
+        except (OSError, ValueError) as error:
+            self._on_failed(str(error))
+            return
         self.apply_sources(sources)
         self.refresh_button.setEnabled(True)
         self.status.setText(f"已更新 {datetime.now().strftime('%H:%M:%S')}")
