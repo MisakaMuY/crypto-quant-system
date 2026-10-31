@@ -121,6 +121,11 @@ def run_files(
         ("GenerationReport", report),
     ):
         (output / f"{name}.json").write_text(canonical(payload) + "\n", encoding="utf-8")
+    from validation_core.stop_audit import stop_cost_audit
+
+    (output / "StopCostAudit.json").write_text(
+        canonical(stop_cost_audit(plan, config, result)) + "\n", encoding="utf-8"
+    )
     return {
         "status": result.status,
         "output": str(output),
@@ -219,7 +224,9 @@ def main() -> int:
         local_plan.add_argument(f"--{name}", type=Path, required=True)
     local_plan.add_argument("--last-exit-at-ms", type=int)
     local_plan.add_argument(
-        "--strategy", choices=("G1_P01_5M_LONG", "P01_DUAL_5M"), default="G1_P01_5M_LONG"
+        "--strategy",
+        choices=("G1_P01_5M_LONG", "P01_DUAL_5M", "P01_DUAL_CONFIRM_5M"),
+        default="G1_P01_5M_LONG",
     )
     generation = commands.add_parser("run-generation", help="Run a frozen local research batch")
     for name in ("spec", "output"):
@@ -235,10 +242,26 @@ def main() -> int:
     sample_generation.add_argument("--universe-source", required=True)
     sample_generation.add_argument("--windows-per-symbol", type=int, default=1)
     sample_generation.add_argument(
+        "--strategies",
+        nargs="+",
+        default=["P01_DUAL_5M"],
+        choices=["P01_DUAL_5M", "P01_DUAL_CONFIRM_5M"],
+    )
+    sample_generation.add_argument(
         "--modes", nargs="+", default=["IMMEDIATE", "CONDITIONAL"],
         choices=["IMMEDIATE", "CONDITIONAL", "SCAN"],
     )  # fmt: skip
     sample_generation.add_argument("--scan-hours", type=int, help="SCAN watch length (frozen)")
+    h1 = commands.add_parser(
+        "prepare-h1-iteration", help="Freeze the next paired H1 TRAIN generation"
+    )
+    for name in ("previous", "candidates", "output"):
+        h1.add_argument(f"--{name}", type=Path, required=True)
+    h1.add_argument("--count", type=int, default=200)
+    h1.add_argument("--seed", type=int, required=True)
+    h1.add_argument("--code-version", required=True)
+    h1.add_argument("--windows-per-symbol", type=int, default=3)
+    h1.add_argument("--scan-hours", type=int, default=24)
     from_pool = commands.add_parser(
         "pool-candidates", help="Point-in-time candidate windows from the monthly coin pool"
     )
@@ -320,6 +343,28 @@ def main() -> int:
                     f"PROGRESS {done}/{total}", file=sys.stderr, flush=True
                 ),
             )
+        elif args.command == "prepare-h1-iteration":
+            from validation_core.generation import read_json
+            from validation_core.iteration import prepare_h1_iteration
+
+            spec = prepare_h1_iteration(
+                args.previous,
+                read_json(args.candidates),
+                args.count,
+                args.seed,
+                args.code_version,
+                args.windows_per_symbol,
+                args.scan_hours * 3_600_000,
+            )
+            with args.output.open("x", encoding="utf-8") as target:
+                target.write(canonical(spec) + "\n")
+            result = {
+                "output": str(args.output),
+                "spec_hash": digest(spec),
+                "generation": spec["generation"],
+                "state": "FROZEN_NOT_RUN",
+                "jobs": len(spec["jobs"]),
+            }
         elif args.command == "sample-generation":
             from validation_core.generation import read_json, sample_generation
 
@@ -335,6 +380,7 @@ def main() -> int:
                 args.windows_per_symbol,
                 tuple(args.modes),
                 args.scan_hours * 3_600_000 if args.scan_hours is not None else None,
+                tuple(args.strategies),
             )
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")

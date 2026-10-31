@@ -329,9 +329,14 @@ def plan_local_p01(
     strategy: str = "G1_P01_5M_LONG",
 ) -> dict:
     from validation_strategies.p01 import P01Plugin
+    from validation_strategies.p01_confirm import P01ConfirmPlugin
     from validation_strategies.p01_dual import P01DualPlugin
 
-    plugins = {"G1_P01_5M_LONG": P01Plugin, "P01_DUAL_5M": P01DualPlugin}
+    plugins = {
+        "G1_P01_5M_LONG": P01Plugin,
+        "P01_DUAL_5M": P01DualPlugin,
+        "P01_DUAL_CONFIRM_5M": P01ConfirmPlugin,
+    }
     if strategy not in plugins:
         raise ValueError("Unknown registered local strategy")
 
