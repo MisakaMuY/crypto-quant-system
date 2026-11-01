@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from decimal import Decimal as D
 
@@ -80,6 +81,10 @@ def test_intent_is_durable_and_never_submitted_twice_after_restart(tmp_path):
     restarted = DemoController(DemoHistory(tmp_path / "demo.sqlite"), broker, clock=lambda: 1000)
     assert restarted.submit(intent(), 1000) == "ALREADY_RECORDED_NO_RESUBMIT"
     assert broker.submissions == 1
+    evidence = json.loads(engine.history.find_event("intent:intent1")["evidence_json"])
+    assert evidence["intent"]["plan_hash"] == "a" * 64
+    assert evidence["intent"]["risk"]["equity"] == "1000"
+    assert D(evidence["risk_decision"]["quantity"]) > 0
     with pytest.raises(ValueError, match="different intent"):
         restarted.submit(replace(intent(), expires_at_ms=11000), 1000)
 

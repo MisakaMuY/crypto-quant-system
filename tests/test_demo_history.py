@@ -48,6 +48,7 @@ def test_history_rejects_invalid_records_before_any_state_change(tmp_path):
         replace(event(), position="ASSUMED_FLAT"),
         replace(event(), reason=""),
         replace(event(), to_state="LIVE"),
+        replace(event(), evidence_json="[]"),
     ):
         with pytest.raises(ValueError):
             history.append(invalid)

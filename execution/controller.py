@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from execution.history import AuditEvent, DemoHistory
 from risk.pretrade import PretradeRequest, assess_pretrade
-from validation_core.contracts import digest
+from validation_core.contracts import canonical, digest
 
 
 @dataclass(frozen=True)
@@ -109,7 +109,18 @@ class DemoController:
                 else:
                     fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
-    def _record(self, event_id, event, now, to_state, reason, position, intent=None, order_ids=()):
+    def _record(
+        self,
+        event_id,
+        event,
+        now,
+        to_state,
+        reason,
+        position,
+        intent=None,
+        order_ids=(),
+        evidence=None,
+    ):
         state, _ = self.history.snapshot()
         self.history.append(
             AuditEvent(
@@ -123,6 +134,7 @@ class DemoController:
                 order_ids,
                 intent.symbol if intent else None,
                 intent.strategy_version if intent else None,
+                canonical(evidence) if evidence is not None else None,
             )
         )
 
@@ -175,6 +187,7 @@ class DemoController:
             "READY" if flat else "HALTED_WITH_EXPOSURE",
             "CONFIRMED_FLAT" if flat else "ACCOUNT_UNKNOWN_OR_EXPOSED",
             "FLAT" if flat else "UNKNOWN",
+            evidence={"account_observation": observation},
         )
         return self.history.snapshot()[0]
 
@@ -227,6 +240,7 @@ class DemoController:
                     (intent.client_id,),
                     intent.symbol,
                     intent.strategy_version,
+                    canonical({"intent": intent, "controller_version": "demo-protocol-0.1"}),
                 )
             )
             return "STALE_OR_FUTURE_SNAPSHOT"
@@ -248,6 +262,13 @@ class DemoController:
                     (intent.client_id,),
                     intent.symbol,
                     intent.strategy_version,
+                    canonical(
+                        {
+                            "intent": intent,
+                            "risk_decision": risk,
+                            "controller_version": "demo-protocol-0.1",
+                        }
+                    ),
                 )
             )
             return risk.reason
@@ -265,6 +286,13 @@ class DemoController:
                 (intent.client_id,),
                 intent.symbol,
                 intent.strategy_version,
+                canonical(
+                    {
+                        "intent": intent,
+                        "risk_decision": risk,
+                        "controller_version": "demo-protocol-0.1",
+                    }
+                ),
             )
         )
         try:
@@ -381,6 +409,7 @@ class DemoController:
                 "OPEN",
                 intent,
                 (intent.client_id, observation.stop_order_id),
+                evidence={"order_observation": observation, "maximum_quantity": maximum},
             )
             return "OPEN"
         close_id = uuid4().hex
@@ -393,6 +422,7 @@ class DemoController:
             "OPEN",
             intent,
             (intent.client_id, close_id),
+            evidence={"order_observation": observation, "maximum_quantity": maximum},
         )
         try:
             flat = (

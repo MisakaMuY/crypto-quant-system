@@ -30,6 +30,7 @@ class AuditEvent:
     order_ids: tuple[str, ...] = ()
     symbol: str | None = None
     strategy_version: str | None = None
+    evidence_json: str | None = None
 
     def encoded(self) -> str:
         if self.from_state not in STATES or self.to_state not in STATES:
@@ -43,7 +44,12 @@ class AuditEvent:
             for v in (self.event_id, self.event, self.reason, *self.order_ids)
         ):
             raise ValueError("Audit identifiers and reasons must be nonempty strings")
-        return json.dumps(asdict(self), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        payload = asdict(self)
+        if self.evidence_json is None:
+            payload.pop("evidence_json")  # preserve legacy event encoding
+        elif not isinstance(json.loads(self.evidence_json), dict):
+            raise ValueError("Audit evidence must be a JSON object")
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 class DemoHistory:
