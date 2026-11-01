@@ -36,6 +36,8 @@ def prepare_h1_iteration(
     parent = load_previous(previous)
     if parent[1]["status"] != "COMPLETE":
         raise ValueError("Resolve parent batch errors before starting a new generation")
+    if any(row["status"] == "INCOMPLETE_DATA" for row in parent[1]["rows"]):
+        raise ValueError("Resolve parent incomplete-data cases before starting a new generation")
     if not observed_archives:
         raise ValueError("Explicit observed archives are required for sample isolation")
     observed = [load_previous(path) for path in observed_archives]
@@ -159,6 +161,8 @@ def iteration_summary(spec, report):
         if not rows
         else "COMPLETE_WITH_ERRORS"
         if any(r["status"] == "ERROR" for r in rows)
+        else "REPLAY_INCOMPLETE_DATA"
+        if any(r["status"] == "INCOMPLETE_DATA" for r in rows)
         else "REPLAY_COMPLETE",
         "strategy_admitted": False,
         "interpretation": "OBSERVED_ASSOCIATIONS_NOT_CAUSAL_FAILURE_PROOFS",
@@ -171,7 +175,7 @@ def iteration_summary(spec, report):
             "selection_warning": "JOINTLY_CLOSED_ONLY_NOT_AN_ALL_WINDOW_POLICY_RETURN",
         },
         "next_action": "RESOLVE_INPUT_ERRORS"
-        if any(r["status"] == "ERROR" for r in rows)
+        if any(r["status"] in {"ERROR", "INCOMPLETE_DATA"} for r in rows)
         else "REVIEW_TRAIN_AGGREGATES_AND_STOP_AUDITS_BEFORE_FREEZING_NEXT_HYPOTHESIS",
         "limitations": [
             "MODELED_R_IS_NOT_COMPLETE_NET_R_WHEN_FUNDING_IS_UNPRICED",

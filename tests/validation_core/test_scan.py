@@ -125,6 +125,28 @@ def test_scan_hands_the_signal_to_the_frozen_single_case_pipeline(tmp_path):
     assert any(g["mode"] == "SCAN" for g in report["groups"])
 
 
+@pytest.mark.parametrize("missing_before_signal", [True, False, "unknown_volume"])
+def test_missing_watch_data_is_unknown_not_zero_pnl_or_a_later_trade(
+    tmp_path, missing_before_signal
+):
+    api = ScanData()
+    if missing_before_signal == "unknown_volume":
+        api.trade["volume"] = 0.0
+    elif missing_before_signal:
+        at = pd.Timestamp(HISTORY + STEP, unit="ms", tz="UTC")
+        api.trade = api.trade[api.trade.open_time != at].reset_index(drop=True)
+    else:
+        api.trade = api.trade[api.trade.open_time < pd.Timestamp(HISTORY, unit="ms", tz="UTC")]
+    run_generation(
+        save(tmp_path / "spec.json", spec_with([scan_job()])), tmp_path / "out", data_api=api
+    )
+    _, report = load_previous(tmp_path / "out")
+    row = report["rows"][0]
+    assert row["status"] == "INCOMPLETE_DATA" and row["decision"] is None
+    assert row["net_return"] is None and row["modeled_return"] is None
+    assert row["cost_complete"] is False and row["reason_codes"] == ["SCAN_DATA_UNKNOWN"]
+
+
 @pytest.mark.parametrize(
     "changes",
     [

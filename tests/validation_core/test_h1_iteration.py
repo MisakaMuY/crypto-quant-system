@@ -168,6 +168,20 @@ def test_sampling_pairs_versions_on_identical_windows():
     assert spec["jobs"][0]["front_start_ms"] - spec["jobs"][1]["front_start_ms"] == STEP
 
 
+def test_parent_with_incomplete_data_is_not_eligible_even_if_batch_finished(tmp_path):
+    api = ScanData()
+    api.trade["volume"] = 0.0
+    run_generation(
+        save(tmp_path / "parent.json", spec_with([scan_job()])), tmp_path / "parent", data_api=api
+    )
+    _, report = load_previous(tmp_path / "parent")
+    assert report["status"] == "COMPLETE" and report["rows"][0]["status"] == "INCOMPLETE_DATA"
+    with pytest.raises(ValueError, match="incomplete-data"):
+        prepare_h1_iteration(
+            tmp_path / "parent", [], 1, 17, "test", 1, HOUR, observed_archives=[tmp_path / "parent"]
+        )
+
+
 def test_prepare_next_generation_excludes_consumed_and_non_train_windows(tmp_path):
     run_generation(
         save(tmp_path / "parent.json", spec_with([scan_job()])),

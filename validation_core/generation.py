@@ -237,7 +237,10 @@ def first_signal(job, config, store_dir=None, data_api=None):
             continue
         volume_bar = by_start.get(current.start_ms - STEP_MS) if confirm else current
         rvol = relative_volume(by_start, volume_bar) if volume_bar is not None else None
-        if rvol is None or rvol < minimum:
+        if rvol is None:
+            stats["unknown_relative_volume"] += 1
+            continue
+        if rvol < minimum:
             continue
         stats["volume_prefilter_passed"] += 1
         first = index.get(t - history_ms)
@@ -404,6 +407,18 @@ def run_generation(
                     "signal_at_ms": signal_at,
                     **watched,
                 }
+                if any(
+                    watched.get(key, 0)
+                    for key in ("missing_bars", "history_gaps", "unknown_relative_volume")
+                ):
+                    row.update(
+                        status="INCOMPLETE_DATA",
+                        cost_complete=False,
+                        stage="COMPLETE",
+                        reason_codes=["SCAN_DATA_UNKNOWN"],
+                    )
+                    rows.append(row)
+                    continue
                 if signal_at is None:
                     # Watched the whole frozen period without a signal: a known zero, no position.
                     row.update(
