@@ -101,6 +101,13 @@ class DemoHistory:
         with closing(sqlite3.connect(self.path, timeout=5)) as connection:
             return connection.execute("SELECT state,known_at_ms FROM runtime WHERE id=1").fetchone()
 
+    def find_event(self, event_id: str) -> dict | None:
+        with closing(sqlite3.connect(self.path, timeout=5)) as connection:
+            row = connection.execute(
+                "SELECT payload FROM events WHERE event_id=?", (event_id,)
+            ).fetchone()
+            return json.loads(row[0]) if row else None
+
     def events(self) -> list[dict]:
         with closing(sqlite3.connect(self.path, timeout=5)) as connection:
             return [
