@@ -214,8 +214,11 @@ def test_prepare_next_generation_excludes_consumed_and_non_train_windows(tmp_pat
 def test_next_generation_inherits_non_default_parameters_and_scan_duration(tmp_path):
     parent_job = scan_job()
     parent_job["parameters"].update(side_policy="LONG", target_r="3")
+    parent_spec = spec_with([parent_job])
+    recovery_tag = "RECOVERY_MANIFEST_SHA256=" + "a" * 64
+    parent_spec["changes"] = [recovery_tag]
     run_generation(
-        save(tmp_path / "parent.json", spec_with([parent_job])),
+        save(tmp_path / "parent.json", parent_spec),
         tmp_path / "parent",
         data_api=ScanData(),
     )
@@ -242,6 +245,7 @@ def test_next_generation_inherits_non_default_parameters_and_scan_duration(tmp_p
         for j in spec["jobs"]
     )
     assert all(j["parameters"]["scan_ms"] == HOUR for j in spec["jobs"])
+    assert recovery_tag in spec["changes"]
     with pytest.raises(ValueError, match="scan_ms"):
         prepare_h1_iteration(
             tmp_path / "parent",

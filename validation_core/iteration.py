@@ -111,6 +111,7 @@ def prepare_h1_iteration(
         "H5: stop ledger decomposition only; no fill-policy or other parameter changes",
         *sorted({f"Observed archive spec={digest(s)} report={digest(r)}" for s, r in observed}),
         *sorted(set(case_identities)),
+        *[tag for tag in parent[0]["changes"] if tag.startswith("RECOVERY_MANIFEST_SHA256=")],
     ]
     validate_spec(spec, parent)
     return spec
