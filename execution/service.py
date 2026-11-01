@@ -1,0 +1,278 @@
+"""Independent demo observation service. All execution blockers stay explicit.
+
+The service can scan with zero admitted strategies; that state means no orders,
+not successful automated trading. Stopping new entries must never kill an active
+position manager. The current service refuses activation while integration gates
+are incomplete instead of exposing a pretend enabled trading button.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from decimal import Decimal
+from pathlib import Path
+from uuid import uuid4
+
+from execution.admission import admitted_versions
+from execution.history import AuditEvent
+from execution.live_engine import LiveDemoEngine, research_versions
+from execution.live_plans import plan_observation
+from execution.market_scan import PublicScanner
+from execution.okx_demo import DemoTransportError, account_history_path, client_from_local_env
+from execution.runtime_store import RuntimeStore, exclusive_file
+from validation_core.contracts import canonical
+
+LATEST = (
+    Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CryptoQuantSystem" / "demo-session.json"
+)
+
+
+class StopRequested(Exception):
+    pass
+
+
+def connect_store(env_path: Path):
+    client = client_from_local_env(env_path)
+    try:
+        rows = client.privateGetAccountConfig()
+        if rows.get("code") != "0" or len(rows.get("data", [])) != 1:
+            raise ValueError()
+        config = rows["data"][0]
+        if set(config.get("perm", "").split(",")) != {"read_only", "trade"}:
+            raise DemoTransportError("API_PERMISSIONS_UNSAFE_OR_UNKNOWN")
+        store = RuntimeStore(account_history_path(config.get("uid")))
+        # Persist only the non-secret, account-bound local path, not the UID.
+        LATEST.parent.mkdir(parents=True, exist_ok=True)
+        temporary = LATEST.with_name("demo-session-" + uuid4().hex + ".tmp")
+        temporary.write_text(json.dumps({"history_path": str(store.path)}), encoding="utf-8")
+        os.replace(temporary, LATEST)
+        return (
+            client,
+            store,
+            {"account_mode": config.get("acctLv"), "position_mode": config.get("posMode")},
+        )
+    except DemoTransportError:
+        raise
+    except Exception:
+        raise DemoTransportError("DEMO_ACCOUNT_CONFIGURATION_UNKNOWN") from None
+
+
+def latest_history_path() -> Path | None:
+    try:
+        path = Path(json.loads(LATEST.read_text(encoding="utf-8"))["history_path"]).resolve()
+        base = LATEST.parent / "okx-demo"
+        if (
+            (
+                path.is_relative_to(base.resolve())
+                or path.is_relative_to((LATEST.parent / "local-paper").resolve())
+            )
+            and path.name == "history.sqlite3"
+            and path.is_file()
+        ):
+            return path
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def validate_settings(investment: Decimal, leverage: int):
+    if (
+        not isinstance(investment, Decimal)
+        or not investment.is_finite()
+        or not Decimal(1) <= investment <= 1_000_000
+    ):
+        raise ValueError("Investment must be between 1 and 1000000 USDT")
+    if type(leverage) is not int or not 1 <= leverage <= 100:
+        raise ValueError("Leverage must be between 1 and 100")
+
+
+def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=False) -> dict:
+    validate_settings(investment, leverage)
+    client, store, account = connect_store(env_path)
+    owner = uuid4().hex
+
+    def now():
+        return time.time_ns() // 1_000_000
+
+    with exclusive_file(store.path.with_suffix(".service.lock")):
+        payload = {
+            "kind": "DEMO_RUNTIME_V1",
+            "pid": os.getpid(),
+            "started_at_ms": now(),
+            "heartbeat_ms": now(),
+            "status": "STARTING",
+            "investment": str(investment),
+            "leverage": leverage,
+            "account": account,
+            "orders_submitted": 0,
+            "execution_enabled": False,
+            "scan": None,
+            "blockers": [],
+        }
+        store.begin(owner, payload)
+        engine = None
+
+        def publish(progress=None):
+            payload["heartbeat_ms"] = now()
+            if progress is not None:
+                payload["progress"] = progress
+            store.publish(owner, payload)
+            control = store.snapshot()
+            if control["stop_requested"]:
+                if store.history.snapshot()[0] not in {
+                    "OPEN",
+                    "ENTRY_PENDING",
+                    "EXIT_PENDING",
+                    "RECONCILE",
+                    "HALTED_WITH_EXPOSURE",
+                }:
+                    raise StopRequested()
+                payload["stop_after_flat"] = True
+
+        scanner = PublicScanner(client, store, progress=publish)
+        try:
+            while True:
+                versions = admitted_versions()
+                research = research_versions()
+                payload["admitted_strategies"] = versions
+                payload["research_strategies"] = research
+                payload["blockers"] = (
+                    ["NO_ADMITTED_STRATEGY"] if not versions and not research else []
+                )
+                if account != {"account_mode": "2", "position_mode": "net_mode"}:
+                    payload["blockers"].append("ACCOUNT_MODE_NOT_SUPPORTED")
+                elif engine is None and research and not once:
+                    engine = LiveDemoEngine(client, scanner, store, investment, leverage)
+                payload["execution_enabled"] = engine is not None
+                if engine is not None and store.history.snapshot()[0] in {
+                    "OPEN",
+                    "HALTED_WITH_EXPOSURE",
+                    "EXIT_PENDING",
+                    "RECONCILE",
+                    "HALTED",
+                }:
+                    payload["controller_state"] = engine.tick(new_entries=False)
+                    publish()
+                    if payload["controller_state"] != "READY":
+                        time.sleep(5)
+                        continue
+                if store.snapshot()["pause_requested"]:
+                    payload["blockers"].append("USER_PAUSED_NEW_ENTRIES")
+                payload["status"] = "SCANNING"
+                publish()
+                universe = scanner.universe(scanner.server_time())
+                payload["universe"] = universe
+                scan = scanner.scan(
+                    universe, admitted=tuple(s + ":" + v for s, v in (*versions, *research))
+                )
+                payload["scan"] = scan
+                if research and engine is None:
+                    scan = plan_observation(scanner, store, scan, investment, leverage)
+                with exclusive_file(store.path.with_suffix(".lock")):
+                    state, _ = store.history.snapshot()
+                    store.history.append(
+                        AuditEvent(
+                            uuid4().hex,
+                            state,
+                            "MARKET_SCAN_COMPLETE",
+                            now(),
+                            state,
+                            ",".join(payload["blockers"]) or "RESEARCH_DEMO_OBSERVATION",
+                            "UNKNOWN",
+                            evidence_json=canonical(
+                                {
+                                    "scan": scan,
+                                    "investment": str(investment),
+                                    "leverage": leverage,
+                                    "universe_hash": scan["universe_hash"],
+                                }
+                            ),
+                        )
+                    )
+                payload["status"] = "OBSERVING_NO_ORDERS"
+                if engine is not None and not store.snapshot()["pause_requested"]:
+                    payload["controller_state"] = engine.cycle(scan, publish=publish)
+                    payload["status"] = "RESEARCH_DEMO_RUNNING"
+                payload["orders_submitted"] = sum(
+                    e["event"] == "TRANSPORT_WRITE_RESERVED" and e["reason"] == "CREATE_ENTRY"
+                    for e in store.history.events()
+                    if e["known_at_ms"] >= payload["started_at_ms"]
+                )
+                payload["last_scan_at_ms"] = now()
+                publish()
+                if once:
+                    break
+                # Strategy decisions at 5m boundaries; a 5s heartbeat is service
+                # health/control observation, not a high-frequency strategy.
+                next_scan = (now() // 300_000 + 1) * 300_000 + 2_000
+                while now() < next_scan:
+                    time.sleep(min(5, max(0, (next_scan - now()) / 1000)))
+                    if engine is not None:
+                        payload["controller_state"] = engine.tick(
+                            new_entries=not store.snapshot()["pause_requested"]
+                        )
+                    publish()
+        except StopRequested:
+            payload["status"] = "STOPPED_FLAT_OBSERVER"
+        except Exception as error:
+            payload["status"] = (
+                "RUNTIME_FAILED_RECONCILE_REQUIRED"
+                if engine is not None
+                else "OBSERVATION_FAILED_NO_ORDERS"
+            )
+            payload["error"] = (
+                str(error) if type(error) is DemoTransportError else type(error).__name__
+            )
+            # Never end the service on a scanner/UI failure while its journal
+            # still contains exposure. Exchange stops and the manager continue.
+            while engine is not None and store.history.snapshot()[0] in {
+                "OPEN",
+                "ENTRY_PENDING",
+                "EXIT_PENDING",
+                "RECONCILE",
+                "HALTED_WITH_EXPOSURE",
+            }:
+                payload["status"] = "MANAGING_WITH_ERRORS"
+                try:
+                    payload["controller_state"] = engine.tick(new_entries=False)
+                except Exception:
+                    payload["error"] = "EXPOSURE_RECONCILIATION_UNKNOWN"
+                payload["heartbeat_ms"] = now()
+                store.publish(owner, payload)
+                time.sleep(5)
+        else:
+            payload["status"] = (
+                "ONE_CYCLE_FINISHED" if engine is not None else "ONE_SCAN_FINISHED_NO_ORDERS"
+            )
+        finally:
+            payload["heartbeat_ms"] = now()
+            store.publish(owner, payload)
+        return payload
+
+
+def spawn_service(env_path: Path, investment: Decimal, leverage: int) -> int:
+    validate_settings(investment, leverage)
+    args = [
+        sys.executable,
+        "-m",
+        "execution",
+        "run",
+        "--investment",
+        str(investment),
+        "--leverage",
+        str(leverage),
+    ]
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS if os.name == "nt" else 0
+    process = subprocess.Popen(
+        args,
+        cwd=Path(__file__).resolve().parents[1],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        start_new_session=os.name != "nt",
+        close_fds=True,
+    )
+    return process.pid

@@ -1,5 +1,7 @@
 """主窗口：左侧导航 + 右侧页面区 + 底部状态栏。"""
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFrame,
@@ -21,7 +23,7 @@ MODE_TEXT = "模拟模式 · 未连接交易所"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, start_page: str | None = None) -> None:
+    def __init__(self, start_page: str | None = None, *, env_path: Path | None = None) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · {APP_SUBTITLE}")
         self.setMinimumSize(1100, 700)
@@ -35,7 +37,13 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(spec.title)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             self.nav.addItem(item)
-            self.stack.addWidget(spec.factory())
+            if spec.key == "auto_trading" and env_path is not None:
+                from app.pages.auto_trading import AutoTradingPage
+
+                page = AutoTradingPage(env_path=env_path)
+            else:
+                page = spec.factory()
+            self.stack.addWidget(page)
 
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
         keys = [spec.key for spec in PAGES]

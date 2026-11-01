@@ -60,6 +60,8 @@ def run_files(
 ) -> dict:
     # The frozen decision is read/validated BEFORE any evaluation market file.
     manifest, plan = load_frozen(frozen)
+    if manifest.split in {"LIVE_DEMO", "LOCAL_PAPER"}:
+        raise ValueError("Live demo signal archives are not historical evaluation cases")
     if (frozen.parent / "PluginReceipt.json").exists():
         if verify_plugin_archive(frozen.parent) != (manifest, plan):
             raise ValueError("Plugin archive does not match this frozen input")

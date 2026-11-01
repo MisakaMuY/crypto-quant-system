@@ -37,6 +37,10 @@ class PretradeRequest:
     stop_reference: str = "MARK"
     trade_permission: bool | None = None
     withdrawal_permission: bool | None = None
+    research_demo_authorized: bool = False
+    execution_venue: str = "OKX_DEMO"
+    model_stop_supported: bool = False
+    cost_basis: str = "EXCHANGE_OBSERVATION"
 
 
 @dataclass(frozen=True)
@@ -92,12 +96,23 @@ def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
         type(r.consecutive_losses) is not int or r.consecutive_losses < 0
     ):
         raise ValueError("Invalid consecutive loss count")
-    if r.strategy_admitted is not True:
+    if r.strategy_admitted is not True and r.research_demo_authorized is not True:
         return PretradeDecision(False, "NO_ADMITTED_STRATEGY")
     if r.demo_verified is not True:
         return PretradeDecision(False, "DEMO_NOT_VERIFIED")
-    if r.withdrawal_permission is not False or r.trade_permission is not True:
-        return PretradeDecision(False, "API_PERMISSIONS_UNSAFE_OR_UNKNOWN")
+    if r.execution_venue not in {"OKX_DEMO", "LOCAL_PAPER"}:
+        raise ValueError("Unknown execution venue")
+    if r.execution_venue == "OKX_DEMO":
+        if r.withdrawal_permission is not False or r.trade_permission is not True:
+            return PretradeDecision(False, "API_PERMISSIONS_UNSAFE_OR_UNKNOWN")
+        if r.cost_basis != "EXCHANGE_OBSERVATION":
+            return PretradeDecision(False, "EXCHANGE_COST_SNAPSHOT_REQUIRED")
+    elif (
+        r.research_demo_authorized is not True
+        or r.model_stop_supported is not True
+        or r.cost_basis != "MODEL_ASSUMPTION"
+    ):
+        return PretradeDecision(False, "LOCAL_PAPER_MODEL_NOT_AUTHORIZED")
     if r.daily_loss_fraction is None or r.consecutive_losses is None or r.circuit_latched is None:
         return PretradeDecision(False, "UNKNOWN_CIRCUIT_STATE")
     if type(r.circuit_latched) is not bool:
@@ -105,7 +120,7 @@ def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
     if r.circuit_latched or r.daily_loss_fraction >= Decimal("0.03") or r.consecutive_losses >= 5:
         return PretradeDecision(False, "CIRCUIT_BREAKER")
     if (
-        r.atomic_stop_supported is not True
+        (r.atomic_stop_supported is not True and r.execution_venue == "OKX_DEMO")
         or r.stop_reduce_only is not True
         or r.stop_reference != "MARK"
     ):
@@ -144,7 +159,12 @@ def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
     notional_per_contract = r.entry_limit * r.contract_size
     raw_quantity = min(
         remaining / loss_per_contract,
-        r.available_margin * r.leverage / notional_per_contract,
+        r.available_margin
+        / (
+            notional_per_contract / r.leverage
+            + notional_per_contract * r.taker_fee
+            + r.estimated_funding_loss_per_contract
+        ),
         r.remaining_nominal_budget / notional_per_contract,
     )
     quantity = (raw_quantity / r.quantity_step).to_integral_value(

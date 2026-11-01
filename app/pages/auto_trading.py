@@ -1,14 +1,17 @@
-"""Demo trading entry and persisted audit view; execution remains disabled."""
+"""Local paper trading controls and persisted audit view; no exchange orders."""
 
 import json
 import sqlite3
 import sys
+import time
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, Signal
+from PySide6.QtCore import QProcess, QTimer, Signal
 from PySide6.QtWidgets import (
     QDoubleSpinBox,
+    QFileDialog,
     QFormLayout,
     QLabel,
     QPushButton,
@@ -21,6 +24,10 @@ from PySide6.QtWidgets import (
 
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
+from execution.research_report import demo_research_report
+from execution.runtime_store import RuntimeStore
+from execution.service import latest_history_path, spawn_service
+from validation_core.contracts import canonical
 
 DEFAULT_HISTORY = Path(__file__).resolve().parents[2] / "config" / "demo_history.local.sqlite3"
 
@@ -31,11 +38,16 @@ class AutoTradingPage(QWidget):
     def __init__(self, history_path: Path = DEFAULT_HISTORY, *, env_path: Path = ENV_FILE) -> None:
         super().__init__()
         self.history_path = history_path
+        self._follow_service = history_path == DEFAULT_HISTORY
         self.env_path = env_path
         self._check_process = None
+        self._service_pid = None
+        self._resume_process = None
         title = QLabel("模拟自动交易")
         title.setObjectName("PageTitle")
-        self.status = QLabel("尚无通过验证的策略，暂不能开始交易。当前未连接模拟盘。")
+        self.status = QLabel(
+            "本地研究模拟：只读取公开行情，不连接欧易自动下单。尚无通过验证的策略。"
+        )
         self.status.setWordWrap(True)
         self.amount = QDoubleSpinBox()
         self.amount.setDecimals(2)
@@ -49,9 +61,24 @@ class AutoTradingPage(QWidget):
         form = QFormLayout()
         form.addRow("投入金额", self.amount)
         form.addRow("逐仓杠杆", self.leverage)
-        self.start_button = QPushButton("开始模拟自动交易")
-        self.start_button.setEnabled(False)
-        self.check_button = QPushButton("检查模拟账户连接")
+        self.start_button = QPushButton("开始模拟运行")
+        self.start_button.setEnabled(True)
+        self.start_button.clicked.connect(self.start_service)
+        self.stop_button = QPushButton("暂停开新仓，空仓后停止")
+        self.stop_button.setEnabled(False)
+        self.stop_button.clicked.connect(self.stop_service)
+        self.resume_button = QPushButton("人工复核后恢复")
+        self.resume_button.clicked.connect(self.resume_service)
+        self.export_button = QPushButton("导出研究模拟反馈")
+        self.export_button.clicked.connect(self.export_feedback)
+        self.runtime_status = QLabel(
+            "本地虚拟账户起始为 1000 USDT；成交、止损和费用均为模型模拟。记录样式待你指定。"
+        )
+        self.runtime_status.setWordWrap(True)
+        self.candidates = QTableWidget(0, 5)
+        self.candidates.setHorizontalHeaderLabels(["合约", "行情状态", "策略", "决定", "原因"])
+        self.candidates.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.check_button = QPushButton("检查公开行情连接")
         self.check_button.clicked.connect(self.check_connection)
         self.refresh_button = QPushButton("刷新历史")
         self.refresh_button.clicked.connect(self.refresh_history)
@@ -66,21 +93,217 @@ class AutoTradingPage(QWidget):
         layout.addWidget(self.status)
         layout.addLayout(form)
         layout.addWidget(self.start_button)
+        layout.addWidget(self.stop_button)
+        layout.addWidget(self.resume_button)
+        layout.addWidget(self.export_button)
+        layout.addWidget(self.runtime_status)
+        layout.addWidget(self.candidates)
         layout.addWidget(self.check_button)
         layout.addWidget(self.refresh_button)
         layout.addWidget(self.table)
         self.refresh_history()
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self.poll_service)
+        self._timer.start(2000)
+        self.poll_service()
+
+    def start_service(self) -> None:
+        self._follow_service = True
+        try:
+            self._service_pid = spawn_service(
+                self.env_path, Decimal(str(self.amount.value())), self.leverage.value()
+            )
+            self.start_button.setEnabled(False)
+            self.runtime_status.setText("正在启动本地虚拟盘，核对虚拟账本和公开行情。")
+        except Exception:
+            self.runtime_status.setText("模拟运行未能启动，请检查本机设置。")
+
+    def resume_service(self) -> None:
+        if self._resume_process is not None:
+            return
+        process = QProcess(self)
+        self._resume_process = process
+        self.resume_button.setEnabled(False)
+        process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
+        process.setProgram(sys.executable)
+        process.setArguments(["-m", "execution", "resume"])
+
+        def finished(*_):
+            if self._resume_process is not process:
+                return
+            try:
+                report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
+                self.runtime_status.setText(
+                    "账户和费用已重新核对，可继续研究模拟。"
+                    if report.get("ok") is True
+                    else "恢复条件未满足；需要确认空仓、费用完整且日亏未超限。"
+                )
+            except (ValueError, UnicodeError):
+                self.runtime_status.setText("恢复未完成，自动开新仓保持暂停。")
+            self.resume_button.setEnabled(True)
+            self._resume_process = None
+            process.deleteLater()
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(
+            lambda _: finished() if process.state() == QProcess.ProcessState.NotRunning else None
+        )
+        process.start()
+
+    def export_feedback(self) -> None:
+        path = latest_history_path()
+        if path is None:
+            self.runtime_status.setText("尚无研究模拟记录可以导出。")
+            return
+        name, _ = QFileDialog.getSaveFileName(
+            self, "导出研究模拟反馈", "研究模拟反馈.json", "JSON (*.json)"
+        )
+        if not name:
+            return
+        try:
+            if "local-paper" in path.parts:
+                from execution.paper import paper_feedback
+
+                report = paper_feedback(RuntimeStore(path))
+            else:
+                report = demo_research_report(DemoHistory(path))
+            with Path(name).open("x", encoding="utf-8") as stream:
+                stream.write(canonical(report) + "\n")
+            self.runtime_status.setText("研究模拟反馈已导出，可用于后续回溯研究。")
+        except (OSError, ValueError, sqlite3.Error):
+            self.runtime_status.setText("导出未完成，请选择一个新的文件名，避免覆盖旧报告。")
+
+    def stop_service(self) -> None:
+        path = latest_history_path()
+        if path is None:
+            return
+        history = DemoHistory(path)
+        if history.snapshot()[0] in {
+            "OPEN",
+            "ENTRY_PENDING",
+            "EXIT_PENDING",
+            "RECONCILE",
+            "HALTED_WITH_EXPOSURE",
+        }:
+            RuntimeStore(path).control(stop=True)
+            self.runtime_status.setText("已暂停新开仓，已有仓位继续管理；确认空仓后停止运行。")
+            return
+        RuntimeStore(path).control(stop=True)
+        self.runtime_status.setText("已请求停止行情观察，正在等待当前查询结束。")
+
+    def poll_service(self) -> None:
+        if not self._follow_service:
+            return
+        path = latest_history_path()
+        if path is None:
+            return
+        try:
+            snapshot = RuntimeStore(path).snapshot()
+            if snapshot is None:
+                return
+            self.history_path = path
+            status = snapshot["status"]
+            active = (
+                status
+                in {
+                    "STARTING",
+                    "SCANNING",
+                    "OBSERVING_NO_ORDERS",
+                    "RESEARCH_DEMO_RUNNING",
+                    "MANAGING_WITH_ERRORS",
+                    "LOCAL_PAPER_STARTING",
+                    "LOCAL_PAPER_SCANNING",
+                    "LOCAL_PAPER_RUNNING",
+                    "LOCAL_PAPER_MANAGING",
+                }
+                and 0 <= time.time_ns() // 1_000_000 - snapshot["heartbeat_ms"] < 60_000
+            )
+            self.start_button.setEnabled(not active)
+            self.stop_button.setEnabled(active)
+            labels = {
+                "LOCAL_PAPER_STARTING": "本地模拟正在启动",
+                "LOCAL_PAPER_SCANNING": "正在扫描合约和本地模拟信号",
+                "LOCAL_PAPER_RUNNING": "本地研究模拟运行中，未向欧易下单",
+                "LOCAL_PAPER_MANAGING": "正在管理本地虚拟持仓",
+                "LOCAL_PAPER_STOPPED": "本地模拟已停止",
+                "LOCAL_PAPER_ONE_SCAN_FINISHED": "已完成一轮本地模拟观察",
+                "LOCAL_PAPER_DATA_UNKNOWN": "公开行情暂时未知，本地模拟暂停新开仓",
+                "STARTING": "正在启动",
+                "SCANNING": "正在扫描合约和已收盘行情",
+                "OBSERVING_NO_ORDERS": "模拟观察运行中，未提交订单",
+                "ONE_SCAN_FINISHED_NO_ORDERS": "已完成一轮模拟观察，未提交订单",
+                "STOPPED_FLAT_OBSERVER": "模拟观察已停止",
+                "OBSERVATION_FAILED_NO_ORDERS": "本轮行情查询未完成，未提交订单",
+                "RESEARCH_DEMO_RUNNING": "研究模拟运行中，正式准入状态独立保留",
+                "MANAGING_WITH_ERRORS": "部分查询异常，暂停新开仓并继续管理已有仓位",
+                "ONE_CYCLE_FINISHED": "已完成一轮研究模拟",
+            }
+            progress = snapshot.get("progress", {})
+            reasons = {
+                "NO_ADMITTED_STRATEGY": "没有通过准入的策略",
+                "ACCOUNT_MODE_NOT_SUPPORTED": "模拟账户仍非合约模式",
+                "EXECUTION_INTEGRATION_NOT_ACCEPTED": "交易执行链路尚未验收",
+                "USER_PAUSED_NEW_ENTRIES": "新开仓已暂停，可人工复核后恢复",
+                "CIRCUIT_BREAKER": "已触发熔断，暂停新开仓",
+            }
+            self.runtime_status.setText(
+                labels.get(status, "运行状态待核对")
+                + (
+                    f"（{progress.get('checked', 0)}/{progress.get('total', 0)}）"
+                    if progress
+                    else ""
+                )
+                + "。"
+                + "；".join(reasons.get(r, "条件待核对") for r in snapshot.get("blockers", []))
+                + (
+                    f" 虚拟现金 {snapshot['virtual_cash']} USDT；"
+                    f"{'有虚拟持仓' if snapshot.get('virtual_position') else '当前空仓'}；"
+                    f"已平仓 {snapshot.get('local_closed_positions', 0)} 笔。"
+                    if "virtual_cash" in snapshot
+                    else ""
+                )
+            )
+            rows = (snapshot.get("scan") or {}).get("rows", [])
+            self.candidates.setRowCount(len(rows))
+            regime_names = {
+                "TREND": "趋势",
+                "RANGE": "震荡",
+                "TRANSITION": "过渡",
+                "UNKNOWN": "未知",
+            }
+            for index, row in enumerate(rows):
+                values = (
+                    row["instrument"],
+                    regime_names.get(row["regime"], "未知"),
+                    row.get("selected_strategy") or "等待合格研究信号",
+                    {"LONG": "研究做多信号", "SHORT": "研究做空信号", "NO_TRADE": "空仓观察"}.get(
+                        row.get("decision"), "等待条件"
+                    ),
+                    reasons.get(row["reason"], "数据或策略条件不满足"),
+                )
+                for column, value in enumerate(values):
+                    self.candidates.setItem(index, column, QTableWidgetItem(value))
+            self.mode_changed.emit(
+                "本地研究模拟 · 无交易接口"
+                if active and snapshot.get("execution_enabled")
+                else "模拟观察运行中 · 未下单"
+                if active
+                else "模拟模式 · 未运行"
+            )
+            self.refresh_history()
+        except (OSError, ValueError, sqlite3.Error, KeyError):
+            self.runtime_status.setText("本机运行状态暂时无法读取，自动下单保持停用。")
 
     def check_connection(self) -> None:
         if self._check_process is not None:
             return
         self.check_button.setEnabled(False)
-        self.status.setText("正在检查欧易模拟账户，只查询账户状态。")
+        self.status.setText("正在检查公开行情连接，不读取账户凭证。")
         process = QProcess(self)
         self._check_process = process
         process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
         process.setProgram(sys.executable)
-        process.setArguments(["-m", "execution", "check", "--env-file", str(self.env_path)])
+        process.setArguments(["-m", "execution", "public-check"])
         process.finished.connect(self._connection_finished)
         process.errorOccurred.connect(self._connection_failed)
         process.start()
@@ -102,6 +325,13 @@ class AutoTradingPage(QWidget):
             return
         try:
             result = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
+            if result.get("kind") == "PUBLIC_MARKET_CHECK":
+                self.status.setText(
+                    "公开行情连接正常。本地模拟不向欧易发送订单。"
+                    if result.get("ok") is True
+                    else "公开行情暂时不可用，本地模拟等待行情恢复。"
+                )
+                return
             if (
                 result.get("kind") != "DEMO_READ_ONLY_CHECK"
                 or result.get("execution_enabled") is not False
@@ -149,8 +379,9 @@ class AutoTradingPage(QWidget):
         if not self.history_path.is_file():
             return
         try:
-            rows = DemoHistory(self.history_path).events()
+            rows = DemoHistory(self.history_path).events(limit=200)
         except (sqlite3.Error, ValueError, OSError):
+            self.start_button.setEnabled(False)
             self.status.setText("交易历史暂时无法读取，请检查本机记录。自动交易保持停用。")
             return
         self.table.setRowCount(len(rows))

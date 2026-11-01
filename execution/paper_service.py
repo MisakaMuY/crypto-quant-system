@@ -1,0 +1,171 @@
+"""Public-market local simulation worker. No .env or authenticated API is read."""
+
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import uuid4
+
+from execution.live_engine import research_versions
+from execution.live_plans import plan_observation
+from execution.market_scan import PublicScanner
+from execution.paper import MODEL, PaperEngine, public_client
+from execution.runtime_store import RuntimeStore, exclusive_file
+from execution.service import LATEST, latest_history_path, validate_settings
+
+
+def connect_paper_store():
+    previous = latest_history_path()
+    if previous is not None and previous.is_relative_to((LATEST.parent / "local-paper").resolve()):
+        return RuntimeStore(previous)
+    path = (
+        LATEST.parent
+        / "local-paper"
+        / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8])
+        / "history.sqlite3"
+    )
+    store = RuntimeStore(path)
+    if previous is not None:
+        # Reuse only public-data retrieval caches; never copy private balances,
+        # old trading results, credentials or the OKX circuit into a new model.
+        with closing(sqlite3.connect(previous, timeout=5)) as old:
+            if old.execute("SELECT 1 FROM sqlite_master WHERE name='public_cache'").fetchone():
+                entries = old.execute(
+                    "SELECT key,payload FROM public_cache WHERE key LIKE 'universe-v1:%' "
+                    "OR key LIKE 'rolling-history:%'"
+                ).fetchall()
+                for key, raw in entries:
+                    store.cache(key, json.loads(raw))
+    LATEST.parent.mkdir(parents=True, exist_ok=True)
+    temporary = LATEST.with_name("paper-session-" + uuid4().hex + ".tmp")
+    temporary.write_text(
+        json.dumps({"history_path": str(path), "venue": "LOCAL_PAPER"}), encoding="utf-8"
+    )
+    os.replace(temporary, LATEST)
+    return store
+
+
+def run_paper_service(investment: Decimal, leverage: int, *, once=False):
+    validate_settings(investment, leverage)
+    store = connect_paper_store()
+    with exclusive_file(store.path.with_suffix(".service.lock")):
+        client = public_client()
+        owner = uuid4().hex
+
+        def now():
+            return time.time_ns() // 1_000_000
+
+        payload = {
+            "kind": "LOCAL_PAPER_RUNTIME_V1",
+            "venue": "LOCAL_PAPER",
+            "pid": os.getpid(),
+            "started_at_ms": now(),
+            "heartbeat_ms": now(),
+            "status": "LOCAL_PAPER_STARTING",
+            "investment": str(investment),
+            "leverage": leverage,
+            "model": MODEL,
+            "orders_submitted": 0,
+            "private_api_calls": 0,
+            "formal_admission": False,
+            "scan": None,
+            "blockers": [],
+            "execution_enabled": not once,
+        }
+        store.begin(owner, payload)
+        engine = None
+
+        def publish(progress=None):
+            payload["heartbeat_ms"] = now()
+            if progress:
+                payload["progress"] = progress
+            if engine is not None:
+                account = engine.broker.account()
+                payload.update(
+                    virtual_cash=account["cash"],
+                    virtual_initial_equity=account["initial_equity"],
+                    virtual_position=account["position"],
+                    controller_state=store.history.snapshot()[0],
+                    local_closed_positions=len(engine.broker.closed()),
+                )
+            store.publish(owner, payload)
+
+        scanner = PublicScanner(client, store, progress=publish)
+        engine = PaperEngine(client, scanner, store, investment, leverage)
+        next_scan = 0
+        try:
+            while True:
+                control = store.snapshot()
+                position = engine.broker.account()["position"]
+                if control["stop_requested"] and position is None:
+                    payload["status"] = "LOCAL_PAPER_STOPPED"
+                    break
+                circuit = engine.circuit_snapshot()
+                paused = control["pause_requested"] or control["stop_requested"] or circuit.latched
+                payload["blockers"] = (
+                    ["USER_PAUSED_NEW_ENTRIES"] if control["pause_requested"] else []
+                ) + (["CIRCUIT_BREAKER"] if circuit.latched else [])
+                payload["research_strategies"] = research_versions()
+                payload["circuit"] = {
+                    "latched": circuit.latched,
+                    "daily_loss_fraction": str(circuit.daily_loss_fraction)
+                    if circuit.daily_loss_fraction is not None
+                    else None,
+                    "consecutive_losses": circuit.consecutive_losses,
+                }
+                if position:
+                    payload["status"] = "LOCAL_PAPER_MANAGING"
+                    engine.manage()
+                elif now() >= next_scan:
+                    payload["status"] = "LOCAL_PAPER_SCANNING"
+                    publish()
+                    universe = scanner.universe(scanner.server_time())
+                    payload["universe"] = universe
+                    scan = scanner.scan(
+                        universe, admitted=tuple(s + ":" + v for s, v in research_versions())
+                    )
+                    payload["scan"] = scan
+                    current_control = store.snapshot()
+                    if (
+                        once
+                        or current_control["pause_requested"]
+                        or current_control["stop_requested"]
+                        or circuit.latched
+                    ):
+                        plan_observation(
+                            scanner, store, scan, investment, leverage, venue="LOCAL_PAPER"
+                        )
+                    else:
+                        engine.cycle(scan, publish=publish)
+                    payload["last_scan_at_ms"] = now()
+                    payload["status"] = "LOCAL_PAPER_RUNNING"
+                    next_scan = (now() // 300_000 + 1) * 300_000 + 2000
+                    if once:
+                        payload["status"] = "LOCAL_PAPER_ONE_SCAN_FINISHED"
+                        break
+                else:
+                    engine.tick(new_entries=not paused and not once)
+                    payload["status"] = "LOCAL_PAPER_RUNNING"
+                publish()
+                time.sleep(5)
+        except Exception as error:
+            payload.update(status="LOCAL_PAPER_DATA_UNKNOWN", error=type(error).__name__)
+            # Local virtual positions remain in the model ledger. No private
+            # order exists; a restarted worker resumes with the next public quote.
+        finally:
+            publish()
+        return payload
+
+
+def supervise_paper_service(investment: Decimal, leverage: int):
+    while True:
+        result = run_paper_service(investment, leverage)
+        if result["status"] != "LOCAL_PAPER_DATA_UNKNOWN":
+            return result
+        # Retry public connectivity in the same virtual account, never reset its
+        # cash/circuit. Restart pauses new entries; existing virtual exposure is
+        # reconciled conservatively when quotes return.
+        time.sleep(5)

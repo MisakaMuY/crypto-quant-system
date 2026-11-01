@@ -1,0 +1,153 @@
+"""Freeze research signals from current closed OKX bars, without account writes."""
+
+from hashlib import sha256
+from pathlib import Path
+
+from execution.history import AuditEvent
+from execution.research_report import failure_reason
+from execution.runtime_store import exclusive_file
+from validation_core.contracts import RunManifest, SourceRef, canonical, digest
+from validation_core.plugins import generate_frozen_plan, verify_plugin_archive
+
+
+def freeze_candidate(
+    scanner, store, row, plugin, parameters, cutoff, investment, leverage, *, venue="LIVE_DEMO"
+):
+    exits = [
+        e["known_at_ms"]
+        for e in store.history.events()
+        if e["event"] in {"LIVE_POSITION_SETTLED", "LOCAL_PAPER_POSITION_SETTLED"}
+    ]
+    last_exit = max(exits) if exits else None
+    if last_exit is not None and last_exit > cutoff:
+        raise ValueError("Execution state was not available at the decision cutoff")
+    history = scanner.history(
+        row["instrument"],
+        plugin.spec.execution_interval_ms,
+        plugin.spec.minimum_history_bars,
+        cutoff,
+    )
+    root = Path(__file__).resolve().parents[1]
+    code_hash = digest(
+        {
+            str(p.relative_to(root)): sha256(p.read_bytes()).hexdigest()
+            for folder in ("validation_strategies", "validation_core")
+            for p in sorted((root / folder).glob("*.py"))
+        }
+    )
+    source_hash = digest((plugin.spec, dict(parameters), code_hash))
+    run_id = (
+        "live-"
+        + digest(
+            (
+                row["symbol"],
+                plugin.spec,
+                cutoff,
+                source_hash,
+                investment,
+                leverage,
+                last_exit,
+                venue,
+            )
+        )[:24]
+    )
+    archive = store.path.parent / "live-plans" / run_id
+    if archive.exists():
+        manifest, plan = verify_plugin_archive(archive)
+    else:
+        manifest = RunManifest(
+            run_id,
+            0,
+            0,
+            row["symbol"],
+            plugin.spec.execution_interval_ms,
+            plugin.spec.execution_interval_ms,
+            history[0].start_ms,
+            cutoff,
+            cutoff + 86_400_000,
+            venue,
+            investment,
+            "sha256:" + code_hash,
+            digest((investment, leverage)),
+            (
+                SourceRef(
+                    "TRADE_OHLCV",
+                    "HistoryPrefix.json",
+                    sha256((canonical(history) + "\n").encode()).hexdigest(),
+                ),
+            ),
+        )
+        plan = generate_frozen_plan(
+            plugin, manifest, dict(parameters), history, archive, last_exit_at_ms=last_exit
+        )
+    store.cache("live-plan:" + digest(plan), {"path": str(archive)})
+    row.update(
+        selected_strategy=plan.strategy_id,
+        strategy_version=plan.strategy_version,
+        research_authorized=True,
+        decision=plan.decision,
+        reason="RESEARCH_SIGNAL:" + ",".join(plan.reason_codes),
+        plan_hash=digest(plan),
+        formally_admitted=False,
+        actual_observed_at_ms=scanner.clock(),
+    )
+    with exclusive_file(store.path.with_suffix(".lock")):
+        if store.history.find_event("live-plan:" + digest(plan)) is not None:
+            return plan, archive
+        state, known_at = store.history.snapshot()
+        store.history.append(
+            AuditEvent(
+                "live-plan:" + digest(plan),
+                state,
+                "LIVE_RESEARCH_PLAN",
+                max(known_at, row["actual_observed_at_ms"]),
+                state,
+                ",".join(plan.reason_codes),
+                "UNKNOWN",
+                symbol=row["symbol"],
+                strategy_version=plan.strategy_version,
+                evidence_json=canonical(
+                    {
+                        "plan": plan,
+                        "manifest": manifest,
+                        "plan_hash": digest(plan),
+                        "actual_observed_at_ms": row["actual_observed_at_ms"],
+                        "formal_admission": False,
+                    }
+                ),
+            )
+        )
+    return plan, archive
+
+
+def plan_observation(scanner, store, scan, investment, leverage, *, venue="LIVE_DEMO"):
+    from execution.live_engine import PLUGINS, research_versions
+
+    for row in scan["rows"]:
+        for strategy, _version in research_versions():
+            factory, parameters, regime = PLUGINS[strategy]
+            plugin = factory()
+            if (
+                row["regime"] != regime
+                or scan["decision_at_ms"] % plugin.spec.execution_interval_ms
+            ):
+                continue
+            try:
+                freeze_candidate(
+                    scanner,
+                    store,
+                    row,
+                    plugin,
+                    parameters,
+                    scan["decision_at_ms"],
+                    investment,
+                    leverage,
+                    venue=venue,
+                )
+            except Exception as error:
+                category, reason = failure_reason(error)
+                row.update(
+                    reason=category + ":" + reason,
+                    decision="NO_TRADE",
+                )
+    return scan

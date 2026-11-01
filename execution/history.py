@@ -116,8 +116,19 @@ class DemoHistory:
             ).fetchone()
             return json.loads(row[0]) if row else None
 
-    def events(self) -> list[dict]:
+    def events(self, *, limit: int | None = None) -> list[dict]:
+        if limit is not None and (type(limit) is not int or limit <= 0):
+            raise ValueError("Positive audit display limit required")
         with closing(sqlite3.connect(self.path, timeout=5)) as connection:
+            if limit is not None:
+                return [
+                    json.loads(row[0])
+                    for row in connection.execute(
+                        "SELECT payload FROM (SELECT sequence,payload FROM events "
+                        "ORDER BY sequence DESC LIMIT ?) ORDER BY sequence",
+                        (limit,),
+                    )
+                ]
             return [
                 json.loads(row[0])
                 for row in connection.execute("SELECT payload FROM events ORDER BY sequence")

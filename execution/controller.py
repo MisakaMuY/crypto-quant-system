@@ -48,6 +48,7 @@ class OrderObservation:
     stop_price: Decimal | None = None
     stop_reduce_only: bool = False
     stop_reference: str | None = None
+    average_price: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,7 @@ class DemoController:
         broker: DemoBroker,
         admission: Callable[[EntryIntent], bool] = lambda _: False,
         clock: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
+        research_authorization: Callable[[EntryIntent], bool] = lambda _: False,
     ):
         if broker.demo_verified is not True:
             raise ValueError("Only a verified demo broker is allowed")
@@ -95,6 +97,7 @@ class DemoController:
             raise ValueError("Controller must use the broker's account-bound history")
         self.history, self.broker, self.admission = history, broker, admission
         self.clock = clock
+        self.research_authorization = research_authorization
 
     @contextmanager
     def _exclusive(self):
@@ -228,7 +231,10 @@ class DemoController:
                 return state
             reservation = reservations[-1]
             subsequent = events[events.index(reservation) + 1 :]
-            if not any(e["event"] == "EXCHANGE_STOP_CONFIRMED" for e in subsequent):
+            if not any(
+                e["event"] in {"EXCHANGE_STOP_CONFIRMED", "MODEL_STOP_CONFIRMED"}
+                for e in subsequent
+            ):
                 return state
             # A previous uncertain close must be resolved by its original ID.
             # Monitoring must never manufacture a second exit request.
@@ -360,6 +366,8 @@ class DemoController:
             return self._submit(intent, now_ms)
 
     def _submit(self, intent: EntryIntent, now_ms: int) -> str:
+        if intent.risk.execution_venue != getattr(self.broker, "execution_venue", "OKX_DEMO"):
+            return "EXECUTION_VENUE_MISMATCH"
         if self.broker.demo_verified is not True:
             return "DEMO_NOT_VERIFIED"
         if any(
@@ -412,7 +420,17 @@ class DemoController:
             admitted = self.admission(intent) is True
         except Exception:
             admitted = False
-        risk = assess_pretrade(replace(intent.risk, strategy_admitted=admitted))
+        try:
+            research_allowed = self.research_authorization(intent) is True
+        except Exception:
+            research_allowed = False
+        risk = assess_pretrade(
+            replace(
+                intent.risk,
+                strategy_admitted=admitted,
+                research_demo_authorized=research_allowed,
+            )
+        )
         if not risk.allowed:
             self.history.append(
                 AuditEvent(
@@ -566,7 +584,9 @@ class DemoController:
         if protected:
             self._record(
                 key + ":open",
-                "EXCHANGE_STOP_CONFIRMED",
+                "MODEL_STOP_CONFIRMED"
+                if getattr(self.broker, "execution_venue", "OKX_DEMO") == "LOCAL_PAPER"
+                else "EXCHANGE_STOP_CONFIRMED",
                 now,
                 "OPEN",
                 "FILLED_QUANTITY_PROTECTED",

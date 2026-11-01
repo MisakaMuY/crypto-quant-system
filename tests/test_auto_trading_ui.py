@@ -7,7 +7,7 @@ def test_unadmitted_demo_entry_is_disabled_and_reading_does_not_create_history(q
     page = AutoTradingPage(path)
     assert page.amount.value() == 100 and page.leverage.value() == 3
     assert page.leverage.maximum() == 100
-    assert not page.start_button.isEnabled() and not path.exists()
+    assert page.start_button.isEnabled() and not path.exists()
     assert "尚无通过验证的策略" in page.status.text()
 
 
@@ -29,7 +29,7 @@ def test_audit_history_is_displayed_without_enabling_orders(qapp, tmp_path):
     page = AutoTradingPage(path)
     assert page.table.rowCount() == 1
     assert page.table.item(0, 1).text() == "BTC/USDT:USDT"
-    assert not page.start_button.isEnabled()
+    assert page.start_button.isEnabled()
 
 
 def test_unreadable_history_keeps_trading_disabled(qapp, tmp_path):

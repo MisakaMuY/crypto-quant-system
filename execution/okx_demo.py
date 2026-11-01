@@ -77,6 +77,7 @@ def client_from_local_env(path: Path):
 
 
 class OkxDemoBroker:
+    execution_venue = "OKX_DEMO"
     """Transport for DemoController; construction performs read-only identity checks.
 
     An independent snapshot provider must recompute all PretradeRequest inputs
@@ -92,9 +93,11 @@ class OkxDemoBroker:
         risk_snapshot: Callable[[EntryIntent], PretradeRequest] | None = None,
         clock: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
         sleeper: Callable[[float], None] = time.sleep,
+        entry_quote_check: Callable[[EntryIntent], dict] | None = None,
     ):
         self.client, self.clock, self.sleeper = client, clock, sleeper
         self.risk_snapshot = risk_snapshot
+        self.entry_quote_check = entry_quote_check
         self._uid = None
         self._check_transport()
         config = self._configuration()
@@ -260,6 +263,8 @@ class OkxDemoBroker:
             raise DemoTransportError("QUANTITY_PRECISION_MISMATCH")
 
     def submit_protected_entry(self, intent: EntryIntent, quantity: Decimal) -> OrderObservation:
+        if intent.risk.execution_venue != "OKX_DEMO":
+            raise DemoTransportError("PAPER_REQUEST_CANNOT_REACH_OKX")
         self._check_transport()
         event = self._tracked(intent.client_id)
         if (
@@ -275,9 +280,7 @@ class OkxDemoBroker:
         if self.risk_snapshot is None:
             raise DemoTransportError("VERIFIED_RISK_PROVIDER_MISSING")
         actual = self.risk_snapshot(intent)
-        if not isinstance(actual, PretradeRequest) or actual != replace(
-            intent.risk, strategy_admitted=True
-        ):
+        if not isinstance(actual, PretradeRequest) or actual != intent.risk:
             raise DemoTransportError("RISK_SNAPSHOT_CHANGED")
         decision = assess_pretrade(actual)
         if not decision.allowed or decision.quantity != quantity:
@@ -326,11 +329,49 @@ class OkxDemoBroker:
             or _decimal(rows[0].get("lever")) != actual.leverage
         ):
             raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
+        quote_known_at = intent.quote_observed_at_ms
+        if self.entry_quote_check is not None:
+            quote = self.entry_quote_check(intent)
+            quote_known_at = quote.get("known_at_ms")
+            if type(quote_known_at) is not int:
+                raise DemoTransportError("FRESH_QUOTE_UNKNOWN")
+            price = _decimal(
+                quote.get("ask") if actual.side == "LONG" else quote.get("bid"), positive=True
+            )
+            mark = _decimal(quote.get("mark"), positive=True)
+            direction = Decimal(1) if actual.side == "LONG" else Decimal(-1)
+            outside_limit = direction * (price - actual.entry_limit) > 0
+            stop_crossed = (
+                min(price, mark) <= actual.stop_price
+                if actual.side == "LONG"
+                else max(price, mark) >= actual.stop_price
+            )
+            if outside_limit or stop_crossed:
+                raise DemoTransportError("FRESH_QUOTE_OUTSIDE_LIMIT_OR_STOP")
+            state, _ = self.history.snapshot()
+            self.history.append(
+                AuditEvent(
+                    "quote:" + intent.client_id,
+                    state,
+                    "FRESH_ENTRY_QUOTE_VERIFIED",
+                    self.clock(),
+                    state,
+                    "FROZEN_PRICE_AND_STOP_LIMITS_RECHECKED",
+                    "FLAT",
+                    (intent.client_id,),
+                    intent.symbol,
+                    intent.strategy_version,
+                    json.dumps(
+                        {k: str(v) if isinstance(v, Decimal) else v for k, v in quote.items()}
+                    ),
+                ),
+                require_new=True,
+            )
         now = self.clock()
         if (
             now >= intent.expires_at_ms
             or not 0 <= now - intent.account_observed_at_ms <= 10_000
-            or not 0 <= now - intent.quote_observed_at_ms <= 2_000
+            or not 0 <= now - quote_known_at <= 2_000
         ):
             raise DemoTransportError("INTENT_STALE_AFTER_PREFLIGHT")
         params = {
@@ -397,7 +438,12 @@ class OkxDemoBroker:
             if status is None or (status == "FILLED" and filled != size):
                 raise DemoTransportError("ORDER_STATUS_UNKNOWN")
             remaining = ZERO if status in {"FILLED", "CANCELLED"} else size - filled
-            observation = OrderObservation(True, status, filled, remaining)
+            average = (
+                _decimal(order["avgPx"], positive=True)
+                if filled > 0 and order.get("avgPx") not in (None, "")
+                else None
+            )
+            observation = OrderObservation(True, status, filled, remaining, average_price=average)
             if event["event"] != "ENTRY_INTENT_RESERVED" or filled == 0:
                 return observation
             try:
@@ -490,6 +536,53 @@ class OkxDemoBroker:
             )
         except Exception:
             return PositionObservation(started, False, None, None)
+
+    def cleanup_flat_stop(self, client_id: str) -> bool:
+        """Cancel only this journal's stop after its symbol is verified flat."""
+        event = self._tracked(client_id)
+        position = self.observe_position(event["symbol"])
+        if not position.complete or position.quantity != 0:
+            return False
+        order = self.reconcile_order(client_id)
+        if (
+            not order.known
+            or order.status not in {"FILLED", "CANCELLED", "REJECTED"}
+            or order.remaining != 0
+        ):
+            return False
+        market = self._market(event["symbol"])
+        pending = self._rows(
+            self._read(
+                self.client.privateGetTradeOrdersAlgoPending,
+                {"instId": market["id"], "ordType": "conditional", "limit": "100"},
+            )
+        )
+        own = [s for s in pending if s.get("algoClOrdId") == self.stop_client_id(client_id)]
+        if not own:
+            return True
+        if (
+            len(own) != 1
+            or own[0].get("reduceOnly") not in (True, "true")
+            or not own[0].get("algoId")
+        ):
+            return False
+        if self.history.find_event("transport:CANCEL_FLAT_STOP:" + client_id):
+            return False
+        self._reserve_write(client_id, "CANCEL_FLAT_STOP", event["symbol"])
+        try:
+            self._call(
+                self.client.privatePostTradeCancelAlgos,
+                [{"algoId": str(own[0]["algoId"]), "instId": market["id"]}],
+            )
+        except Exception:
+            return False
+        remaining = self._rows(
+            self._read(
+                self.client.privateGetTradeOrdersAlgoPending,
+                {"instId": market["id"], "ordType": "conditional", "limit": "100"},
+            )
+        )
+        return not any(s.get("algoClOrdId") == self.stop_client_id(client_id) for s in remaining)
 
     def emergency_close(self, client_id, symbol, side, quantity, *, reduce_only):
         event = self._tracked(client_id)

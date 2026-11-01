@@ -1,7 +1,8 @@
-"""Read-only demo connection check. No command for enabling or sending orders."""
+"""Default public-market local paper simulation; legacy demo checks are read-only."""
 
 import argparse
 import json
+from decimal import Decimal
 from pathlib import Path
 
 from exchange.okx import ENV_FILE
@@ -34,10 +35,119 @@ def check_demo(path: Path) -> dict:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="只读检查欧易模拟账户，不下单")
-    parser.add_argument("command", choices=["check"])
+    parser = argparse.ArgumentParser(description="本地研究虚拟盘与公开行情检查")
+    parser.add_argument("command", choices=["check", "public-check", "run", "resume", "report"])
     parser.add_argument("--env-file", type=Path, default=ENV_FILE)
+    parser.add_argument("--investment", type=Decimal, default=Decimal("100"))
+    parser.add_argument("--leverage", type=int, default=3)
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "public-check":
+        from execution.paper import public_client
+
+        try:
+            client = public_client()
+            stamp = client.publicGetPublicTime()
+            ok = stamp.get("code") == "0" and bool(stamp.get("data"))
+            print(
+                json.dumps(
+                    {
+                        "kind": "PUBLIC_MARKET_CHECK",
+                        "ok": ok,
+                        "private_api_calls": 0,
+                        "venue": "LOCAL_PAPER",
+                    }
+                )
+            )
+            return 0 if ok else 1
+        except Exception:
+            print(json.dumps({"kind": "PUBLIC_MARKET_CHECK", "ok": False, "private_api_calls": 0}))
+            return 1
+    if args.command == "report":
+        from execution.history import DemoHistory
+        from execution.research_report import demo_research_report
+        from execution.service import latest_history_path
+        from validation_core.contracts import canonical
+
+        path = latest_history_path()
+        if path is None or args.output is None:
+            print(json.dumps({"ok": False, "reason": "HISTORY_AND_NEW_OUTPUT_REQUIRED"}))
+            return 1
+        try:
+            if "local-paper" in path.parts:
+                from execution.paper import paper_feedback
+                from execution.runtime_store import RuntimeStore
+
+                report = paper_feedback(RuntimeStore(path))
+            else:
+                report = demo_research_report(DemoHistory(path))
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(canonical(report) + "\n")
+            print(json.dumps({"ok": True, "report": str(args.output)}))
+            return 0
+        except Exception:
+            print(json.dumps({"ok": False, "reason": "REPORT_EXPORT_FAILED"}))
+            return 1
+    if args.command == "resume":
+        from execution.market_scan import PublicScanner
+        from execution.paper import PaperEngine, public_client
+        from execution.runtime_store import RuntimeStore
+        from execution.service import latest_history_path
+
+        try:
+            path = latest_history_path()
+            if path is None or "local-paper" not in path.parts:
+                raise ValueError("Local paper session required; OKX execution disabled")
+            store = RuntimeStore(path)
+            client = public_client()
+            engine = PaperEngine(
+                client, PublicScanner(client, store), store, args.investment, args.leverage
+            )
+            state = engine.manual_resume(args.note)
+            store.control(pause=False)
+            print(json.dumps({"kind": "LOCAL_PAPER_MANUAL_RESUME", "state": state, "ok": True}))
+            return 0
+        except Exception as error:
+            print(
+                json.dumps(
+                    {
+                        "kind": "LOCAL_PAPER_MANUAL_RESUME",
+                        "ok": False,
+                        "reason": str(error)
+                        if type(error) is DemoTransportError
+                        else type(error).__name__,
+                    }
+                )
+            )
+            return 1
+    if args.command == "run":
+        from execution.paper_service import run_paper_service, supervise_paper_service
+        from validation_core.contracts import canonical
+
+        try:
+            result = (
+                run_paper_service(args.investment, args.leverage, once=True)
+                if args.once
+                else supervise_paper_service(args.investment, args.leverage)
+            )
+            print(canonical(result))
+            return 0 if "FAILED" not in result["status"] else 1
+        except Exception as error:
+            print(
+                json.dumps(
+                    {
+                        "kind": "DEMO_RUNTIME_V1",
+                        "status": "START_FAILED",
+                        "reason": str(error)
+                        if type(error) is DemoTransportError
+                        else type(error).__name__,
+                        "orders_submitted": 0,
+                    }
+                )
+            )
+            return 1
     result = check_demo(args.env_file)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["connected"] else 1

@@ -118,7 +118,14 @@ class RunManifest:
             or self.evaluation_end_ms % self.execution_interval_ms
         ):
             raise ValueError("Decision/evaluation boundaries must align with execution bars")
-        if self.split not in {"TRAIN", "VALIDATION", "SEALED_OOS", "REGRESSION"}:
+        if self.split not in {
+            "TRAIN",
+            "VALIDATION",
+            "SEALED_OOS",
+            "REGRESSION",
+            "LIVE_DEMO",
+            "LOCAL_PAPER",
+        }:
             raise ValueError("Unknown split")
         object.__setattr__(self, "initial_equity", decimal(self.initial_equity))
         if self.initial_equity <= 0 or self.schema_version != SCHEMA_VERSION:
