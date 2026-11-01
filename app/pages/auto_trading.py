@@ -259,7 +259,7 @@ class AutoTradingPage(QWidget):
                 labels.get(status, "运行状态待核对")
                 + (
                     f"（{progress.get('checked', 0)}/{progress.get('total', 0)}）"
-                    if progress
+                    if progress and status in {"LOCAL_PAPER_SCANNING", "SCANNING"}
                     else ""
                 )
                 + "。"
