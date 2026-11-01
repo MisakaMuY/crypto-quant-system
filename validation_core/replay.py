@@ -17,6 +17,7 @@ from validation_core.contracts import (
     digest,
     integer,
 )
+from validation_core.signal_plan import SignalPlan, exit_signal_met
 
 ZERO = Decimal("0")
 ONE = Decimal("1")
@@ -202,6 +203,8 @@ def replay(
     bars: tuple[Bar, ...],
     marks: tuple[Bar, ...] = (),
     funding: tuple[FundingEvent, ...] = (),
+    *,
+    history: tuple[Bar, ...] = (),
 ) -> ReplayResult:
     """Evaluate an already-frozen plan; caller must freeze before loading future data."""
     if plan.manifest_hash != digest(manifest) or plan.known_at_ms != manifest.decision_at_ms:
@@ -210,6 +213,19 @@ def replay(
         raise ValueError("Simulation settings changed after freezing")
     if plan.valid_until_ms > manifest.evaluation_end_ms:
         raise ValueError("Entry deadline exceeds evaluation window")
+    if isinstance(plan, SignalPlan) and plan.signal_exit and plan.decision != "NO_TRADE":
+        if len(history) < 70 or history[-1].end_ms != manifest.decision_at_ms:
+            raise ValueError("Signal exits require a complete frozen history prefix")
+        if any(
+            b.end_ms > manifest.decision_at_ms
+            or b.available_at_ms is None
+            or b.available_at_ms > manifest.decision_at_ms
+            or b.end_ms - b.start_ms != manifest.execution_interval_ms
+            or (i and history[i - 1].end_ms != b.start_ms)
+            for i, b in enumerate(history)
+        ):
+            raise ValueError("Signal history has future data or gaps")
+    closed_history = list(history)
     holding_cap_ms = min(plan.hold_ms, config.maximum_holding_ms or plan.hold_ms)
     if holding_cap_ms % manifest.execution_interval_ms:
         raise ValueError("Holding cap must align with execution bars")
@@ -328,6 +344,21 @@ def replay(
         ):
             return result("INCOMPLETE_DATA", "DATA_GAP_OR_ORDER_ERROR")
         expected_start = bar.end_ms
+        closed_history.append(bar)  # consulted for signals only after this bar's close below
+        if (
+            not quantity
+            and isinstance(plan, SignalPlan)
+            and plan.entry_cancel_price is not None
+            and (
+                bar.start_ms < plan.valid_until_ms
+                or (pending and bar.start_ms == plan.valid_until_ms)
+            )
+        ):
+            cancel_quote = bar.open if pending else (bar.low if direction > 0 else bar.high)
+            invalid = direction * (cancel_quote - plan.entry_cancel_price) < 0
+            if invalid:
+                complete = True
+                return result("CANCELLED", "SETUP_INVALIDATED", manifest.initial_equity)
         if quantity and plan.stop_reference == "MARK":
             open_mark = mark_by_time.get(bar.start_ms)
             if open_mark is None or open_mark.end_ms != bar.end_ms:
@@ -336,7 +367,13 @@ def replay(
                 return result("INCOMPLETE_DATA", "MARK_LIQUIDATION_PATH_UNCERTAIN")
         if quantity and (pending_exit_reason or bar.start_ms >= manifest.evaluation_end_ms):
             return close(bar.open, bar.start_ms, bar.start_ms, pending_exit_reason or "TIME_EXIT")
-        if not quantity and bar.start_ms >= plan.valid_until_ms:
+        boundary_signal_entry = (
+            isinstance(plan, SignalPlan)
+            and plan.mode == "CONDITIONAL"
+            and pending
+            and bar.start_ms == plan.valid_until_ms
+        )
+        if not quantity and bar.start_ms >= plan.valid_until_ms and not boundary_signal_entry:
             complete = True
             return result("EXPIRED", "ENTRY_EXPIRED", manifest.initial_equity)
         reference = bar
@@ -382,6 +419,8 @@ def replay(
             risk_amount = quantity * config.contract_size * abs(entry - plan.stop_price)
             entry_at = bar.start_ms
             target = entry + direction * plan.target_r * abs(entry - plan.stop_price)
+            if isinstance(plan, SignalPlan) and plan.absolute_target_price is not None:
+                target = plan.absolute_target_price
             projected_cost = (
                 entry + target
             ) * config.taker_fee + target * config.slippage_bps / 10_000
@@ -389,6 +428,13 @@ def replay(
                 quantity = ZERO
                 complete = True
                 return result("REJECTED", "COST_OR_TARGET_REJECTED", manifest.initial_equity)
+            if isinstance(plan, SignalPlan) and (
+                direction * (target - entry) / abs(entry - plan.stop_price) < plan.minimum_target_r
+                or direction * (target - entry) < plan.minimum_cost_multiple * projected_cost
+            ):
+                quantity = ZERO
+                complete = True
+                return result("REJECTED", "TARGET_REWARD_OR_COST_GATE", manifest.initial_equity)
             fee = quantity * config.contract_size * entry * config.taker_fee
             ledger.append(
                 LedgerEvent(entry_at, entry_at, entry_at, "ENTRY_FEE", quantity, entry, -fee)
@@ -412,7 +458,9 @@ def replay(
             if stop_hit:
                 complete = True
                 return result("CANCELLED", "INVALIDATED_BEFORE_TRIGGER", manifest.initial_equity)
-            if bar.end_ms < plan.valid_until_ms:
+            if bar.end_ms < plan.valid_until_ms or (
+                isinstance(plan, SignalPlan) and bar.end_ms == plan.valid_until_ms
+            ):
                 if plan.trigger == "CLOSE_ABOVE":
                     pending = bar.close > plan.trigger_price
                 elif plan.trigger == "CLOSE_BELOW":
@@ -438,6 +486,12 @@ def replay(
             return close(price, bar.start_ms, bar.end_ms, "STOP")
         if target_hit:
             return close(target, bar.start_ms, bar.end_ms, "TARGET")
+        if isinstance(plan, SignalPlan) and plan.signal_exit:
+            if bar.available_at_ms is None or bar.available_at_ms > bar.end_ms:
+                return result("INCOMPLETE_DATA", "RULE_DATA_UNAVAILABLE")
+            if exit_signal_met(plan, tuple(closed_history)):
+                pending_exit_reason = "EXIT_RULE_MET:ADX30_BB20_OUTSIDE"
+                continue
         favorable = bar.high - entry if direction > ZERO else entry - bar.low
         maximum_favorable_r = max(maximum_favorable_r, favorable / abs(entry - plan.stop_price))
         if (

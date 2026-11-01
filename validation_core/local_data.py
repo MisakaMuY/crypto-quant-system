@@ -30,7 +30,7 @@ from validation_core.replay import FundingEvent, SimulationConfig
 
 INTERVAL_MS = 300_000
 AVAILABILITY_MODEL = "BAR_CLOSE_ASSUMED"
-BRIDGE_VERSION = "0.2.0"
+BRIDGE_VERSION = "0.3.0"
 LIMITATIONS = (
     "HISTORICAL_BAR_AVAILABILITY_ASSUMED_AT_CLOSE",
     "UPSTREAM_FLOAT64_PRECISION_NOT_RECOVERABLE",
@@ -62,6 +62,10 @@ class LocalCaseRequest:
     code_version: str
     availability_model: str
 
+    @property
+    def interval_ms(self) -> int:
+        return INTERVAL_MS
+
     def manifest(self, config: SimulationConfig, sources: tuple[SourceRef, ...]) -> RunManifest:
         if self.availability_model != AVAILABILITY_MODEL:
             raise ValueError("Explicit BAR_CLOSE_ASSUMED research model required")
@@ -70,15 +74,15 @@ class LocalCaseRequest:
         if config.funding_complete:
             # Fixed-capital 1x and isolated risk-budget leverage are both allowed here.
             raise ValueError("Local bridge requires incomplete funding")
-        if self.front_start_ms % INTERVAL_MS:
-            raise ValueError("History start must align with 5m")
+        if self.front_start_ms % self.interval_ms:
+            raise ValueError("History start must align with the execution interval")
         return RunManifest(
             self.run_id,
             self.generation,
             self.seed,
             self.symbol,
-            INTERVAL_MS,
-            INTERVAL_MS,
+            self.interval_ms,
+            self.interval_ms,
             self.front_start_ms,
             self.decision_at_ms,
             self.evaluation_end_ms,
@@ -88,6 +92,27 @@ class LocalCaseRequest:
             digest(config),
             sources,
         )
+
+
+@dataclass(frozen=True)
+class TimeframeCaseRequest(LocalCaseRequest):
+    execution_interval_ms: int = 900_000
+
+    @property
+    def interval_ms(self) -> int:
+        if type(self.execution_interval_ms) is not int or self.execution_interval_ms not in {
+            60_000,
+            300_000,
+            900_000,
+        }:
+            raise ValueError("Local execution supports only 1m/5m/15m")
+        return self.execution_interval_ms
+
+
+def case_request_from_dict(values: dict) -> LocalCaseRequest:
+    cls = TimeframeCaseRequest if "execution_interval_ms" in values else LocalCaseRequest
+    checked_keys(cls, values)
+    return cls(**values)
 
 
 def timestamp_ms(value: Any) -> int:
@@ -110,7 +135,11 @@ def number(value: Any) -> Decimal:
         raise ValueError("Invalid market decimal") from error
 
 
-def bars_from_frame(frame: Any, start: int, end: int, kind: str) -> tuple[Bar, ...]:
+def bars_from_frame(
+    frame: Any, start: int, end: int, kind: str, interval_ms: int = INTERVAL_MS
+) -> tuple[Bar, ...]:
+    if interval_ms not in {60_000, 300_000, 900_000}:
+        raise ValueError("Unsupported bar interval")
     required = {"open_time", "open", "high", "low", "close"}
     if kind == "trade":
         required.add("volume")
@@ -121,17 +150,17 @@ def bars_from_frame(frame: Any, start: int, end: int, kind: str) -> tuple[Bar, .
     result = []
     for row in frame.to_dict("records"):
         at = timestamp_ms(row["open_time"])
-        if not start <= at < end or at % INTERVAL_MS or at + INTERVAL_MS > end:
+        if not start <= at < end or at % interval_ms or at + interval_ms > end:
             raise ValueError("Bar outside requested final/aligned window")
         if result and at <= result[-1].start_ms:
             raise ValueError("Duplicate/unordered market bar")
         result.append(
             Bar(
                 at,
-                at + INTERVAL_MS,
+                at + interval_ms,
                 *(number(row[x]) for x in ("open", "high", "low", "close")),
                 number(row["volume"]) if kind == "trade" else None,
-                at + INTERVAL_MS,
+                at + interval_ms,
             )
         )
     return tuple(result)
@@ -193,15 +222,17 @@ def prepare_local_case(
         import data as data_api
 
     f, t, e = request.front_start_ms, request.decision_at_ms, request.evaluation_end_ms
+    step = request.interval_ms
+    interval = {60_000: "1m", 300_000: "5m", 900_000: "15m"}[step]
 
     def read(start: int, end: int, kind: str) -> Any:
         return data_api.load_klines(
-            request.symbol, "5m", iso(start), iso(end), kind=kind, store_dir=store_dir
+            request.symbol, interval, iso(start), iso(end), kind=kind, store_dir=store_dir
         )
 
-    history = bars_from_frame(read(f, t, "trade"), f, t, "trade")
-    trade = bars_from_frame(read(t, e, "trade"), t, e, "trade")
-    mark = bars_from_frame(read(t, e, "mark"), t, e, "mark")
+    history = bars_from_frame(read(f, t, "trade"), f, t, "trade", step)
+    trade = bars_from_frame(read(t, e, "trade"), t, e, "trade", step)
+    mark = bars_from_frame(read(t, e, "mark"), t, e, "mark", step)
     observations = funding_observations(
         data_api.load_funding(request.symbol, iso(t), iso(e), store_dir=store_dir), t, e
     )
@@ -228,7 +259,7 @@ def prepare_local_case(
     manifest = request.manifest(config, sources)
     raw["manifest.json"] = (canonical(manifest) + "\n").encode("utf-8")
     quality = {
-        "requested_bars": {"history": (t - f) // INTERVAL_MS, "future": (e - t) // INTERVAL_MS},
+        "requested_bars": {"history": (t - f) // step, "future": (e - t) // step},
         "present_bars": {"history": len(history), "trade": len(trade), "mark": len(mark)},
         "unpriced_funding_events": len(observations),
         "funding_complete": False,
@@ -272,7 +303,7 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
     }
     version = receipt.get("bridge_version")
     profile = None
-    if version == BRIDGE_VERSION:
+    if version in {"0.2.0", BRIDGE_VERSION}:
         name = "CostProfile.json"
         profile_raw = (case / name).read_bytes()
         if hashlib.sha256(profile_raw).hexdigest() != receipt["files"].get(name):
@@ -289,7 +320,7 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
             raise ValueError("Do not relabel the raw funding observations")
     if (
         set(receipt) != {"bridge_version", "manifest_hash", "quality", "files"}
-        or version not in {"0.1.0", BRIDGE_VERSION}
+        or version not in {"0.1.0", "0.2.0", BRIDGE_VERSION}
         or set(receipt["files"]) != names
         or receipt["quality"]["funding_complete"] is not False
         or tuple(receipt["quality"]["limitations"])
@@ -306,8 +337,7 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
     checked_keys(SimulationConfig, data)
     config = SimulationConfig(**data)
     values = json.loads((case / "request.json").read_bytes())
-    checked_keys(LocalCaseRequest, values)
-    request = LocalCaseRequest(**values)
+    request = case_request_from_dict(values)
     expected_sources = {("TRADE_OHLCV", "trade.json"), ("MARK_OHLC", "mark.json")}
     if profile and profile.funding_mode == "EXPLICIT_EVENTS":
         expected_sources.add(("FUNDING", "funding.json"))
@@ -328,10 +358,17 @@ def plan_local_p01(
     last_exit_at_ms: int | None = None,
     strategy: str = "G1_P01_5M_LONG",
 ) -> dict:
+    from validation_strategies.false_break import FalseBreakPlugin
     from validation_strategies.p01 import P01Plugin
     from validation_strategies.p01_dual import P01DualPlugin
+    from validation_strategies.range_reversion import RangeReversionPlugin
 
-    plugins = {"G1_P01_5M_LONG": P01Plugin, "P01_DUAL_5M": P01DualPlugin}
+    plugins = {
+        "G1_P01_5M_LONG": P01Plugin,
+        "P01_DUAL_5M": P01DualPlugin,
+        "STR011_RANGE_5M_RESEARCH": RangeReversionPlugin,
+        "STR017_FALSE_BREAK_15M_RESEARCH": FalseBreakPlugin,
+    }
     if strategy not in plugins:
         raise ValueError("Unknown registered local strategy")
 

@@ -319,7 +319,12 @@ def load_frozen(path: Path) -> tuple[RunManifest, FrozenPlan]:
     if set(data) != {"manifest", "plan", "plan_hash"}:
         raise ValueError("Invalid frozen envelope")
     manifest = RunManifest.from_dict(data["manifest"])
-    plan = FrozenPlan.from_dict(data["plan"])
+    if "rule_schema_version" in data["plan"]:
+        from validation_core.signal_plan import SignalPlan
+
+        plan = SignalPlan.from_dict(data["plan"])
+    else:
+        plan = FrozenPlan.from_dict(data["plan"])
     if digest(plan) != data["plan_hash"] or digest(manifest) != plan.manifest_hash:
         raise ValueError("Frozen input hash mismatch")
     if plan.known_at_ms != manifest.decision_at_ms:
