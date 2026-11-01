@@ -355,7 +355,7 @@ def replay(
             )
         ):
             cancel_quote = bar.open if pending else (bar.low if direction > 0 else bar.high)
-            invalid = direction * (cancel_quote - plan.entry_cancel_price) <= 0
+            invalid = direction * (cancel_quote - plan.entry_cancel_price) < 0
             if invalid:
                 complete = True
                 return result("CANCELLED", "SETUP_INVALIDATED", manifest.initial_equity)

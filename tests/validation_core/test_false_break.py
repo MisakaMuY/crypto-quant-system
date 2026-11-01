@@ -67,6 +67,17 @@ def test_unclosed_hour_is_never_aggregated_and_arm_invalidation_prevents_entry()
     assert result.status == "CANCELLED" and "SETUP_INVALIDATED" in result.reason_codes
 
 
+def test_touching_signal_extreme_is_not_a_break_of_the_setup():
+    ctx = context()
+    p = FalseBreakPlugin().analyze(fixture(), ctx)
+    c = risk_config(taker_fee="0", slippage_bps="0")
+    m = replace(ctx.manifest, simulation_config_hash=digest(c))
+    p = replace(p, manifest_hash=digest(m))
+    bar = Bar(196 * STEP, 197 * STEP, "100", "100.15", "99.5", "100.1", "1000", 197 * STEP)
+    result = replay(m, p, c, (bar,), (bar,))
+    assert result.status == "CENSORED" and "SETUP_INVALIDATED" not in result.reason_codes
+
+
 def test_15m_bridge_accepts_third_close_trigger_and_fills_next_open(tmp_path):
     future = tuple(
         Bar((196 + i) * STEP, (197 + i) * STEP, *values, "1000", (197 + i) * STEP)
