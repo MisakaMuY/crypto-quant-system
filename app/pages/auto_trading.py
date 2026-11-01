@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QSpinBox,
@@ -78,6 +79,10 @@ class AutoTradingPage(QWidget):
         self.candidates = QTableWidget(0, 5)
         self.candidates.setHorizontalHeaderLabels(["合约", "行情状态", "策略", "决定", "原因"])
         self.candidates.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.candidates.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.candidates.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.check_button = QPushButton("检查公开行情连接")
         self.check_button.clicked.connect(self.check_connection)
         self.refresh_button = QPushButton("刷新历史")
@@ -87,6 +92,8 @@ class AutoTradingPage(QWidget):
             ["时间（UTC）", "交易对", "事件", "状态", "原因", "订单"]
         )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(48, 32, 48, 32)
         layout.addWidget(title)
@@ -245,6 +252,8 @@ class AutoTradingPage(QWidget):
                 "EXECUTION_INTEGRATION_NOT_ACCEPTED": "交易执行链路尚未验收",
                 "USER_PAUSED_NEW_ENTRIES": "新开仓已暂停，可人工复核后恢复",
                 "CIRCUIT_BREAKER": "已触发熔断，暂停新开仓",
+                "PLAN_EVALUATION_REQUIRED": "等待策略检查",
+                "CLOSED_HISTORY_UNKNOWN": "已收盘行情不完整，保持空仓",
             }
             self.runtime_status.setText(
                 labels.get(status, "运行状态待核对")
@@ -272,6 +281,19 @@ class AutoTradingPage(QWidget):
                 "UNKNOWN": "未知",
             }
             for index, row in enumerate(rows):
+                reason = row["reason"]
+                if reason.startswith("RESEARCH_SIGNAL:"):
+                    reason_text = (
+                        "策略条件尚未满足，保持空仓"
+                        if row.get("decision") == "NO_TRADE"
+                        else "出现研究信号，仍需通过成交和风控检查"
+                    )
+                elif reason.startswith("REGIME_UNKNOWN:"):
+                    reason_text = "行情状态无法确认，保持空仓"
+                elif reason.startswith("DATA:"):
+                    reason_text = "策略所需历史数据不完整，保持空仓"
+                else:
+                    reason_text = reasons.get(reason, "数据或策略条件不满足")
                 values = (
                     row["instrument"],
                     regime_names.get(row["regime"], "未知"),
@@ -279,10 +301,12 @@ class AutoTradingPage(QWidget):
                     {"LONG": "研究做多信号", "SHORT": "研究做空信号", "NO_TRADE": "空仓观察"}.get(
                         row.get("decision"), "等待条件"
                     ),
-                    reasons.get(row["reason"], "数据或策略条件不满足"),
+                    reason_text,
                 )
                 for column, value in enumerate(values):
-                    self.candidates.setItem(index, column, QTableWidgetItem(value))
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(reason if column == 4 else value)
+                    self.candidates.setItem(index, column, item)
             self.mode_changed.emit(
                 "本地研究模拟 · 无交易接口"
                 if active and snapshot.get("execution_enabled")

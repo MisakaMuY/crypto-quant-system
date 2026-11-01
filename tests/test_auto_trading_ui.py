@@ -2,7 +2,7 @@ from app.pages.auto_trading import AutoTradingPage
 from execution.history import AuditEvent, DemoHistory
 
 
-def test_unadmitted_demo_entry_is_disabled_and_reading_does_not_create_history(qapp, tmp_path):
+def test_local_paper_entry_is_available_without_admission_or_credentials(qapp, tmp_path):
     path = tmp_path / "demo.sqlite"
     page = AutoTradingPage(path)
     assert page.amount.value() == 100 and page.leverage.value() == 3
@@ -38,6 +38,45 @@ def test_unreadable_history_keeps_trading_disabled(qapp, tmp_path):
     page = AutoTradingPage(path)
     assert not page.start_button.isEnabled()
     assert "交易历史暂时无法读取" in page.status.text()
+
+
+def test_local_status_exposes_virtual_balance_and_complete_candidate_reason(
+    qapp, tmp_path, monkeypatch
+):
+    import time
+
+    from app.pages import auto_trading
+    from execution.runtime_store import RuntimeStore
+
+    path = tmp_path / "local-paper" / "history.sqlite3"
+    store = RuntimeStore(path)
+    reason = "RESEARCH_SIGNAL:VOLUME_NOT_CONFIRMED"
+    store.begin(
+        "test",
+        {
+            "status": "LOCAL_PAPER_RUNNING",
+            "heartbeat_ms": time.time_ns() // 1_000_000,
+            "execution_enabled": True,
+            "virtual_cash": "1000",
+            "local_closed_positions": 0,
+            "scan": {
+                "rows": [
+                    {
+                        "instrument": "BTC-USDT-SWAP",
+                        "regime": "TREND",
+                        "decision": "NO_TRADE",
+                        "reason": reason,
+                    }
+                ]
+            },
+        },
+    )
+    monkeypatch.setattr(auto_trading, "latest_history_path", lambda: path)
+    page = AutoTradingPage()
+    assert "虚拟现金 1000 USDT" in page.runtime_status.text()
+    assert "当前空仓" in page.runtime_status.text()
+    assert page.candidates.item(0, 4).text() == "策略条件尚未满足，保持空仓"
+    assert page.candidates.item(0, 4).toolTip() == reason
 
 
 def test_verified_readonly_connection_binds_history_without_enabling_orders(qapp, tmp_path):
