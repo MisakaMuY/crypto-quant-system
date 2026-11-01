@@ -46,6 +46,8 @@ python -m validation_core run-generation --spec research-runs/h1-spec.json --pre
 
 ## 缺口补充与基线重放
 
+Misaka 于 2026-11-01 明确确认采用路径 A：补齐可核验的数据，在独占新目录重跑基线，保留原行情和旧档案。本机旧窗口 REGRESSION 重放结果见 `reports/p01-baseline-recovery-20261101.json`；批次 COMPLETE 只表示任务完成，资金费及准入限制仍保留，不等于策略通过验证。
+
 `run-generation --recovery-manifest <manifest.json> --store-dir <原行情目录>` 可在读取时合并已归档的 5m 日度补充数据。清单逐项核验字节 SHA256、官方日度 URL 和连续 UTC 日；与原数据重叠且数值不同则报错，不覆盖原文件。冻结规格的 changes 必须包含 `RECOVERY_MANIFEST_SHA256=<清单文件 SHA256>`，防止运行时悄悄替换补充集。
 
 清单本身不是发布方签名：收集时须另行校验发布方 CHECKSUM。底层月文件原始来源的限制、未定价资金费和 OHLC 路径假设仍保留；补齐已知窗口不代表全部历史质量合格。
