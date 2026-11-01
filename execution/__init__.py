@@ -1,1 +1,1 @@
-"""Demo execution foundations. No order submission adapter is implemented."""
+"""Demo execution, account-bound audit and fail-closed OKX transport."""

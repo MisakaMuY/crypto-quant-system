@@ -78,7 +78,7 @@ class DemoHistory:
             connection.execute("INSERT OR IGNORE INTO runtime VALUES (1, 'DISABLED', 0)")
             connection.execute("PRAGMA user_version=1")
 
-    def append(self, event: AuditEvent) -> int:
+    def append(self, event: AuditEvent, *, require_new: bool = False) -> int:
         payload = event.encoded()
         with closing(sqlite3.connect(self.path, timeout=5)) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -86,6 +86,8 @@ class DemoHistory:
                 "SELECT sequence,payload FROM events WHERE event_id=?", (event.event_id,)
             ).fetchone()
             if previous is not None:
+                if require_new:
+                    raise ValueError("Event ID already reserved")
                 if previous[1] != payload:
                     raise ValueError("Event ID already has a different payload")
                 return previous[0]

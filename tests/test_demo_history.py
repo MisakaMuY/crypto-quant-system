@@ -53,3 +53,12 @@ def test_history_rejects_invalid_records_before_any_state_change(tmp_path):
         with pytest.raises(ValueError):
             history.append(invalid)
     assert history.snapshot() == ("DISABLED", 0) and history.events() == []
+
+
+def test_transport_reservation_refuses_identical_second_attempt(tmp_path):
+    first = DemoHistory(tmp_path / "demo.sqlite")
+    second = DemoHistory(first.path)
+    first.append(event(), require_new=True)
+    with pytest.raises(ValueError, match="already reserved"):
+        second.append(event(), require_new=True)
+    assert len(first.events()) == 1

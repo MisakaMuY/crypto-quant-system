@@ -38,3 +38,23 @@ def test_unreadable_history_keeps_trading_disabled(qapp, tmp_path):
     page = AutoTradingPage(path)
     assert not page.start_button.isEnabled()
     assert "交易历史暂时无法读取" in page.status.text()
+
+
+def test_verified_readonly_connection_binds_history_without_enabling_orders(qapp, tmp_path):
+    path = tmp_path / "account-bound.sqlite"
+    DemoHistory(path)
+    page = AutoTradingPage(tmp_path / "old.sqlite")
+    page._show_connection(
+        {
+            "connected": True,
+            "history_path": str(path),
+            "positions_open": False,
+            "orders_open": False,
+        }
+    )
+    assert page.history_path == path
+    assert "账户已确认空仓" in page.status.text()
+    assert not page.start_button.isEnabled()
+    page._show_connection({"connected": False, "reason": "ACCOUNT_MODE_NOT_SUPPORTED"})
+    assert "合约模式" in page.status.text()
+    assert not page.start_button.isEnabled()

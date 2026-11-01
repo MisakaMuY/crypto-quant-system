@@ -53,6 +53,10 @@ class MainWindow(QMainWindow):
         self.mode_label.setObjectName("ModeLabel")
         self.statusBar().setSizeGripEnabled(False)
         self.statusBar().addPermanentWidget(self.mode_label)
+        for index in range(self.stack.count()):
+            page = self.stack.widget(index)
+            if hasattr(page, "mode_changed"):
+                page.mode_changed.connect(self.mode_label.setText)
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()

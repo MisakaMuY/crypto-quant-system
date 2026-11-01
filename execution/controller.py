@@ -1,5 +1,6 @@
-"""Demo-only control protocol. No real broker adapter or UI activation yet."""
+"""Demo-only order controller with durable intent and protection observations."""
 
+import json
 import os
 import re
 import time
@@ -49,6 +50,14 @@ class OrderObservation:
     stop_reference: str | None = None
 
 
+@dataclass(frozen=True)
+class PositionObservation:
+    known_at_ms: int
+    complete: bool
+    quantity: Decimal | None
+    side: str | None
+
+
 class DemoBroker(Protocol):
     demo_verified: bool
 
@@ -58,6 +67,7 @@ class DemoBroker(Protocol):
     ) -> OrderObservation: ...
     def cancel_and_reconcile(self, client_id: str) -> OrderObservation: ...
     def reconcile_order(self, client_id: str) -> OrderObservation: ...
+    def observe_position(self, symbol: str) -> PositionObservation: ...
     def emergency_close(
         self, client_id: str, symbol: str, side: str, quantity: Decimal, *, reduce_only: bool
     ) -> bool: ...
@@ -80,6 +90,9 @@ class DemoController:
     ):
         if broker.demo_verified is not True:
             raise ValueError("Only a verified demo broker is allowed")
+        bound_history = getattr(broker, "history", None)
+        if bound_history is not None and bound_history.path.resolve() != history.path.resolve():
+            raise ValueError("Controller must use the broker's account-bound history")
         self.history, self.broker, self.admission = history, broker, admission
         self.clock = clock
 
@@ -120,6 +133,7 @@ class DemoController:
         intent=None,
         order_ids=(),
         evidence=None,
+        identity=None,
     ):
         state, _ = self.history.snapshot()
         self.history.append(
@@ -132,8 +146,12 @@ class DemoController:
                 reason,
                 position,
                 order_ids,
-                intent.symbol if intent else None,
-                intent.strategy_version if intent else None,
+                intent.symbol if intent else identity.get("symbol") if identity else None,
+                intent.strategy_version
+                if intent
+                else identity.get("strategy_version")
+                if identity
+                else None,
                 canonical(evidence) if evidence is not None else None,
             )
         )
@@ -190,6 +208,152 @@ class DemoController:
             evidence={"account_observation": observation},
         )
         return self.history.snapshot()[0]
+
+    def monitor(self, now_ms: int, *, exit_signal: bool = False) -> str:
+        """Manage an existing position even when no new strategy is admitted.
+
+        The service supplies causal, frozen-strategy exit signals. Holding time
+        starts at the durable entry reservation, conservatively before any fill.
+        Unknown observations halt new entries; the exchange stop remains active.
+        """
+        with self._exclusive():
+            if self.broker.demo_verified is not True:
+                return "DEMO_NOT_VERIFIED"
+            state = self.history.snapshot()[0]
+            if state not in {"OPEN", "HALTED_WITH_EXPOSURE"}:
+                return state
+            events = self.history.events()
+            reservations = [e for e in events if e["event"] == "ENTRY_INTENT_RESERVED"]
+            if not reservations:
+                return state
+            reservation = reservations[-1]
+            subsequent = events[events.index(reservation) + 1 :]
+            if not any(e["event"] == "EXCHANGE_STOP_CONFIRMED" for e in subsequent):
+                return state
+            # A previous uncertain close must be resolved by its original ID.
+            # Monitoring must never manufacture a second exit request.
+            if any(e["event"] == "EMERGENCY_CLOSE_RESERVED" for e in subsequent):
+                return state
+            data = json.loads(reservation["evidence_json"])["intent"]
+            client_id = data["client_id"]
+            token = uuid4().hex
+            try:
+                position = self.broker.observe_position(data["symbol"])
+                now_ms = self.clock()
+                if (
+                    position.complete is not True
+                    or type(position.known_at_ms) is not int
+                    or not 0 <= now_ms - position.known_at_ms <= 10_000
+                    or not isinstance(position.quantity, Decimal)
+                    or not position.quantity.is_finite()
+                    or position.quantity < 0
+                    or (position.quantity > 0 and position.side != data["risk"]["side"])
+                ):
+                    raise ValueError("Position not verified")
+                if position.quantity == 0:
+                    account = self.broker.reconcile_account()
+                    now_ms = self.clock()
+                    flat = (
+                        account.complete is True
+                        and account.positions_open is False
+                        and account.orders_open is False
+                        and 0 <= now_ms - account.known_at_ms <= 10_000
+                    )
+                    self._record(
+                        token,
+                        "POSITION_ENDED_OBSERVED",
+                        now_ms,
+                        "HALTED" if flat else "HALTED_WITH_EXPOSURE",
+                        "SETTLEMENT_REQUIRED" if flat else "REMAINDER_OR_ACCOUNT_UNKNOWN",
+                        "FLAT" if flat else "UNKNOWN",
+                        order_ids=(client_id,),
+                        evidence={"position_observation": position},
+                        identity=data,
+                    )
+                    return self.history.snapshot()[0]
+                order = self.broker.reconcile_order(client_id)
+                now_ms = self.clock()
+                if not 0 <= now_ms - position.known_at_ms <= 10_000:
+                    raise ValueError("Position became stale during protection query")
+                protected = (
+                    order.known is True
+                    and order.stop_reduce_only is True
+                    and order.stop_reference == "MARK"
+                    and bool(order.stop_order_id)
+                    and order.stop_price == Decimal(data["risk"]["stop_price"])
+                    and order.protected_quantity == position.quantity
+                )
+                deadline = reservation["known_at_ms"] + data["risk"]["maximum_holding_ms"]
+                reason = (
+                    "STOP_NOT_VERIFIED"
+                    if not protected
+                    else "MAXIMUM_HOLDING_TIME"
+                    if now_ms >= deadline
+                    else "STRATEGY_EXIT_SIGNAL"
+                    if exit_signal is True
+                    else None
+                )
+                if reason is None:
+                    self._record(
+                        token,
+                        "POSITION_MONITORED",
+                        now_ms,
+                        "OPEN",
+                        "PROTECTION_CONFIRMED",
+                        "OPEN",
+                        order_ids=(client_id, order.stop_order_id),
+                        evidence={"position_observation": position, "order_observation": order},
+                        identity=data,
+                    )
+                    return "OPEN"
+                close_id = uuid4().hex
+                self._record(
+                    token,
+                    "EMERGENCY_CLOSE_RESERVED",
+                    now_ms,
+                    "EXIT_PENDING",
+                    reason,
+                    "OPEN",
+                    order_ids=(client_id, close_id),
+                    evidence={
+                        "order_observation": replace(order, filled=position.quantity),
+                        "position_observation": position,
+                    },
+                    identity=data,
+                )
+                flat = (
+                    self.broker.emergency_close(
+                        close_id,
+                        data["symbol"],
+                        data["risk"]["side"],
+                        position.quantity,
+                        reduce_only=True,
+                    )
+                    is True
+                )
+                now_ms = self.clock()
+                self._record(
+                    token + ":result",
+                    "MANAGED_EXIT_RESULT",
+                    now_ms,
+                    "HALTED" if flat else "HALTED_WITH_EXPOSURE",
+                    "SETTLEMENT_REQUIRED" if flat else "CLOSE_STATE_UNKNOWN",
+                    "FLAT" if flat else "UNKNOWN",
+                    order_ids=(close_id,),
+                    identity=data,
+                )
+            except Exception:
+                self._record(
+                    token + ":unknown",
+                    "POSITION_MONITOR_UNKNOWN",
+                    self.clock(),
+                    "HALTED_WITH_EXPOSURE",
+                    "MANUAL_RECONCILIATION_REQUIRED",
+                    "UNKNOWN",
+                    order_ids=(client_id,),
+                    identity=data,
+                )
+            return self.history.snapshot()[0]
 
     def submit(self, intent: EntryIntent, now_ms: int) -> str:
         with self._exclusive():
