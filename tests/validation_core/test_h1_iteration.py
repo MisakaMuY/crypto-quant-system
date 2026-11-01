@@ -185,12 +185,30 @@ def test_prepare_next_generation_excludes_consumed_and_non_train_windows(tmp_pat
         "evaluation_end_ms": 1_625_097_600_000 + 22 * DAY + 30 * HOUR,
     }
     outside = deepcopy(base) | {"symbol": "OTHER", "split": "VALIDATION"}
-    next_spec = prepare_h1_iteration(tmp_path / "parent", [base, outside], 1, 17, "test", 1, HOUR)
+    next_spec = prepare_h1_iteration(
+        tmp_path / "parent",
+        [base, outside],
+        1,
+        17,
+        "test",
+        1,
+        HOUR,
+        observed_archives=[tmp_path / "parent"],
+    )
     assert next_spec["generation"] == 2 and next_spec["parent_spec_hash"]
     assert {j["symbol"] for j in next_spec["jobs"]} == {"TOY"}
     assert {j["strategy"] for j in next_spec["jobs"]} == {"P01_DUAL_5M", "P01_DUAL_CONFIRM_5M"}
     with pytest.raises(ValueError, match="Not enough"):
-        prepare_h1_iteration(tmp_path / "parent", [outside], 1, 17, "test", 1, HOUR)
+        prepare_h1_iteration(
+            tmp_path / "parent",
+            [outside],
+            1,
+            17,
+            "test",
+            1,
+            HOUR,
+            observed_archives=[tmp_path / "parent"],
+        )
 
 
 def test_next_generation_inherits_non_default_parameters_and_scan_duration(tmp_path):
@@ -209,11 +227,102 @@ def test_next_generation_inherits_non_default_parameters_and_scan_duration(tmp_p
         "decision_at_ms": start + 22 * DAY,
         "evaluation_end_ms": start + 22 * DAY + 30 * HOUR,
     }
-    spec = prepare_h1_iteration(tmp_path / "parent", [candidate], 1, 17, "test", 1, HOUR)
+    spec = prepare_h1_iteration(
+        tmp_path / "parent",
+        [candidate],
+        1,
+        17,
+        "test",
+        1,
+        HOUR,
+        observed_archives=[tmp_path / "parent"],
+    )
     assert all(
         j["parameters"]["side_policy"] == "LONG" and j["parameters"]["target_r"] == "3"
         for j in spec["jobs"]
     )
     assert all(j["parameters"]["scan_ms"] == HOUR for j in spec["jobs"])
     with pytest.raises(ValueError, match="scan_ms"):
-        prepare_h1_iteration(tmp_path / "parent", [candidate], 1, 17, "test", 1, 2 * HOUR)
+        prepare_h1_iteration(
+            tmp_path / "parent",
+            [candidate],
+            1,
+            17,
+            "test",
+            1,
+            2 * HOUR,
+            observed_archives=[tmp_path / "parent"],
+        )
+
+
+def test_independent_receipted_archive_excludes_overlapping_train_window(tmp_path):
+    parent = tmp_path / "parent"
+    run_generation(
+        save(tmp_path / "parent.json", spec_with([scan_job()])), parent, data_api=ScanData()
+    )
+    offset = 1_625_097_600_000
+    api = ScanData()
+    for frame in (api.trade, api.mark):
+        frame["open_time"] += pd.Timedelta(milliseconds=offset)
+    other_job = scan_job(
+        front_start_ms=offset,
+        decision_at_ms=offset + HISTORY,
+        evaluation_end_ms=offset + HISTORY + 6 * HOUR,
+    )
+    other = tmp_path / "observed"
+    run_generation(save(tmp_path / "other.json", spec_with([other_job])), other, data_api=api)
+    candidate = {
+        "symbol": "TOY",
+        "split": "TRAIN",
+        "front_start_ms": offset - DAY,
+        "decision_at_ms": offset + HISTORY,
+        "evaluation_end_ms": offset + HISTORY + 30 * HOUR,
+    }
+    with pytest.raises(ValueError, match="Not enough"):
+        prepare_h1_iteration(parent, [candidate], 1, 17, "test", 1, HOUR, observed_archives=[other])
+    next_start = other_job["evaluation_end_ms"]
+    boundary = candidate | {
+        "front_start_ms": next_start,
+        "decision_at_ms": next_start + 22 * DAY,
+        "evaluation_end_ms": next_start + 22 * DAY + 30 * HOUR,
+    }
+    with pytest.raises(ValueError, match="Not enough"):
+        prepare_h1_iteration(parent, [boundary], 1, 17, "test", 1, HOUR, observed_archives=[other])
+    with pytest.raises(ValueError, match="Explicit observed archives"):
+        prepare_h1_iteration(parent, [candidate], 1, 17, "test", 1, HOUR, observed_archives=[])
+    observed_case = other / "cases" / "scan" / "input"
+    with pytest.raises(ValueError, match="Not enough"):
+        prepare_h1_iteration(
+            parent,
+            [candidate],
+            1,
+            17,
+            "test",
+            1,
+            HOUR,
+            observed_archives=[parent],
+            observed_cases=[observed_case],
+        )
+    with (observed_case / "history.json").open("a", encoding="utf-8") as history:
+        history.write(" ")
+    with pytest.raises(ValueError, match="case input checksum"):
+        prepare_h1_iteration(
+            parent,
+            [candidate],
+            1,
+            17,
+            "test",
+            1,
+            HOUR,
+            observed_archives=[parent],
+            observed_cases=[observed_case],
+        )
+    candidate["symbol"] = "OTHER"
+    frozen = prepare_h1_iteration(
+        parent, [candidate], 1, 17, "test", 1, HOUR, observed_archives=[other]
+    )
+    assert any("Observed archive spec=" in change for change in frozen["changes"])
+    with (other / "BatchReport.json").open("a", encoding="utf-8") as report:
+        report.write(" ")
+    with pytest.raises(ValueError, match="checksum"):
+        prepare_h1_iteration(parent, [candidate], 1, 17, "test", 1, HOUR, observed_archives=[other])

@@ -13,7 +13,7 @@
 
 ## 自动迭代边界
 
-`prepare-h1-iteration` 校验父代批次收据，继承一致的基线 SCAN 参数及扫描时长、配置和成本口径；不会把父代非默认参数恢复默认值。不一致父代或改变扫描时长会报错。候选只保留 2021–2024 TRAIN，并排除父代链已消费/重叠窗口。每个选中窗口同时跑基线和 H1；数量不足时失败，不重复补抽。
+`prepare-h1-iteration` 校验父代批次收据，继承一致的基线 SCAN 参数及扫描时长、配置和成本口径；不会把父代非默认参数恢复默认值。不一致父代或改变扫描时长会报错。候选只保留 2021–2024 TRAIN，并排除父代链及通过 `--observed-archive` 明确列出的全部独立批次已消费/重叠窗口；每个档案校验收据，规格记录其 spec/report 摘要。必须由运行者列全所有已观察档案，不能自动发现遗漏的档案。每个选中窗口同时跑基线和 H1；数量不足时失败，不重复补抽。
 
 生成规格时打印 `FROZEN_NOT_RUN`，这表示尚未验证。运行后 `IterationReview.json.structured_summary` 自动汇总 TRAIN 状态、模型 R 和观察到的离场代码，并包含规格/报告哈希；父代收据覆盖该总结。VALIDATION、SEALED_OOS、REGRESSION 不进入 TRAIN 分析。收益缺成本时仍为未知，不能据此晋级。共同成交对的差值有选择偏差警告，不等于所有窗口的策略收益。
 
@@ -27,16 +27,27 @@ OHLC 无法分开真实跳空、成交价与标记价偏离和实际成交顺序
 
 ## 在有本机历史数据的环境运行
 
-以下为 PowerShell 示例，先同步本项目代码。数据仍由 `config/data.local.yaml` 读取，不在代码写死 D 盘路径。
+以下为 PowerShell 示例，先同步本项目代码。数据仍由 `config/data.local.yaml` 读取，不在代码写死 D 盘路径。`$parent` 必须指向含四件套且状态为 `COMPLETE` 的合格父代目录；不得修改旧档状态或收据绕过检查。原有 `research-runs/gen2/run` 的收据可核验，但批次为 `COMPLETE_WITH_ERRORS`，不能直接用于以下命令。抽样前还须排除所有独立历史批次已观察或重叠的窗口；使用重复的 `--observed-archive` 列出每个独立批次；检查不能自动发现未列出的档案。原目录还存在不属于这三个批次的单案例窗口；须通过重复的 `--observed-case` 提供每个单案例的 input 目录。单案例只用于保守排除，旧格式收据通过关键输入哈希及 manifest 身份核验，不意味着其数据或收益已完全验证。
 
 ```powershell
 $version = git rev-parse HEAD
+$parent = "<合格父代的 run 目录>"
+$oldRuns = "<原 research-runs 目录>"
+# 还须按实际目录向下面的准备命令逐一追加 --observed-case "<单案例 input 目录>"。
 $pool = python -c "from app.validation.batch import default_pool; p=default_pool(); assert p is not None, 'missing pool'; print(p)"
 python -m validation_core pool-candidates --pool $pool --first-month 2021-01 --last-month 2024-12 --history-days 22 --eval-hours 30 --per-symbol-month 3 --seed 17 --output research-runs/h1-candidates.json
-python -m validation_core prepare-h1-iteration --previous research-runs/gen2 --candidates research-runs/h1-candidates.json --count 200 --seed 17 --code-version $version --windows-per-symbol 3 --scan-hours 24 --output research-runs/h1-spec.json
-python -m validation_core run-generation --spec research-runs/h1-spec.json --previous research-runs/gen2 --output research-runs/h1-result
+python -m validation_core prepare-h1-iteration --previous $parent --observed-archive "$oldRuns/gen1/run" --observed-archive "$oldRuns/gen2trial/run" --observed-archive "$oldRuns/gen2/run" --candidates research-runs/h1-candidates.json --count 200 --seed 17 --code-version $version --windows-per-symbol 3 --scan-hours 24 --output research-runs/h1-spec.json
+python -m validation_core run-generation --spec research-runs/h1-spec.json --previous $parent --output research-runs/h1-result
 ```
 
 这些命令使用已有本地数据，不下载行情或读取账户密钥。不要把合成测试数据运行标成真实第二代结果。完整批次及原始行情不在云工作区时，状态应写“等待本机真实回放”，不可声称已经得到第二代收益。
 
 输出目录和规格采用独占创建，不覆盖旧实验。失败后修复输入，保留原结果并换新输出目录重跑同一冻结规格；新策略变更必须另建代际规格。
+
+## 缺口补充与基线重放
+
+`run-generation --recovery-manifest <manifest.json> --store-dir <原行情目录>` 可在读取时合并已归档的 5m 日度补充数据。清单逐项核验字节 SHA256、官方日度 URL 和连续 UTC 日；与原数据重叠且数值不同则报错，不覆盖原文件。冻结规格的 changes 必须包含 `RECOVERY_MANIFEST_SHA256=<清单文件 SHA256>`，防止运行时悄悄替换补充集。
+
+清单本身不是发布方签名：收集时须另行校验发布方 CHECKSUM。底层月文件原始来源的限制、未定价资金费和 OHLC 路径假设仍保留；补齐已知窗口不代表全部历史质量合格。
+
+旧窗口用当前模型重放时标 REGRESSION，并使用新的 code_version、规格和独占输出目录；记录来源旧规格的哈希及模型变化。特别是当前模型增加实际成交名义上限复查、mark 强平路径不确定标志和不完整成本标志，不能把旧版与新版的 R 差额全部归因为 H1。重放基线不是下一代盲测。

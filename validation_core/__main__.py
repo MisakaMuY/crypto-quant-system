@@ -232,6 +232,7 @@ def main() -> int:
     for name in ("spec", "output"):
         generation.add_argument(f"--{name}", type=Path, required=True)
     generation.add_argument("--store-dir", type=Path)
+    generation.add_argument("--recovery-manifest", type=Path)
     generation.add_argument("--previous", type=Path)
     sample_generation = commands.add_parser("sample-generation", help="Seeded paired-mode jobs")
     for name in ("candidates", "config", "cost-profile", "output"):
@@ -257,6 +258,20 @@ def main() -> int:
     )
     for name in ("previous", "candidates", "output"):
         h1.add_argument(f"--{name}", type=Path, required=True)
+    h1.add_argument(
+        "--observed-archive",
+        type=Path,
+        action="append",
+        required=True,
+        help="Receipt-verified observed batch directory; repeat for all independent batches",
+    )
+    h1.add_argument(
+        "--observed-case",
+        type=Path,
+        action="append",
+        default=[],
+        help="Receipt-verified standalone case input directory; repeat for all observed cases",
+    )
     h1.add_argument("--count", type=int, default=200)
     h1.add_argument("--seed", type=int, required=True)
     h1.add_argument("--code-version", required=True)
@@ -334,11 +349,22 @@ def main() -> int:
         elif args.command == "run-generation":
             from validation_core.generation import run_generation
 
+            data_api = None
+            if args.recovery_manifest is not None:
+                from validation_core.recovery import SupplementedData
+
+                if args.store_dir is None:
+                    raise ValueError("Recovery requires an explicit --store-dir")
+                data_api = SupplementedData(args.store_dir, args.recovery_manifest)
+                recovery_tag = f"RECOVERY_MANIFEST_SHA256={data_api.manifest_sha256}"
+                if recovery_tag not in json.loads(args.spec.read_bytes())["changes"]:
+                    raise ValueError("Frozen spec must identify the recovery manifest checksum")
             result = run_generation(
                 args.spec,
                 args.output,
                 args.store_dir,
                 args.previous,
+                data_api=data_api,
                 progress=lambda done, total: print(
                     f"PROGRESS {done}/{total}", file=sys.stderr, flush=True
                 ),
@@ -355,6 +381,8 @@ def main() -> int:
                 args.code_version,
                 args.windows_per_symbol,
                 args.scan_hours * 3_600_000,
+                observed_archives=args.observed_archive,
+                observed_cases=args.observed_case,
             )
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")
