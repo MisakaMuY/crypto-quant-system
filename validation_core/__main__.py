@@ -132,6 +132,11 @@ def run_files(
         ("GenerationReport", report),
     ):
         (output / f"{name}.json").write_text(canonical(payload) + "\n", encoding="utf-8")
+    from validation_core.stop_audit import stop_cost_audit
+
+    (output / "StopCostAudit.json").write_text(
+        canonical(stop_cost_audit(plan, config, result)) + "\n", encoding="utf-8"
+    )
     return {
         "status": result.status,
         "output": str(output),
@@ -236,6 +241,7 @@ def main() -> int:
         choices=(
             "G1_P01_5M_LONG",
             "P01_DUAL_5M",
+            "P01_DUAL_CONFIRM_5M",
             "STR011_RANGE_5M_RESEARCH",
             "STR017_FALSE_BREAK_15M_RESEARCH",
         ),
@@ -245,6 +251,7 @@ def main() -> int:
     for name in ("spec", "output"):
         generation.add_argument(f"--{name}", type=Path, required=True)
     generation.add_argument("--store-dir", type=Path)
+    generation.add_argument("--recovery-manifest", type=Path)
     generation.add_argument("--previous", type=Path)
     sample_generation = commands.add_parser("sample-generation", help="Seeded paired-mode jobs")
     for name in ("candidates", "config", "cost-profile", "output"):
@@ -255,10 +262,40 @@ def main() -> int:
     sample_generation.add_argument("--universe-source", required=True)
     sample_generation.add_argument("--windows-per-symbol", type=int, default=1)
     sample_generation.add_argument(
+        "--strategies",
+        nargs="+",
+        default=["P01_DUAL_5M"],
+        choices=["P01_DUAL_5M", "P01_DUAL_CONFIRM_5M"],
+    )
+    sample_generation.add_argument(
         "--modes", nargs="+", default=["IMMEDIATE", "CONDITIONAL"],
         choices=["IMMEDIATE", "CONDITIONAL", "SCAN"],
     )  # fmt: skip
     sample_generation.add_argument("--scan-hours", type=int, help="SCAN watch length (frozen)")
+    h1 = commands.add_parser(
+        "prepare-h1-iteration", help="Freeze the next paired H1 TRAIN generation"
+    )
+    for name in ("previous", "candidates", "output"):
+        h1.add_argument(f"--{name}", type=Path, required=True)
+    h1.add_argument(
+        "--observed-archive",
+        type=Path,
+        action="append",
+        required=True,
+        help="Receipt-verified observed batch directory; repeat for all independent batches",
+    )
+    h1.add_argument(
+        "--observed-case",
+        type=Path,
+        action="append",
+        default=[],
+        help="Receipt-verified standalone case input directory; repeat for all observed cases",
+    )
+    h1.add_argument("--count", type=int, default=200)
+    h1.add_argument("--seed", type=int, required=True)
+    h1.add_argument("--code-version", required=True)
+    h1.add_argument("--windows-per-symbol", type=int, default=3)
+    h1.add_argument("--scan-hours", type=int, default=24)
     from_pool = commands.add_parser(
         "pool-candidates", help="Point-in-time candidate windows from the monthly coin pool"
     )
@@ -330,15 +367,50 @@ def main() -> int:
         elif args.command == "run-generation":
             from validation_core.generation import run_generation
 
+            data_api = None
+            if args.recovery_manifest is not None:
+                from validation_core.recovery import SupplementedData
+
+                if args.store_dir is None:
+                    raise ValueError("Recovery requires an explicit --store-dir")
+                data_api = SupplementedData(args.store_dir, args.recovery_manifest)
+                recovery_tag = f"RECOVERY_MANIFEST_SHA256={data_api.manifest_sha256}"
+                if recovery_tag not in json.loads(args.spec.read_bytes())["changes"]:
+                    raise ValueError("Frozen spec must identify the recovery manifest checksum")
             result = run_generation(
                 args.spec,
                 args.output,
                 args.store_dir,
                 args.previous,
+                data_api=data_api,
                 progress=lambda done, total: print(
                     f"PROGRESS {done}/{total}", file=sys.stderr, flush=True
                 ),
             )
+        elif args.command == "prepare-h1-iteration":
+            from validation_core.generation import read_json
+            from validation_core.iteration import prepare_h1_iteration
+
+            spec = prepare_h1_iteration(
+                args.previous,
+                read_json(args.candidates),
+                args.count,
+                args.seed,
+                args.code_version,
+                args.windows_per_symbol,
+                args.scan_hours * 3_600_000,
+                observed_archives=args.observed_archive,
+                observed_cases=args.observed_case,
+            )
+            with args.output.open("x", encoding="utf-8") as target:
+                target.write(canonical(spec) + "\n")
+            result = {
+                "output": str(args.output),
+                "spec_hash": digest(spec),
+                "generation": spec["generation"],
+                "state": "FROZEN_NOT_RUN",
+                "jobs": len(spec["jobs"]),
+            }
         elif args.command == "sample-generation":
             from validation_core.generation import read_json, sample_generation
 
@@ -354,6 +426,7 @@ def main() -> int:
                 args.windows_per_symbol,
                 tuple(args.modes),
                 args.scan_hours * 3_600_000 if args.scan_hours is not None else None,
+                tuple(args.strategies),
             )
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")

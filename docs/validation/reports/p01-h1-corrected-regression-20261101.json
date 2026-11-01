@@ -1,0 +1,127 @@
+{
+  "artifact_kind": "REGRESSION_CORRECTION_NOT_NEW_TRAIN_TEST",
+  "original_frozen_train_spec_hash": "789ceee970eeec03518ef999c90bfdec5e6ac0dec767305d1a615585b6a97556",
+  "corrected_spec_hash": "5648b03df823c37466a0220a53a6c806bdf130c68e1d29f4eb6ca530c9fe0371",
+  "code_version": "df83fbc6dcc86e4af430684efb6c6fbe18be3e82",
+  "receipt_verified": true,
+  "batch_receipt_file_sha256": "d5dc90b1850566f7000ca849218b867d4eee93e175b995c140f106335e0acf72",
+  "recorded_batch_status": "COMPLETE",
+  "quality_status": "INCOMPLETE_DATA_PRESENT_NO_ADMISSION",
+  "rules_and_window_times_unchanged": true,
+  "jobs": 852,
+  "symbols": 156,
+  "summary": {
+    "case_count": 852,
+    "closed_trade_win_rate": null,
+    "closed_trades": 701,
+    "closed_trades_with_known_net": 0,
+    "mean_case_net_return": null,
+    "modeled_r": {
+      "average_loss_r": "-0.9056385302969844185025929062",
+      "average_win_r": "1.623100463573540384017372309",
+      "basis": "MODELED_CASHFLOW_FUNDING_MAY_BE_UNPRICED",
+      "best_r": "1.966141314059848831578119665",
+      "effective_sample_size": 148,
+      "effective_sample_unit": "SYMBOL",
+      "liquidations": 0,
+      "longest_losing_streak_in_job_order": 31,
+      "max_effective_leverage": "2.99993974203",
+      "mean_of_symbol_mean_r": "-0.2177516133723942697439230357",
+      "mean_r": "-0.2310676432017089005693068932",
+      "median_of_symbol_mean_r": "-0.3647423200036101989458270908",
+      "median_r": "-0.7012658016771890373582137467",
+      "payoff_ratio": "1.792216661807973166600667034",
+      "profit_factor_r": "0.6520321318250797318177524035",
+      "symbols_with_positive_mean_r": 49,
+      "trades": 701,
+      "win_rate": "0.2667617689015691868758915835",
+      "worst_r": "-2.741381513183125948510578809"
+    },
+    "ranking_allowed": false,
+    "status_counts": {
+      "CLOSED": 701,
+      "INCOMPLETE_DATA": 14,
+      "NO_TRADE": 129,
+      "REJECTED": 8
+    },
+    "unknown_net_cases": 715
+  },
+  "strategies": {
+    "P01_DUAL_5M": {
+      "status_counts": {
+        "CLOSED": 361,
+        "NO_TRADE": 53,
+        "INCOMPLETE_DATA": 7,
+        "REJECTED": 5
+      },
+      "modeled_r": {
+        "trades": 361,
+        "effective_sample_size": 148,
+        "effective_sample_unit": "SYMBOL",
+        "mean_of_symbol_mean_r": "-0.2046649448610584142377222980",
+        "median_of_symbol_mean_r": "-0.635503183822708377061506553",
+        "symbols_with_positive_mean_r": 55,
+        "basis": "MODELED_CASHFLOW_FUNDING_MAY_BE_UNPRICED",
+        "win_rate": "0.2576177285318559556786703601",
+        "mean_r": "-0.2547169169468845015973535825",
+        "median_r": "-0.7088222911179344939777791783",
+        "average_win_r": "1.702063339819937106351424130",
+        "average_loss_r": "-0.9337488717204457312213697280",
+        "payoff_ratio": "1.822827733846532968659157141",
+        "profit_factor_r": "0.6325484300288342018108269183",
+        "worst_r": "-2.741381513183125948510578809",
+        "best_r": "1.956168084627765111293868340",
+        "longest_losing_streak_in_job_order": 16,
+        "liquidations": 0,
+        "max_effective_leverage": "2.99592279558"
+      }
+    },
+    "P01_DUAL_CONFIRM_5M": {
+      "status_counts": {
+        "CLOSED": 340,
+        "NO_TRADE": 76,
+        "INCOMPLETE_DATA": 7,
+        "REJECTED": 3
+      },
+      "modeled_r": {
+        "trades": 340,
+        "effective_sample_size": 147,
+        "effective_sample_unit": "SYMBOL",
+        "mean_of_symbol_mean_r": "-0.2097545576722294352093009416",
+        "median_of_symbol_mean_r": "-0.437041908063146646758368004",
+        "symbols_with_positive_mean_r": 53,
+        "basis": "MODELED_CASHFLOW_FUNDING_MAY_BE_UNPRICED",
+        "win_rate": "0.2764705882352941176470588235",
+        "mean_r": "-0.2059576790193312771248220296",
+        "median_r": "-0.6905788971023364362202721645",
+        "average_win_r": "1.544977617925509584261342315",
+        "average_loss_r": "-0.8750142559006932322886409224",
+        "payoff_ratio": "1.765659939260294252516403269",
+        "profit_factor_r": "0.6746830662214132509615524687",
+        "worst_r": "-2.483097817981116295053538000",
+        "best_r": "1.966141314059848831578119665",
+        "longest_losing_streak_in_job_order": 18,
+        "liquidations": 0,
+        "max_effective_leverage": "2.99993974203"
+      }
+    }
+  },
+  "incomplete_symbols": {
+    "WAVESUSDT": 2,
+    "PEOPLEUSDT": 2,
+    "FTTUSDT": 2,
+    "NEARUSDT": 2,
+    "LUNAUSDT": 2,
+    "ZECUSDT": 2,
+    "FILUSDT": 2
+  },
+  "strategy_admitted": false,
+  "limitations": [
+    "REGRESSION_CORRECTION_OF_OBSERVED_TRAIN",
+    "FUNDING_UNPRICED_ALL_CLOSED_NET_UNKNOWN",
+    "SEVEN_PAIRS_WITH_SCAN_DATA_UNKNOWN",
+    "JOINT_CLOSED_COMPARISON_HAS_SELECTION_BIAS",
+    "NO_CONFIDENCE_BOUND_PORTFOLIO_DRAWDOWN_OR_SHARPE",
+    "NOT_A_THIRD_GENERATION_OR_LIVE_EXECUTION_RESULT"
+  ]
+}

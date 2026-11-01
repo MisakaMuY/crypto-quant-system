@@ -135,9 +135,12 @@ def test_summary_is_per_mode_and_clusters_by_coin(tmp_path):
     assert "CONDITIONAL" not in by_mode
 
 
-def test_batch_page_lists_reports_without_running(qapp, tmp_path):
+def test_batch_page_lists_reports_without_running(qapp, tmp_path, monkeypatch):
     from app.pages.batch import BatchPage
 
+    pool = tmp_path / "pool.csv"
+    pool.write_text("symbol,month\nBTCUSDT,2024-01\n", encoding="utf-8")
+    monkeypatch.setattr(batch, "default_pool", lambda: pool)
     _report(tmp_path)
     (tmp_path / "unfinished" / "run").mkdir(parents=True)  # 没有报告的批次不列出
     page = BatchPage(runs_dir=tmp_path)
