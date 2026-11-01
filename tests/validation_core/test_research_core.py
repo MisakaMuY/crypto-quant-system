@@ -372,11 +372,17 @@ def test_changed_config_cannot_silently_replay_old_plan():
         replay(m, p, replace(c, slippage_bps="10"), bars)
 
 
-def test_end_to_end_demo_sources_and_four_typed_artifacts(tmp_path):
+def test_end_to_end_demo_sources_and_typed_artifacts_with_stop_audit(tmp_path):
     root = tmp_path / "demo"
     assert demo(root)["status"] == "CLOSED"
     artifacts = {p.stem for p in (root / "results").iterdir()}
-    assert artifacts == {"RunManifest", "FrozenPlan", "ReplayResult", "GenerationReport"}
+    assert artifacts == {
+        "RunManifest",
+        "FrozenPlan",
+        "ReplayResult",
+        "GenerationReport",
+        "StopCostAudit",
+    }
     result = json.loads((root / "results/ReplayResult.json").read_text())
     assert len(result["slippage_sensitivity"]) == 3
     report = json.loads((root / "results/GenerationReport.json").read_text())
