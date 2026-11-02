@@ -10,6 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -60,12 +61,22 @@ class AutoTradingPage(QWidget):
         self.leverage.setValue(3)
         self.leverage.setSuffix(" 倍")
         form = QFormLayout()
-        form.addRow("投入金额", self.amount)
+        self.allocation_mode = QComboBox()
+        self.allocation_mode.addItem("原有单仓模式", 1)
+        for count in range(2, 6):
+            self.allocation_mode.addItem(f"自动分配总投入 · 最多 {count} 仓", count)
+        self.allocation_mode.setCurrentIndex(4)
+        form.addRow("资金分配", self.allocation_mode)
+        form.addRow("总投入上限（所有仓位共用）", self.amount)
         form.addRow("逐仓杠杆", self.leverage)
+        self.allocation_help = QLabel(
+            "五仓模式：每仓最多使用总投入的1/5；全部仓位共用账户1%止损风险预算。没有合格机会就空仓，不要求用满。"
+        )
+        self.allocation_help.setWordWrap(True)
         self.start_button = QPushButton("开始模拟运行")
         self.start_button.setEnabled(True)
         self.start_button.clicked.connect(self.start_service)
-        self.stop_button = QPushButton("暂停开新仓，空仓后停止")
+        self.stop_button = QPushButton("停止运行（已有仓位全部结束后停止）")
         self.stop_button.setEnabled(False)
         self.stop_button.clicked.connect(self.stop_service)
         self.resume_button = QPushButton("人工复核后恢复")
@@ -83,6 +94,14 @@ class AutoTradingPage(QWidget):
             QHeaderView.ResizeMode.ResizeToContents
         )
         self.candidates.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.positions = QTableWidget(0, 7)
+        self.positions.setHorizontalHeaderLabels(
+            ["当前持仓", "方向", "策略版本", "入场价", "止损价", "逐仓保证金", "开仓时间（UTC）"]
+        )
+        self.positions.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.positions.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
         self.check_button = QPushButton("检查公开行情连接")
         self.check_button.clicked.connect(self.check_connection)
         self.refresh_button = QPushButton("刷新历史")
@@ -99,11 +118,13 @@ class AutoTradingPage(QWidget):
         layout.addWidget(title)
         layout.addWidget(self.status)
         layout.addLayout(form)
+        layout.addWidget(self.allocation_help)
         layout.addWidget(self.start_button)
         layout.addWidget(self.stop_button)
         layout.addWidget(self.resume_button)
         layout.addWidget(self.export_button)
         layout.addWidget(self.runtime_status)
+        layout.addWidget(self.positions)
         layout.addWidget(self.candidates)
         layout.addWidget(self.check_button)
         layout.addWidget(self.refresh_button)
@@ -118,7 +139,10 @@ class AutoTradingPage(QWidget):
         self._follow_service = True
         try:
             self._service_pid = spawn_service(
-                self.env_path, Decimal(str(self.amount.value())), self.leverage.value()
+                self.env_path,
+                Decimal(str(self.amount.value())),
+                self.leverage.value(),
+                max_positions=self.allocation_mode.currentData(),
             )
             self.start_button.setEnabled(False)
             self.runtime_status.setText("正在启动本地虚拟盘，核对虚拟账本和公开行情。")
@@ -227,6 +251,15 @@ class AutoTradingPage(QWidget):
             )
             self.start_button.setEnabled(not active)
             self.stop_button.setEnabled(active)
+            self.amount.setEnabled(not active)
+            self.leverage.setEnabled(not active)
+            self.allocation_mode.setEnabled(not active)
+            if active:
+                self.amount.setValue(float(snapshot.get("investment", self.amount.value())))
+                self.leverage.setValue(snapshot.get("leverage", self.leverage.value()))
+                self.allocation_mode.setCurrentIndex(
+                    self.allocation_mode.findData(snapshot.get("max_positions", 1))
+                )
             labels = {
                 "LOCAL_PAPER_STARTING": "本地模拟正在启动",
                 "LOCAL_PAPER_SCANNING": "正在扫描合约和本地模拟信号",
@@ -246,6 +279,35 @@ class AutoTradingPage(QWidget):
                 "ONE_CYCLE_FINISHED": "已完成一轮研究模拟",
             }
             progress = snapshot.get("progress", {})
+            held = snapshot.get("virtual_positions") or (
+                [snapshot["virtual_position"]] if snapshot.get("virtual_position") else []
+            )
+            self.positions.setRowCount(len(held))
+            held_text = (
+                f"持仓 {len(held)} / {snapshot.get('max_positions', 1)}" if held else "当前空仓"
+            )
+            for index, p in enumerate(held):
+                margin = (
+                    Decimal(p["quantity"])
+                    * Decimal(p["entry_price"])
+                    * Decimal(p["contract_size"])
+                    / p["leverage"]
+                )
+                values = (
+                    p["symbol"],
+                    "做多" if p["side"] == "LONG" else "做空",
+                    p["strategy_id"] + " / " + p["strategy_version"],
+                    p["entry_price"],
+                    p["stop"],
+                    f"{margin:.4f} USDT",
+                    datetime.fromtimestamp(p["opened_at_ms"] / 1000, UTC).strftime(
+                        "%m-%d %H:%M:%S"
+                    ),
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    self.positions.setItem(index, column, item)
             reasons = {
                 "NO_ADMITTED_STRATEGY": "没有通过准入的策略",
                 "ACCOUNT_MODE_NOT_SUPPORTED": "模拟账户仍非合约模式",
@@ -254,9 +316,17 @@ class AutoTradingPage(QWidget):
                 "CIRCUIT_BREAKER": "已触发熔断，暂停新开仓",
                 "PLAN_EVALUATION_REQUIRED": "等待策略检查",
                 "CLOSED_HISTORY_UNKNOWN": "已收盘行情不完整，保持空仓",
+                "PORTFOLIO_POSITION_LIMIT": "已达持仓上限，等待已有仓位退出",
+                "ALREADY_HOLDING_CONTRACT": "已有该合约持仓，不重复开仓",
             }
             self.runtime_status.setText(
-                labels.get(status, "运行状态待核对")
+                (
+                    "状态更新已中断，以下为最后记录，请核对后台"
+                    if not active
+                    and status
+                    in {"LOCAL_PAPER_RUNNING", "LOCAL_PAPER_SCANNING", "LOCAL_PAPER_MANAGING"}
+                    else labels.get(status, "运行状态待核对")
+                )
                 + (
                     f"（{progress.get('checked', 0)}/{progress.get('total', 0)}）"
                     if progress and status in {"LOCAL_PAPER_SCANNING", "SCANNING"}
@@ -265,10 +335,18 @@ class AutoTradingPage(QWidget):
                 + "。"
                 + "；".join(reasons.get(r, "条件待核对") for r in snapshot.get("blockers", []))
                 + (
-                    f" 虚拟现金 {snapshot['virtual_cash']} USDT；"
-                    f"{'有虚拟持仓' if snapshot.get('virtual_position') else '当前空仓'}；"
+                    f" 虚拟现金 {Decimal(snapshot['virtual_cash']):.4f} USDT；"
+                    f"{held_text}；"
                     f"已平仓 {snapshot.get('local_closed_positions', 0)} 笔。"
                     if "virtual_cash" in snapshot
+                    else ""
+                )
+                + (
+                    f" 总投入上限 {snapshot['investment']} USDT，"
+                    f"已预留 {Decimal(snapshot.get('occupied_capital', '0')):.4f} USDT，"
+                    "合计止损风险预留 "
+                    f"{Decimal(snapshot.get('occupied_stop_risk', '0')):.4f} USDT。"
+                    if snapshot.get("max_positions", 1) > 1
                     else ""
                 )
             )
@@ -404,6 +482,9 @@ class AutoTradingPage(QWidget):
             return
         try:
             rows = DemoHistory(self.history_path).events(limit=200)
+            for path in sorted((self.history_path.parent / "contracts").glob("*/history.sqlite3")):
+                rows.extend(DemoHistory(path).events(limit=200))
+            rows = sorted(rows, key=lambda row: (row["known_at_ms"], row["event_id"]))[-200:]
         except (sqlite3.Error, ValueError, OSError):
             self.start_button.setEnabled(False)
             self.status.setText("交易历史暂时无法读取，请检查本机记录。自动交易保持停用。")

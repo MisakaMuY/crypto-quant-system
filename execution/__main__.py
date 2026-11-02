@@ -40,6 +40,7 @@ def main(argv=None) -> int:
     parser.add_argument("--env-file", type=Path, default=ENV_FILE)
     parser.add_argument("--investment", type=Decimal, default=Decimal("100"))
     parser.add_argument("--leverage", type=int, default=3)
+    parser.add_argument("--max-positions", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
     parser.add_argument("--output", type=Path)
@@ -102,9 +103,22 @@ def main(argv=None) -> int:
                 raise ValueError("Local paper session required; OKX execution disabled")
             store = RuntimeStore(path)
             client = public_client()
-            engine = PaperEngine(
-                client, PublicScanner(client, store), store, args.investment, args.leverage
-            )
+            settings = store.cached("paper-allocation")
+            if settings is not None:
+                from execution.paper_portfolio import PaperPortfolio
+
+                engine = PaperPortfolio(
+                    client,
+                    PublicScanner(client, store),
+                    store,
+                    Decimal(settings["investment"]),
+                    settings["leverage"],
+                    settings["max_positions"],
+                )
+            else:
+                engine = PaperEngine(
+                    client, PublicScanner(client, store), store, args.investment, args.leverage
+                )
             state = engine.manual_resume(args.note)
             store.control(pause=False)
             print(json.dumps({"kind": "LOCAL_PAPER_MANUAL_RESUME", "state": state, "ok": True}))
@@ -127,10 +141,11 @@ def main(argv=None) -> int:
         from validation_core.contracts import canonical
 
         try:
+            options = {"max_positions": args.max_positions} if args.max_positions != 1 else {}
             result = (
-                run_paper_service(args.investment, args.leverage, once=True)
+                run_paper_service(args.investment, args.leverage, once=True, **options)
                 if args.once
-                else supervise_paper_service(args.investment, args.leverage)
+                else supervise_paper_service(args.investment, args.leverage, **options)
             )
             print(canonical(result))
             return 0 if "FAILED" not in result["status"] else 1

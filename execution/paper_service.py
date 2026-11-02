@@ -48,16 +48,45 @@ def connect_paper_store():
     return store
 
 
-def run_paper_service(investment: Decimal, leverage: int, *, once=False):
+def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_positions=1):
     validate_settings(investment, leverage)
+    if type(max_positions) is not int or not 1 <= max_positions <= 5:
+        raise ValueError("Position limit must be 1..5")
     store = connect_paper_store()
     with exclusive_file(store.path.with_suffix(".service.lock")):
+        from execution.paper_portfolio import PaperPortfolio
+
         client = public_client()
         owner = uuid4().hex
 
         def now():
             return time.time_ns() // 1_000_000
 
+        prior = store.cached("paper-allocation")
+        portfolio_mode = max_positions > 1 or prior is not None
+        if portfolio_mode:
+            engine = PaperPortfolio(
+                client, PublicScanner(client, store), store, investment, leverage, max_positions
+            )
+            if engine.account()["positions"] and prior:
+                investment, leverage, max_positions = (
+                    Decimal(prior["investment"]),
+                    prior["leverage"],
+                    prior["max_positions"],
+                )
+                engine = PaperPortfolio(
+                    client, engine.scanner, store, investment, leverage, max_positions
+                )
+            store.rolling_cache(
+                "paper-allocation",
+                {
+                    "investment": str(investment),
+                    "leverage": leverage,
+                    "max_positions": max_positions,
+                },
+            )
+        else:
+            engine = PaperEngine(client, PublicScanner(client, store), store, investment, leverage)
         payload = {
             "kind": "LOCAL_PAPER_RUNTIME_V1",
             "venue": "LOCAL_PAPER",
@@ -67,6 +96,8 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False):
             "status": "LOCAL_PAPER_STARTING",
             "investment": str(investment),
             "leverage": leverage,
+            "max_positions": max_positions,
+            "allocation_mode": "AUTO_SHARED" if max_positions > 1 else "SINGLE",
             "model": MODEL,
             "orders_submitted": 0,
             "private_api_calls": 0,
@@ -76,38 +107,67 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False):
             "execution_enabled": not once,
         }
         store.begin(owner, payload)
-        engine = None
+
+        def positions():
+            return (
+                engine.account()["positions"]
+                if portfolio_mode
+                else (
+                    [engine.broker.account()["position"]]
+                    if engine.broker.account()["position"]
+                    else []
+                )
+            )
 
         def publish(progress=None):
             payload["heartbeat_ms"] = now()
             if progress:
                 payload["progress"] = progress
-            if engine is not None:
+            if portfolio_mode:
+                payload.update(engine.summary())
+            else:
                 account = engine.broker.account()
                 payload.update(
                     virtual_cash=account["cash"],
                     virtual_initial_equity=account["initial_equity"],
                     virtual_position=account["position"],
+                    virtual_positions=positions(),
+                    position_count=len(positions()),
                     controller_state=store.history.snapshot()[0],
                     local_closed_positions=len(engine.broker.closed()),
                 )
+            control = store.snapshot()
+            payload["blockers"] = ["USER_PAUSED_NEW_ENTRIES"] if control["pause_requested"] else []
+            if payload.get("circuit", {}).get("latched"):
+                payload["blockers"].append("CIRCUIT_BREAKER")
             store.publish(owner, payload)
 
-        scanner = PublicScanner(client, store, progress=publish)
-        engine = PaperEngine(client, scanner, store, investment, leverage)
+        def scan_progress(progress):
+            # Keep existing virtual positions supervised while scanning the rest
+            # of the universe; a slow public response can still cause a model gap.
+            if portfolio_mode:
+                engine.progress(progress)
+            publish(progress)
+
+        scanner = PublicScanner(client, store, progress=scan_progress)
+        engine.scanner = scanner
+        if portfolio_mode:
+            for child in engine.all_engines():
+                child.scanner = scanner
         next_scan = 0
         try:
             while True:
                 control = store.snapshot()
-                position = engine.broker.account()["position"]
-                if control["stop_requested"] and position is None:
+                if control["stop_requested"] and not positions():
                     payload["status"] = "LOCAL_PAPER_STOPPED"
                     break
+                # Manage each position independently before considering another entry.
+                if portfolio_mode:
+                    engine.tick(new_entries=False)
+                elif positions():
+                    engine.manage()
                 circuit = engine.circuit_snapshot()
                 paused = control["pause_requested"] or control["stop_requested"] or circuit.latched
-                payload["blockers"] = (
-                    ["USER_PAUSED_NEW_ENTRIES"] if control["pause_requested"] else []
-                ) + (["CIRCUIT_BREAKER"] if circuit.latched else [])
                 payload["research_strategies"] = research_versions()
                 payload["circuit"] = {
                     "latched": circuit.latched,
@@ -116,10 +176,7 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False):
                     else None,
                     "consecutive_losses": circuit.consecutive_losses,
                 }
-                if position:
-                    payload["status"] = "LOCAL_PAPER_MANAGING"
-                    engine.manage()
-                elif now() >= next_scan:
+                if now() >= next_scan and (portfolio_mode or not positions()):
                     payload["status"] = "LOCAL_PAPER_SCANNING"
                     publish()
                     universe = scanner.universe(scanner.server_time())
@@ -128,11 +185,11 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False):
                         universe, admitted=tuple(s + ":" + v for s, v in research_versions())
                     )
                     payload["scan"] = scan
-                    current_control = store.snapshot()
+                    current = store.snapshot()
                     if (
                         once
-                        or current_control["pause_requested"]
-                        or current_control["stop_requested"]
+                        or current["pause_requested"]
+                        or current["stop_requested"]
                         or circuit.latched
                     ):
                         plan_observation(
@@ -141,31 +198,27 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False):
                     else:
                         engine.cycle(scan, publish=publish)
                     payload["last_scan_at_ms"] = now()
-                    payload["status"] = "LOCAL_PAPER_RUNNING"
                     next_scan = (now() // 300_000 + 1) * 300_000 + 2000
+                    payload.pop("progress", None)
                     if once:
                         payload["status"] = "LOCAL_PAPER_ONE_SCAN_FINISHED"
                         break
                 else:
                     engine.tick(new_entries=not paused and not once)
-                    payload["status"] = "LOCAL_PAPER_RUNNING"
+                payload["status"] = "LOCAL_PAPER_RUNNING"
                 publish()
                 time.sleep(5)
         except Exception as error:
+            store.control(pause=True)
             payload.update(status="LOCAL_PAPER_DATA_UNKNOWN", error=type(error).__name__)
-            # Local virtual positions remain in the model ledger. No private
-            # order exists; a restarted worker resumes with the next public quote.
         finally:
             publish()
         return payload
 
 
-def supervise_paper_service(investment: Decimal, leverage: int):
+def supervise_paper_service(investment: Decimal, leverage: int, *, max_positions=1):
     while True:
-        result = run_paper_service(investment, leverage)
+        result = run_paper_service(investment, leverage, max_positions=max_positions)
         if result["status"] != "LOCAL_PAPER_DATA_UNKNOWN":
             return result
-        # Retry public connectivity in the same virtual account, never reset its
-        # cash/circuit. Restart pauses new entries; existing virtual exposure is
-        # reconciled conservatively when quotes return.
         time.sleep(5)

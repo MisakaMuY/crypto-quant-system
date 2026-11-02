@@ -216,6 +216,31 @@ class PaperBroker:
         no_fill = (
             remaining > 0 or direction * (average - intent.risk.entry_limit) > 0 or stop_crossed
         )
+        # A better short fill can increase notional/margin. Recheck the actual
+        # modeled fill before committing it instead of over-allocating a sleeve.
+        actual_notional = average * quantity * intent.risk.contract_size
+        actual_capital = (
+            actual_notional / intent.risk.leverage
+            + actual_notional * intent.risk.taker_fee
+            + quantity * intent.risk.estimated_funding_loss_per_contract
+        )
+        exit_stop = intent.risk.stop_price * (
+            1 - direction * intent.risk.exit_slippage_bps / 10_000
+        )
+        actual_risk = quantity * (
+            intent.risk.contract_size
+            * (abs(average - exit_stop) + (average + exit_stop) * intent.risk.taker_fee)
+            + intent.risk.estimated_funding_loss_per_contract
+        )
+        risk_cap = max(ZERO, intent.risk.equity * Decimal(".01") - intent.risk.occupied_stop_risk)
+        if intent.risk.entry_risk_cap is not None:
+            risk_cap = min(risk_cap, intent.risk.entry_risk_cap)
+        no_fill = (
+            no_fill
+            or actual_capital > intent.risk.available_margin
+            or actual_notional > intent.risk.remaining_nominal_budget
+            or actual_risk > risk_cap
+        )
         with closing(sqlite3.connect(self.store.path, timeout=5)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             account = json.loads(
@@ -401,12 +426,20 @@ class PaperBroker:
 class PaperEngine(LiveDemoEngine):
     execution_venue = "LOCAL_PAPER"
 
-    def __init__(self, client, scanner, store, investment, leverage):
+    def __init__(
+        self, client, scanner, store, investment, leverage, *, initial_equity=Decimal("1000")
+    ):
         self.clock = scanner.clock
         self.scanner, self.store = scanner, store
         self.investment, self.leverage = investment, leverage
         self.permits = {}
-        self.broker = PaperBroker(client, store, risk_snapshot=self._risk_permit, clock=self.clock)
+        self.broker = PaperBroker(
+            client,
+            store,
+            risk_snapshot=self._risk_permit,
+            clock=self.clock,
+            initial_equity=initial_equity,
+        )
         self.circuit = CircuitLedger(store.path)
         self.controller = DemoController(
             store.history,
@@ -444,6 +477,10 @@ class PaperEngine(LiveDemoEngine):
             ),
         )
 
+    def risk_capital(self):
+        cash = Decimal(self.broker.account()["cash"])
+        return cash, cash, self.investment, ZERO, None
+
     def prepare_risk(self, plan, instrument):
         if self.broker.account()["position"] is not None:
             raise ValueError("Paper account already has exposure")
@@ -459,7 +496,7 @@ class PaperEngine(LiveDemoEngine):
             raise ValueError("Funding model source unknown")
         state = self.circuit_snapshot()
         now = state.known_at_ms
-        cash = Decimal(self.broker.account()["cash"])
+        equity, available, investment, occupied, entry_cap = self.risk_capital()
         tick = number(instrument["tickSz"], positive=True)
         from decimal import ROUND_CEILING, ROUND_FLOOR
 
@@ -475,13 +512,18 @@ class PaperEngine(LiveDemoEngine):
             side=plan.decision,
             entry=entry,
             stop=stop,
-            investment=self.investment,
+            investment=investment,
             leverage=self.leverage,
             holding_ms=plan.hold_ms,
             instrument=instrument,
             balance={
                 "details": [
-                    {"ccy": "USDT", "eq": str(cash), "availEq": str(cash), "availBal": str(cash)}
+                    {
+                        "ccy": "USDT",
+                        "eq": str(equity),
+                        "availEq": str(available),
+                        "availBal": str(available),
+                    }
                 ]
             },
             fee={"takerU": str(-Decimal(MODEL["taker_fee"]))},
@@ -500,6 +542,8 @@ class PaperEngine(LiveDemoEngine):
             atomic_stop_supported=False,
             model_stop_supported=True,
             cost_basis="MODEL_ASSUMPTION",
+            occupied_stop_risk=occupied,
+            entry_risk_cap=entry_cap,
         )
         self.broker.quote(instrument["instId"].replace("-USDT-SWAP", "/USDT:USDT"))
         return request, now, self.clock()
@@ -566,6 +610,14 @@ class PaperEngine(LiveDemoEngine):
 
 
 def paper_feedback(store):
+    if store.cached("paper-allocation") is not None:
+        from execution.paper_portfolio import portfolio_feedback
+
+        return portfolio_feedback(store)
+    return single_paper_feedback(store)
+
+
+def single_paper_feedback(store):
     report = demo_research_report(store.history)
     broker_closed = []
     with closing(sqlite3.connect(store.path, timeout=5)) as db:

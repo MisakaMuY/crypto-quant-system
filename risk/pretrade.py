@@ -41,6 +41,7 @@ class PretradeRequest:
     execution_venue: str = "OKX_DEMO"
     model_stop_supported: bool = False
     cost_basis: str = "EXCHANGE_OBSERVATION"
+    entry_risk_cap: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +149,9 @@ def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
     ):
         return PretradeDecision(False, "STOP_BEYOND_LIQUIDATION")
     remaining = max(ZERO, r.equity * Decimal("0.01") - r.occupied_stop_risk)
+    if r.entry_risk_cap is not None:
+        _number(r.entry_risk_cap, "entry_risk_cap", zero_allowed=True)
+        remaining = min(remaining, r.entry_risk_cap)
     if remaining == 0:
         return PretradeDecision(False, "NO_SHARED_RISK_BUDGET")
     exit_price = r.stop_price * (1 - direction * r.exit_slippage_bps / 10_000)

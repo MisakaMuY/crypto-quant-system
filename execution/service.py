@@ -252,8 +252,10 @@ def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=Fals
         return payload
 
 
-def spawn_service(env_path: Path, investment: Decimal, leverage: int) -> int:
+def spawn_service(env_path: Path, investment: Decimal, leverage: int, *, max_positions=1) -> int:
     validate_settings(investment, leverage)
+    if type(max_positions) is not int or not 1 <= max_positions <= 5:
+        raise ValueError("Position limit must be 1..5")
     args = [
         sys.executable,
         "-m",
@@ -263,6 +265,8 @@ def spawn_service(env_path: Path, investment: Decimal, leverage: int) -> int:
         str(investment),
         "--leverage",
         str(leverage),
+        "--max-positions",
+        str(max_positions),
     ]
     flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS if os.name == "nt" else 0
     process = subprocess.Popen(
