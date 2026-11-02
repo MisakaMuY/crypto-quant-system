@@ -36,7 +36,21 @@ def check_demo(path: Path) -> dict:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="本地研究虚拟盘与公开行情检查")
-    parser.add_argument("command", choices=["check", "public-check", "run", "resume", "report"])
+    parser.add_argument(
+        "command",
+        choices=[
+            "check",
+            "public-check",
+            "run",
+            "resume",
+            "report",
+            "okx-account",
+            "okx-run",
+            "okx-resume",
+            "feedback-review",
+        ],
+    )
+    parser.add_argument("--mode", choices=["demo", "live"], default="demo")
     parser.add_argument("--env-file", type=Path, default=ENV_FILE)
     parser.add_argument("--investment", type=Decimal, default=Decimal("100"))
     parser.add_argument("--leverage", type=int, default=3)
@@ -44,7 +58,79 @@ def main(argv=None) -> int:
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--batch", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "feedback-review":
+        from execution.paper import paper_feedback
+        from execution.runtime_store import RuntimeStore
+        from execution.service import latest_history_path
+        from validation_core.contracts import canonical
+        from validation_core.failure_review import write_failure_review
+
+        if args.batch is None or args.output is None:
+            parser.error("feedback-review requires --batch and --output")
+        try:
+            args.output.mkdir(parents=True, exist_ok=False)
+            path = latest_history_path()
+            paper_path = None
+            if path is not None and "local-paper" in path.parts:
+                report = paper_feedback(RuntimeStore(path))
+                paper_path = args.output / "PaperFeedback.json"
+                paper_path.write_text(canonical(report) + "\n", encoding="utf-8")
+            result = write_failure_review(args.batch, args.output / "review", paper_path)
+            print(canonical(result))
+            return 0
+        except (OSError, ValueError, KeyError) as error:
+            print(json.dumps({"ok": False, "reason": type(error).__name__}))
+            return 1
+    if args.command == "okx-account":
+        from execution.okx_account import account_report
+
+        report = account_report(args.env_file, args.mode)
+        print(json.dumps(report, ensure_ascii=False))
+        return 0 if report["connected"] else 1
+    if args.command in {"okx-run", "okx-resume"}:
+        # Live selection is an account-view capability, never a trading switch.
+        if args.mode != "demo":
+            print(
+                json.dumps({"ok": False, "reason": "LIVE_EXECUTION_NOT_IMPLEMENTED_OR_AUTHORIZED"})
+            )
+            return 1
+        from execution.okx_account import credentials_path
+        from execution.service import connect_store, run_service
+
+        try:
+            path = credentials_path(args.env_file)
+            if args.command == "okx-run":
+                result = run_service(path, args.investment, args.leverage, once=args.once)
+                print(json.dumps({"ok": True, "status": result["status"]}))
+            else:
+                from execution.live_engine import LiveDemoEngine
+                from execution.market_scan import PublicScanner
+
+                client, store, _account = connect_store(path)
+                current = store.snapshot() or {}
+                investment = Decimal(current.get("investment", str(args.investment)))
+                leverage = current.get("leverage", args.leverage)
+                engine = LiveDemoEngine(
+                    client, PublicScanner(client, store), store, investment, leverage
+                )
+                state = engine.manual_resume(args.note)
+                store.control(pause=False)
+                print(json.dumps({"ok": True, "state": state}))
+            return 0
+        except Exception as error:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "reason": str(error)
+                        if type(error) is DemoTransportError
+                        else type(error).__name__,
+                    }
+                )
+            )
+            return 1
     if args.command == "public-check":
         from execution.paper import public_client
 

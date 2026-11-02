@@ -562,6 +562,9 @@ def run_generation(
         "files": {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in names},
     }
     (output / "BatchReceipt.json").write_text(canonical(receipt) + "\n", encoding="utf-8")
+    from validation_core.failure_review import write_failure_review
+
+    write_failure_review(output, output / "analysis")
     return {
         "output": str(output),
         "spec_hash": digest(spec),

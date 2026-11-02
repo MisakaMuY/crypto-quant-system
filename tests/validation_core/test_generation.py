@@ -71,6 +71,12 @@ def test_batch_freezes_before_data_access_and_keeps_failures_nulls_and_no_trade(
     assert report["rows"][2]["error"]["type"] == "OSError"
     assert report["rows"][1]["quality"]["funding_complete"] is False
     assert len(report["groups"]) == 3
+    review = json.loads((output / "analysis" / "FailureReview.json").read_bytes())
+    assert (
+        review["historical_cases"] == 3
+        and review["category_counts"]["DATA_OR_REPLAY_INCOMPLETE"] == 1
+    )
+    assert (output / "analysis" / "ReviewReceipt.json").is_file()
     with pytest.raises(FileExistsError):
         run_generation(tmp_path / "spec.json", output, data_api=api)
 

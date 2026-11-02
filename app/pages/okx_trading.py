@@ -1,0 +1,221 @@
+"""Exchange account view and demo controls; live execution has no route."""
+
+import json
+import sys
+import time
+from decimal import Decimal
+from pathlib import Path
+
+from PySide6.QtCore import QProcess
+from PySide6.QtWidgets import QComboBox, QLabel
+
+from app.info import explained
+from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
+from exchange.okx import ENV_FILE
+from execution.okx_account import credentials_path
+from execution.service import okx_history_path, spawn_okx_service
+
+
+class OkxTradingPage(AutoTradingPage):
+    def __init__(self, *, env_path: Path = ENV_FILE):
+        self.exchange_mode = QComboBox()
+        self.exchange_mode.addItem("欧易模拟盘 · 交易所模拟资金", "demo")
+        self.exchange_mode.addItem("欧易实盘 · 仅查询，自动下单未开放", "live")
+        self.account_read = None
+        self.venue_label = "欧易模拟盘 · 与本地虚拟盘分开"
+        super().__init__(
+            DEFAULT_HISTORY.with_name("okx-unconnected.local.sqlite3"),
+            env_path=credentials_path(env_path),
+        )
+        self._follow_service = True
+        self.layout().itemAt(0).widget().setText("欧易自动交易")
+        self.layout().insertWidget(
+            1,
+            explained(
+                self.exchange_mode,
+                "欧易账户模式",
+                "欧易模拟盘使用交易所虚拟资金，可以单独启动研究模拟服务。实盘目前只读取资金，不提供自动下单入口。两种模式使用独立凭证，不会混用本地虚拟盘记录。",
+            ),
+        )
+        self.balance_label = QLabel("尚未读取所选模式的账户。只在点击“读取所选账户资金”后查询。")
+        self.balance_label.setWordWrap(True)
+        self.layout().insertWidget(2, self.balance_label)
+        self.status.setText("欧易模拟盘订单与本地模型分开记录；实盘当前只读，不能启动自动下单。")
+        self.allocation_mode.clear()
+        self.allocation_mode.addItem("欧易执行初版 · 最多1仓", 1)
+        self.allocation_help.setText(
+            "欧易适配器当前仅支持单仓。五仓模式在本地虚拟盘验证；所选账户的可用资金仍需扣除你的投入上限及风控预留。"
+        )
+        self.runtime_status.setText("尚未启动欧易模拟账户交易。账户查询成功不等于已获策略准入。")
+        self.start_button.setText("开始欧易模拟自动交易")
+        self.start_button.setEnabled(False)
+        self.check_button.setText("读取所选账户资金")
+        self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
+        self.poll_service()
+
+    def session_path(self):
+        if hasattr(self, "exchange_mode") and self.exchange_mode.currentData() == "demo":
+            path = okx_history_path()
+            if path is None and self.account_read and self.account_read.get("connected"):
+                candidate = Path(self.account_read["history_path"])
+                path = candidate if candidate.is_file() else None
+            return path
+        return None
+
+    def refresh_history(self):
+        if self.exchange_mode.currentData() == "live":
+            self.table.setRowCount(0)
+            return
+        path = self.session_path()
+        if path is not None:
+            self.history_path = path
+        super().refresh_history()
+
+    def mode_changed_selection(self):
+        self.account_read = None
+        self.positions.setRowCount(0)
+        self.candidates.setRowCount(0)
+        self.table.setRowCount(0)
+        self.balance_label.setText("账户模式已切换，请点击“读取所选账户资金”。")
+        self.start_button.setEnabled(False)
+        self.resume_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
+        self.status.setText(
+            "实盘仅查询，自动下单未开放。"
+            if self.exchange_mode.currentData() == "live"
+            else "欧易模拟盘：尚未读取账户。"
+        )
+        self.poll_service()
+
+    def check_connection(self):
+        if self._check_process is not None:
+            return
+        mode = self.exchange_mode.currentData()
+        self.check_button.setEnabled(False)
+        self.exchange_mode.setEnabled(False)
+        process = QProcess(self)
+        self._check_process = process
+        process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
+        process.setProgram(sys.executable)
+        process.setArguments(
+            ["-m", "execution", "okx-account", "--mode", mode, "--env-file", str(self.env_path)]
+        )
+
+        def finished(*_args):
+            if self._check_process is not process:
+                return
+            try:
+                report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
+                if report.get("kind") != "OKX_ACCOUNT_READ_ONLY_V1" or report.get("mode") != mode:
+                    raise ValueError("Unexpected account report")
+                self.account_read = report
+                if report["connected"]:
+                    self.balance_label.setText(
+                        f"{'欧易模拟盘' if mode == 'demo' else '欧易实盘'}："
+                        f"USDT权益 {Decimal(report['equity_usdt']):.4f}；"
+                        f"可用 {Decimal(report['available_usdt']):.4f}。"
+                        "总投入上限由你设置，程序不会自动使用全部账户资金。"
+                    )
+                    self.status.setText(
+                        "账户已读取；启动前仍会重新核对风险、仓位、费用和保护。"
+                        if mode == "demo"
+                        else "实盘账户只读完成；没有下单权限入口。"
+                    )
+                else:
+                    hints = {
+                        "LIVE_READ_CREDENTIALS_MISSING": (
+                            "尚未配置专用实盘只读凭证，未尝试使用模拟盘凭证连接实盘。"
+                        ),
+                        "DEMO_CREDENTIALS_MISSING": "本机尚未配置欧易模拟盘凭证。",
+                        "API_PERMISSIONS_UNSAFE_OR_UNKNOWN": "账户权限不符合要求，拒绝继续。",
+                    }
+                    self.balance_label.setText(
+                        hints.get(
+                            report.get("reason"),
+                            "账户读取未完成：" + report.get("reason", "UNKNOWN"),
+                        )
+                    )
+                self.poll_service()
+            except (ValueError, UnicodeError, KeyError):
+                self.status.setText("账户查询未完成，自动下单保持停用。")
+            finally:
+                self._check_process = None
+                process.deleteLater()
+                self.check_button.setEnabled(True)
+                self.exchange_mode.setEnabled(True)
+
+        process.finished.connect(finished)
+        process.errorOccurred.connect(
+            lambda _error: (
+                finished() if process.state() == QProcess.ProcessState.NotRunning else None
+            )
+        )
+        process.start()
+
+    def poll_service(self):
+        if not hasattr(self, "start_button"):
+            return
+        mode = self.exchange_mode.currentData()
+        if mode == "live":
+            self.start_button.setEnabled(False)
+            self.resume_button.setEnabled(False)
+            self.stop_button.setEnabled(False)
+            self.runtime_status.setText(
+                "实盘自动交易未开放：需完成策略正式准入、模拟盘验收及后续实盘授权。当前仅可读取资金。"
+            )
+            return
+        super().poll_service()
+        report = self.account_read or {}
+        active = self.stop_button.isEnabled()
+        permitted = (
+            report.get("connected") is True
+            and report.get("mode") == "demo"
+            and report.get("account_mode") == "2"
+            and report.get("position_mode") == "net_mode"
+            and report.get("trade_permission") is True
+            and 0 <= time.time_ns() // 1_000_000 - report.get("observed_at_ms", 0) < 60_000
+        )
+        self.start_button.setEnabled(permitted and not active)
+        self.resume_button.setEnabled(active)
+        self.exchange_mode.setEnabled(not active and self._check_process is None)
+
+    def start_service(self):
+        if not self.start_button.isEnabled() or self.exchange_mode.currentData() != "demo":
+            return
+        report = self.account_read or {}
+        if Decimal(str(self.amount.value())) > Decimal(report.get("available_usdt", "0")):
+            self.status.setText("总投入超过所选模拟账户可用资金，请降低金额。")
+            return
+        self._follow_service = True
+        self._service_pid = spawn_okx_service(
+            self.env_path, Decimal(str(self.amount.value())), self.leverage.value()
+        )
+        self.start_button.setEnabled(False)
+        self.runtime_status.setText("正在启动欧易模拟服务，重新核对账户和风控；尚不能视为已开仓。")
+
+    def resume_service(self):
+        if self.exchange_mode.currentData() != "demo" or self._resume_process is not None:
+            return
+        process = QProcess(self)
+        self._resume_process = process
+        process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
+        process.setProgram(sys.executable)
+        process.setArguments(
+            ["-m", "execution", "okx-resume", "--mode", "demo", "--env-file", str(self.env_path)]
+        )
+
+        def finished(*_args):
+            try:
+                report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
+                self.status.setText(
+                    "已核对并恢复欧易模拟研究。"
+                    if report.get("ok")
+                    else "恢复条件未满足，保留暂停。"
+                )
+            except (ValueError, UnicodeError):
+                self.status.setText("恢复未完成，保留暂停。")
+            self._resume_process = None
+            process.deleteLater()
+
+        process.finished.connect(finished)
+        process.start()

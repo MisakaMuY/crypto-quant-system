@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.info import explained
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
 from execution.research_report import demo_research_report
@@ -66,13 +67,36 @@ class AutoTradingPage(QWidget):
         for count in range(2, 6):
             self.allocation_mode.addItem(f"自动分配总投入 · 最多 {count} 仓", count)
         self.allocation_mode.setCurrentIndex(4)
-        form.addRow("资金分配", self.allocation_mode)
-        form.addRow("总投入上限（所有仓位共用）", self.amount)
-        form.addRow("逐仓杠杆", self.leverage)
+        form.addRow(
+            "资金分配",
+            explained(
+                self.allocation_mode,
+                "资金分配",
+                "单仓只持有一个合约；自动分配最多2–5仓。所有仓位共用总投入和账户1%估算止损风险预算。不会为了凑满仓位强行交易。",
+            ),
+        )
+        form.addRow(
+            "总投入上限（所有仓位共用）",
+            explained(
+                self.amount,
+                "总投入上限",
+                "所有仓位共同使用的资金上限，不是每仓各用这一笔。五仓模式每仓最多占用1/5，实际数量由止损和费用继续缩小，未用额度保持闲置。",
+            ),
+        )
+        form.addRow(
+            "逐仓杠杆",
+            explained(
+                self.leverage,
+                "逐仓杠杆",
+                "默认3倍，允许1–100倍。杠杆越高，强平距离越近；止损必须在强平之前，否则拒绝开仓。选择高杠杆不代表必须用满仓位。",
+            ),
+        )
         self.allocation_help = QLabel(
             "五仓模式：每仓最多使用总投入的1/5；全部仓位共用账户1%止损风险预算。没有合格机会就空仓，不要求用满。"
         )
         self.allocation_help.setWordWrap(True)
+        self.model_label = QLabel("模型版本：等待后台核对；每个仓位保留开仓时的策略版本。")
+        self.model_label.setWordWrap(True)
         self.start_button = QPushButton("开始模拟运行")
         self.start_button.setEnabled(True)
         self.start_button.clicked.connect(self.start_service)
@@ -119,6 +143,7 @@ class AutoTradingPage(QWidget):
         layout.addWidget(self.status)
         layout.addLayout(form)
         layout.addWidget(self.allocation_help)
+        layout.addWidget(self.model_label)
         layout.addWidget(self.start_button)
         layout.addWidget(self.stop_button)
         layout.addWidget(self.resume_button)
@@ -134,6 +159,9 @@ class AutoTradingPage(QWidget):
         self._timer.timeout.connect(self.poll_service)
         self._timer.start(2000)
         self.poll_service()
+
+    def session_path(self):
+        return latest_history_path()
 
     def start_service(self) -> None:
         self._follow_service = True
@@ -182,7 +210,7 @@ class AutoTradingPage(QWidget):
         process.start()
 
     def export_feedback(self) -> None:
-        path = latest_history_path()
+        path = self.session_path()
         if path is None:
             self.runtime_status.setText("尚无研究模拟记录可以导出。")
             return
@@ -205,7 +233,7 @@ class AutoTradingPage(QWidget):
             self.runtime_status.setText("导出未完成，请选择一个新的文件名，避免覆盖旧报告。")
 
     def stop_service(self) -> None:
-        path = latest_history_path()
+        path = self.session_path()
         if path is None:
             return
         history = DemoHistory(path)
@@ -225,7 +253,7 @@ class AutoTradingPage(QWidget):
     def poll_service(self) -> None:
         if not self._follow_service:
             return
-        path = latest_history_path()
+        path = self.session_path()
         if path is None:
             return
         try:
@@ -233,6 +261,13 @@ class AutoTradingPage(QWidget):
             if snapshot is None:
                 return
             self.history_path = path
+            models = snapshot.get("model_deployment", {})
+            if models:
+                self.model_label.setText(
+                    "新开仓模型："
+                    + "；".join(name + " / " + entry["version"] for name, entry in models.items())
+                    + "。已有仓位沿用开仓时冻结版本。"
+                )
             status = snapshot["status"]
             active = (
                 status
@@ -279,8 +314,10 @@ class AutoTradingPage(QWidget):
                 "ONE_CYCLE_FINISHED": "已完成一轮研究模拟",
             }
             progress = snapshot.get("progress", {})
-            held = snapshot.get("virtual_positions") or (
-                [snapshot["virtual_position"]] if snapshot.get("virtual_position") else []
+            held = (
+                snapshot.get("positions")
+                or snapshot.get("virtual_positions")
+                or ([snapshot["virtual_position"]] if snapshot.get("virtual_position") else [])
             )
             self.positions.setRowCount(len(held))
             held_text = (
@@ -386,7 +423,7 @@ class AutoTradingPage(QWidget):
                     item.setToolTip(reason if column == 4 else value)
                     self.candidates.setItem(index, column, item)
             self.mode_changed.emit(
-                "本地研究模拟 · 无交易接口"
+                getattr(self, "venue_label", "本地研究模拟 · 无交易接口")
                 if active and snapshot.get("execution_enabled")
                 else "模拟观察运行中 · 未下单"
                 if active

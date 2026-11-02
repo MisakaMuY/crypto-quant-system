@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.info import explained
 from app.pages.validation import STEP_ICONS, _card, _muted
 from app.validation import batch, runner
 
@@ -134,15 +135,43 @@ class BatchPage(QWidget):
         form.addRow("候选池", pool_row)
         form.addRow("起始月份", self.first_month)
         form.addRow("结束月份", self.last_month)
-        form.addRow("数据切分", self.split)
-        form.addRow("抽多少个币", self.count)
+        form.addRow(
+            "数据切分",
+            explained(
+                self.split,
+                "数据切分",
+                "TRAIN用于研究和调整；REGRESSION重测旧窗口；VALIDATION用于独立评估，不应用它反复调参。最终考试样本不从这里运行。",
+            ),
+        )
+        form.addRow(
+            "抽多少个币",
+            explained(
+                self.count,
+                "抽币数量",
+                "是不同合格币的数量，不是案例数。当前时段的合格币可能不足；不足时会报出实际数量，不会重复币种凑数。多窗口和多模式会增加案例，但不会增加独立币数。",
+            ),
+        )
         form.addRow("每币窗口数", self.windows)
         form.addRow("模式", modes_row)
         form.addRow("盯盘时长", self.scan_hours)
         form.addRow("每笔风险（占权益）", self.risk_pct)
         form.addRow("杠杆上限（逐仓）", self.leverage)
-        form.addRow("种子", self.seed)
-        form.addRow("代数", self.generation)
+        form.addRow(
+            "种子",
+            explained(
+                self.seed,
+                "种子",
+                "随机抽签编号。输入数据、代码和其余设置相同时，同一个编号重现同一批抽样。它不代表收益或策略优劣，不应挑选成绩最好看的种子来报告。",
+            ),
+        )
+        form.addRow(
+            "代次标签",
+            explained(
+                self.generation,
+                "代次标签",
+                "这份研究批次的标签。修改数字不会自动学习或更新策略；真正迭代需要父代收据、明确改动、样本隔离和新验证记录。数字大不代表策略更好。",
+            ),
+        )
         layout.addLayout(form)
         modes_help = (
             "即时 = T 那一根判断；条件 = T 时定好触发价再等；"
@@ -166,7 +195,8 @@ class BatchPage(QWidget):
         layout.addWidget(self.form_error)
         self.step_labels: dict[str, QLabel] = {}
         for key, name in (("candidates", "生成候选窗口（按时点币池）"),
-                          ("sample", "随机抽样并冻结批次"), ("run", "批量回放")):  # fmt: skip
+                          ("sample", "随机抽样并冻结批次"), ("run", "批量回放"),
+                          ("feedback","汇总失败并登记下一轮待办")):  # fmt: skip
             label = _muted(f"{STEP_ICONS['wait']}  {name}")
             self.step_labels[key] = label
             layout.addWidget(label)
@@ -210,6 +240,7 @@ class BatchPage(QWidget):
 
     def start(self) -> None:
         b = self.batch_input()
+        self._running_input = b
         errors = batch.validate(b)
         if errors:
             self.form_error.setText("；".join(errors))
@@ -235,6 +266,17 @@ class BatchPage(QWidget):
             self._finish(ok=True)
             return
         step = self._steps[self._step_index]
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.progress.setFormat(step.title)
+        if step.key == "sample":
+            problem = batch.sampling_capacity(self._batch_dir, self._running_input.count)
+            if problem:
+                self._set_step(step, "fail")
+                self.form_error.setText(problem)
+                self._log(problem + "\n后续回放未运行。\n")
+                self._finish(ok=False)
+                return
         self._set_step(step, "run")
         self._log(f"\n== {step.title} ==\n")
         proc = QProcess(self)
@@ -263,6 +305,8 @@ class BatchPage(QWidget):
     def _on_step_finished(self, exit_code: int, _status) -> None:
         step = self._steps[self._step_index]
         if exit_code != 0:
+            self.progress.setValue(0)
+            self.progress.setFormat("步骤失败，后续未运行")
             self._set_step(step, "fail")
             self._log(f"\n{step.title}失败（退出码 {exit_code}），后续步骤未运行。\n")
             self._finish(ok=False)
@@ -289,6 +333,9 @@ class BatchPage(QWidget):
         self.step_labels[step.key].setText(f"{STEP_ICONS[state]}  {step.title}")
 
     def _log(self, text: str) -> None:
+        if self._batch_dir is not None and self._batch_dir.is_dir():
+            with (self._batch_dir / "run.log").open("a", encoding="utf-8") as stream:
+                stream.write(text)
         self.log.moveCursor(self.log.textCursor().MoveOperation.End)
         self.log.insertPlainText(text)
         self.log.ensureCursorVisible()
@@ -397,6 +444,7 @@ class BatchPage(QWidget):
                 f"强平 {s.liquidations} 次。"
             )  # fmt: skip
         lines.append("同一个币的多次检验不是独立样本，看效果以「按币平均」为准。")
+        lines.extend(batch.review_lines(batch_dir))
         self.summary.setText("\n".join(lines))
         self._fill_table()
 

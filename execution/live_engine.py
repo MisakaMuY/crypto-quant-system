@@ -10,6 +10,7 @@ from uuid import uuid4
 from execution.controller import DemoController, EntryIntent
 from execution.history import AuditEvent
 from execution.live_plans import freeze_candidate
+from execution.model_release import ModelCodeChanged, implementation_hashes
 from execution.okx_demo import OkxDemoBroker
 from execution.research_report import failure_reason
 from execution.settlement import closed_position_settlement
@@ -35,6 +36,17 @@ PLUGINS = MappingProxyType(
 )
 
 
+LOADED_IMPLEMENTATIONS = implementation_hashes(PLUGINS)
+
+
+def deployed_plugins():
+    from execution.model_release import released_plugins
+
+    if implementation_hashes(PLUGINS) != LOADED_IMPLEMENTATIONS:
+        raise ModelCodeChanged("MODEL_CODE_CHANGED_RESTART_REQUIRED")
+    return released_plugins(PLUGINS)
+
+
 def research_versions():
     policy = json.loads(RESEARCH_PATH.read_text(encoding="utf-8"))
     if (
@@ -48,10 +60,16 @@ def research_versions():
     versions = tuple(tuple(row) for row in policy["strategies"])
     if any(s not in PLUGINS or PLUGINS[s][0].spec.strategy_version != v for s, v in versions):
         raise ValueError("Unregistered research strategy")
-    return versions
+    bindings = deployed_plugins()
+    return tuple((s, bindings[s][0].spec.strategy_version) for s, _v in versions)
 
 
 def research_venue_allowed(venue):
+    if venue == "OKX_DEMO":
+        from execution.model_release import native_demo_release_ready
+
+        if not native_demo_release_ready():
+            return False
     policy = json.loads(RESEARCH_PATH.read_text(encoding="utf-8"))
     return policy.get("enabled") is True and venue in policy.get("allowed_execution_venues", [])
 
@@ -319,7 +337,7 @@ class LiveDemoEngine:
         for row in scan["rows"]:
             publish()
             for strategy, _version in research_versions():
-                factory, parameters, regime = PLUGINS[strategy]
+                factory, parameters, regime = deployed_plugins()[strategy]
                 plugin = factory()
                 if (
                     row["regime"] != regime

@@ -17,9 +17,10 @@ from uuid import uuid4
 
 from execution.admission import admitted_versions
 from execution.history import AuditEvent
-from execution.live_engine import LiveDemoEngine, research_versions
+from execution.live_engine import LiveDemoEngine, deployed_plugins, research_versions
 from execution.live_plans import plan_observation
 from execution.market_scan import PublicScanner
+from execution.model_release import model_status
 from execution.okx_demo import DemoTransportError, account_history_path, client_from_local_env
 from execution.runtime_store import RuntimeStore, exclusive_file
 from validation_core.contracts import canonical
@@ -27,6 +28,7 @@ from validation_core.contracts import canonical
 LATEST = (
     Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CryptoQuantSystem" / "demo-session.json"
 )
+OKX_LATEST = LATEST.with_name("okx-demo-session.json")
 
 
 class StopRequested(Exception):
@@ -44,10 +46,10 @@ def connect_store(env_path: Path):
             raise DemoTransportError("API_PERMISSIONS_UNSAFE_OR_UNKNOWN")
         store = RuntimeStore(account_history_path(config.get("uid")))
         # Persist only the non-secret, account-bound local path, not the UID.
-        LATEST.parent.mkdir(parents=True, exist_ok=True)
-        temporary = LATEST.with_name("demo-session-" + uuid4().hex + ".tmp")
+        OKX_LATEST.parent.mkdir(parents=True, exist_ok=True)
+        temporary = OKX_LATEST.with_name("okx-demo-session-" + uuid4().hex + ".tmp")
         temporary.write_text(json.dumps({"history_path": str(store.path)}), encoding="utf-8")
-        os.replace(temporary, LATEST)
+        os.replace(temporary, OKX_LATEST)
         return (
             client,
             store,
@@ -77,6 +79,20 @@ def latest_history_path() -> Path | None:
     return None
 
 
+def okx_history_path() -> Path | None:
+    try:
+        path = Path(json.loads(OKX_LATEST.read_text(encoding="utf-8"))["history_path"]).resolve()
+        if (
+            path.is_relative_to((LATEST.parent / "okx-demo").resolve())
+            and path.name == "history.sqlite3"
+            and path.is_file()
+        ):
+            return path
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def validate_settings(investment: Decimal, leverage: int):
     if (
         not isinstance(investment, Decimal)
@@ -86,6 +102,43 @@ def validate_settings(investment: Decimal, leverage: int):
         raise ValueError("Investment must be between 1 and 1000000 USDT")
     if type(leverage) is not int or not 1 <= leverage <= 100:
         raise ValueError("Leverage must be between 1 and 100")
+
+
+def journal_positions(history):
+    """Last confirmed demo exposure for display only, never a risk snapshot."""
+    if history.snapshot()[0] not in {"OPEN", "HALTED_WITH_EXPOSURE"}:
+        return []
+    events = history.events()
+    reservations = [e for e in events if e["event"] == "ENTRY_INTENT_RESERVED"]
+    if not reservations:
+        return []
+    reserved = reservations[-1]
+    intent = json.loads(reserved["evidence_json"])["intent"]
+    proofs = [
+        e
+        for e in events
+        if e["event"] == "EXCHANGE_STOP_CONFIRMED" and e["known_at_ms"] >= reserved["known_at_ms"]
+    ]
+    if not proofs:
+        return []
+    order = json.loads(proofs[-1]["evidence_json"])["order_observation"]
+    if order.get("average_price") is None:
+        return []
+    return [
+        {
+            "symbol": intent["symbol"],
+            "side": intent["risk"]["side"],
+            "quantity": order["filled"],
+            "entry_price": order["average_price"],
+            "contract_size": intent["risk"]["contract_size"],
+            "leverage": intent["risk"]["leverage"],
+            "strategy_id": intent["strategy_id"],
+            "strategy_version": intent["strategy_version"],
+            "stop": intent["risk"]["stop_price"],
+            "opened_at_ms": reserved["known_at_ms"],
+            "observed_at_ms": proofs[-1]["known_at_ms"],
+        }
+    ]
 
 
 def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=False) -> dict:
@@ -116,6 +169,8 @@ def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=Fals
 
         def publish(progress=None):
             payload["heartbeat_ms"] = now()
+            payload["positions"] = journal_positions(store.history)
+            payload["max_positions"] = 1
             if progress is not None:
                 payload["progress"] = progress
             store.publish(owner, payload)
@@ -138,6 +193,7 @@ def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=Fals
                 research = research_versions()
                 payload["admitted_strategies"] = versions
                 payload["research_strategies"] = research
+                payload["model_deployment"] = model_status(deployed_plugins())
                 payload["blockers"] = (
                     ["NO_ADMITTED_STRATEGY"] if not versions and not research else []
                 )
@@ -280,3 +336,32 @@ def spawn_service(env_path: Path, investment: Decimal, leverage: int, *, max_pos
         close_fds=True,
     )
     return process.pid
+
+
+def spawn_okx_service(env_path: Path, investment: Decimal, leverage: int) -> int:
+    validate_settings(investment, leverage)
+    args = [
+        sys.executable,
+        "-m",
+        "execution",
+        "okx-run",
+        "--mode",
+        "demo",
+        "--env-file",
+        str(env_path),
+        "--investment",
+        str(investment),
+        "--leverage",
+        str(leverage),
+    ]
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS if os.name == "nt" else 0
+    return subprocess.Popen(
+        args,
+        cwd=Path(__file__).resolve().parents[1],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        start_new_session=os.name != "nt",
+        close_fds=True,
+    ).pid

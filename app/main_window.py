@@ -37,10 +37,8 @@ class MainWindow(QMainWindow):
             item = QListWidgetItem(spec.title)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             self.nav.addItem(item)
-            if spec.key == "auto_trading" and env_path is not None:
-                from app.pages.auto_trading import AutoTradingPage
-
-                page = AutoTradingPage(env_path=env_path)
+            if spec.key in {"auto_trading", "okx_trading"} and env_path is not None:
+                page = spec.factory(env_path=env_path)
             else:
                 page = spec.factory()
             self.stack.addWidget(page)

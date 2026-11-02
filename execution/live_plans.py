@@ -121,11 +121,11 @@ def freeze_candidate(
 
 
 def plan_observation(scanner, store, scan, investment, leverage, *, venue="LIVE_DEMO"):
-    from execution.live_engine import PLUGINS, research_versions
+    from execution.live_engine import deployed_plugins, research_versions
 
     for row in scan["rows"]:
         for strategy, _version in research_versions():
-            factory, parameters, regime = PLUGINS[strategy]
+            factory, parameters, regime = deployed_plugins()[strategy]
             plugin = factory()
             if (
                 row["regime"] != regime

@@ -50,7 +50,7 @@ def test_steps_call_the_cli_in_order_with_frozen_settings(tmp_path):
     payload = json.loads(config.read_text(encoding="utf-8"))
     assert payload["risk_fraction"] == "0.005" and payload["exchange_leverage"] == "10"
     steps = batch.plan_steps(b, tmp_path / "b1", config, "abc")
-    assert [s.key for s in steps] == ["candidates", "sample", "run"]
+    assert [s.key for s in steps] == ["candidates", "sample", "run", "feedback"]
     assert steps[0].args[2] == "pool-candidates" and "29" in steps[0].args
     sample = steps[1].args
     assert sample[sample.index("--modes") + 1 : sample.index("--scan-hours")] == (
@@ -65,6 +65,29 @@ def test_steps_call_the_cli_in_order_with_frozen_settings(tmp_path):
 def test_progress_lines_are_parsed():
     assert batch.parse_progress("x\nPROGRESS 3/10\nPROGRESS 4/10\n") == (4, 10)
     assert batch.parse_progress("no progress here") is None
+
+
+def test_too_many_symbols_is_explained_before_launching_sampler(qapp, tmp_path, monkeypatch):
+    from app.pages.batch import BatchPage
+    from app.validation.runner import Step
+
+    monkeypatch.setattr(batch, "default_pool", lambda: None)
+    folder = tmp_path / "batch"
+    folder.mkdir()
+    (folder / "candidates.json").write_text(
+        json.dumps([{"symbol": str(i % 155)} for i in range(600)])
+    )
+    page = BatchPage(tmp_path)
+    page._batch_dir = folder
+    page._running_input = _input(tmp_path, count=200)
+    page._steps = [Step("sample", "抽样", ())]
+    page._step_index = -1
+    page.progress.setRange(0, 276)
+    page.progress.setValue(276)
+    page._next_step()
+    assert "155" in page.form_error.text() and "200" in page.form_error.text()
+    assert page.progress.value() == 0 and page._proc is None
+    assert "155" in (folder / "run.log").read_text(encoding="utf-8")
 
 
 def _report(tmp_path: Path) -> Path:

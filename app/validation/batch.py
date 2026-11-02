@@ -6,7 +6,7 @@
 import json
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -102,6 +102,9 @@ def write_config(b: BatchInput, batch_dir: Path) -> Path:
     path = batch_dir / "config.json"
     path.write_text(json.dumps(runner.config_payload(case), sort_keys=True, indent=2) + "\n",
                     encoding="utf-8")  # fmt: skip
+    (batch_dir / "BatchInput.json").write_text(
+        json.dumps(asdict(b), default=str, indent=2), encoding="utf-8"
+    )
     return path
 
 
@@ -129,6 +132,9 @@ def plan_steps(
         runner.Step("run", "批量回放",
                     (*core, "run-generation", "--spec", str(spec),
                      "--output", str(batch_dir / "run"))),
+        runner.Step("feedback", "汇总失败并登记下一轮待办",
+                    ("-m","execution","feedback-review","--batch",str(batch_dir/"run"),
+                     "--output",str(batch_dir/"feedback"))),
     ]  # fmt: skip
 
 
@@ -188,6 +194,48 @@ def summarize(rows: list[dict]) -> list[ModeSummary]:
 
 def load_report(batch_dir: Path) -> dict:
     return json.loads((batch_dir / "run" / "BatchReport.json").read_text(encoding="utf-8"))
+
+
+def sampling_capacity(batch_dir: Path, requested: int) -> str | None:
+    rows = json.loads((batch_dir / "candidates.json").read_bytes())
+    available = len({row["symbol"] for row in rows})
+    if requested > available:
+        return (
+            f"要求抽{requested}个不同币，但当前时段只有{available}个合格币。"
+            "请降低抽币数后重试；程序不会重复币种来凑数。"
+        )
+    return None
+
+
+def review_lines(batch_dir: Path) -> list[str]:
+    from hashlib import sha256
+
+    directories = [batch_dir / "feedback" / "review", batch_dir / "run" / "analysis"]
+    index = runner.REPO_ROOT / "config" / "failure_reviews.local.json"
+    batch_receipt = batch_dir / "run" / "BatchReceipt.json"
+    if index.is_file() and batch_receipt.is_file():
+        registered = json.loads(index.read_bytes()).get(
+            sha256(batch_receipt.read_bytes()).hexdigest()
+        )
+        if registered:
+            directories.append(Path(registered))
+    for directory in directories:
+        path = directory / "FailureReview.json"
+        receipt = directory / "ReviewReceipt.json"
+        if path.is_file() and receipt.is_file():
+            reference = json.loads(receipt.read_bytes())
+            if sha256(path.read_bytes()).hexdigest() != reference["files"][path.name]:
+                return ["失败复盘摘要校验未通过，请核对原档。"]
+            report = json.loads(path.read_bytes())
+            return [
+                "失败与下一轮待办已自动整理：",
+                *[
+                    "· " + task["reason"] + "（" + task["state"] + "）"
+                    for task in report["iteration_tasks"]
+                ],
+                "代次标签不等于策略升级；没有自动改参数或授予交易准入。",
+            ]
+    return ["这份旧批次尚无自动失败复盘；新批次结束后会自动生成分类与迭代待办。"]
 
 
 DECISIONS = {"LONG": "做多", "SHORT": "做空", "NO_TRADE": "不交易"}

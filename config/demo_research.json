@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "enabled": true,
-  "allowed_execution_venues": ["LOCAL_PAPER"],
+  "allowed_execution_venues": ["LOCAL_PAPER", "OKX_DEMO"],
   "purpose": "RESEARCH_DEMO_NOT_FORMAL_ADMISSION",
   "strategies": [
     ["P01_DUAL_5M", "1.0.0"],

@@ -43,6 +43,8 @@ def demo_research_report(history) -> dict:
             "BROKER_PROTOCOL_ERROR",
             "ORDER_UNKNOWN",
             "EXPOSURE_UNRESOLVED",
+            "ENTRY_NOT_FILLED",
+            "LOCAL_PAPER_EXIT_DATA_UNKNOWN",
         }:
             failures[event["reason"]] += 1
         if event["event"] == "LIVE_RESEARCH_PLAN":

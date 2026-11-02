@@ -255,6 +255,12 @@ def main() -> int:
     generation.add_argument("--store-dir", type=Path)
     generation.add_argument("--recovery-manifest", type=Path)
     generation.add_argument("--previous", type=Path)
+    review = commands.add_parser(
+        "review-batch", help="Summarize receipt-verified failures without modifying old runs"
+    )
+    review.add_argument("--previous", type=Path, required=True)
+    review.add_argument("--output", type=Path, required=True)
+    review.add_argument("--paper-feedback", type=Path)
     sample_generation = commands.add_parser("sample-generation", help="Seeded paired-mode jobs")
     for name in ("candidates", "config", "cost-profile", "output"):
         sample_generation.add_argument(f"--{name}", type=Path, required=True)
@@ -328,6 +334,10 @@ def main() -> int:
     try:
         if args.command == "demo":
             result = demo(args.output)
+        elif args.command == "review-batch":
+            from validation_core.failure_review import write_failure_review
+
+            result = write_failure_review(args.previous, args.output, args.paper_feedback)
         elif args.command == "prepare-local":
             from validation_core.costs import DEFAULT_COST_PROFILE, VenueCostProfile
             from validation_core.local_data import case_request_from_dict, prepare_local_case

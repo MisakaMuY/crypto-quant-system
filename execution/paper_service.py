@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
-from execution.live_engine import research_versions
+from execution.live_engine import deployed_plugins, research_versions
 from execution.live_plans import plan_observation
 from execution.market_scan import PublicScanner
+from execution.model_release import model_status
 from execution.paper import MODEL, PaperEngine, public_client
 from execution.runtime_store import RuntimeStore, exclusive_file
 from execution.service import LATEST, latest_history_path, validate_settings
@@ -169,6 +170,7 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_pos
                 circuit = engine.circuit_snapshot()
                 paused = control["pause_requested"] or control["stop_requested"] or circuit.latched
                 payload["research_strategies"] = research_versions()
+                payload["model_deployment"] = model_status(deployed_plugins())
                 payload["circuit"] = {
                     "latched": circuit.latched,
                     "daily_loss_fraction": str(circuit.daily_loss_fraction)
