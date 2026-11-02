@@ -5,6 +5,7 @@ account. Root cash + all deltas is authoritative. Kernel service/portfolio locks
 serialize decisions and recovery; SQLite commits retain fills across a crash.
 """
 
+from contextlib import contextmanager
 from decimal import Decimal
 
 from execution.paper import PaperEngine, single_paper_feedback
@@ -104,6 +105,17 @@ class PaperPortfolio:
             self.engines[symbol] = ContractEngine(self, child)
         self.last_manage = 0
         self._managing = False
+        self._in_work = False
+        self.last_trigger_check = 0
+
+    @contextmanager
+    def _work(self):
+        with exclusive_file(self.store.path.with_suffix(".portfolio.lock")):
+            self._in_work = True
+            try:
+                yield
+            finally:
+                self._in_work = False
 
     def engine(self, symbol):
         if symbol not in self.engines:
@@ -191,15 +203,36 @@ class PaperPortfolio:
             raise ValueError("Portfolio management incomplete: " + ",".join(errors))
 
     def progress(self, _progress=None):
-        if not self._managing and self.clock() - self.last_manage >= 5000:
-            self.manage()
+        if not self._in_work and not self._managing and self.clock() - self.last_manage >= 5000:
+            self.tick(new_entries=True)
+
+    def _check_armed(self):
+        if self.clock() - self.last_trigger_check < 5000:
+            return
+        self.last_trigger_check = self.clock()
+        control = self.store.snapshot()
+        if control and (control["pause_requested"] or control["stop_requested"]):
+            return
+        if (
+            len(self.account()["positions"]) >= self.max_positions
+            or self.circuit_snapshot().latched
+        ):
+            return
+        for engine in self.engines.values():
+            if engine.broker.account()["position"]:
+                continue
+            plans = (engine.store.cached("live-armed") or {}).get("plans", {})
+            if any(p["state"] == "ARMED" for p in plans.values()):
+                engine.tick(new_entries=True)
 
     def cycle(self, scan, publish=lambda: None):
-        with exclusive_file(self.store.path.with_suffix(".portfolio.lock")):
+        with self._work():
             self.manage()
             for row in scan["rows"]:
                 publish()
-                self.progress()
+                if self.clock() - self.last_manage >= 5000:
+                    self.manage()
+                self._check_armed()
                 control = self.store.snapshot()
                 if control and (control["pause_requested"] or control["stop_requested"]):
                     break
@@ -216,15 +249,12 @@ class PaperPortfolio:
         return "PORTFOLIO_RUNNING"
 
     def tick(self, *, new_entries=True):
-        with exclusive_file(self.store.path.with_suffix(".portfolio.lock")):
+        with self._work():
             self.manage()
             # Pending conditional plans do not pre-reserve cash. Their triggered
             # submissions must pass the same fresh shared risk/capital gate.
             if new_entries and not self.circuit_snapshot().latched:
-                for engine in self.engines.values():
-                    self.progress()
-                    if not engine.broker.account()["position"]:
-                        engine.tick(new_entries=True)
+                self._check_armed()
         return "PORTFOLIO_RUNNING"
 
     def manual_resume(self, note):

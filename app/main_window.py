@@ -62,7 +62,13 @@ class MainWindow(QMainWindow):
         for index in range(self.stack.count()):
             page = self.stack.widget(index)
             if hasattr(page, "mode_changed"):
-                page.mode_changed.connect(self.mode_label.setText)
+                page.mode_changed.connect(
+                    lambda text, page_index=index: (
+                        self.mode_label.setText(text)
+                        if self.stack.currentIndex() == page_index
+                        else None
+                    )
+                )
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()

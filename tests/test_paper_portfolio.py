@@ -151,3 +151,19 @@ def test_allocations_do_not_allow_duplicate_contracts_or_ignore_reserved_costs(t
     assert limited.investment == 0
     with pytest.raises(ValueError, match="1..5"):
         PaperPortfolio(client, p.scanner, store, D(100), 3, 6)
+
+
+def test_long_public_scan_checks_pending_triggers_before_whole_scan_finishes(tmp_path, monkeypatch):
+    p, client, store, now, scan = portfolio(tmp_path)
+    engine = p.engine("BTC/USDT:USDT")
+    engine.store.rolling_cache("live-armed", {"plans": {"pending": {"state": "ARMED"}}})
+    calls = []
+    monkeypatch.setattr(engine, "tick", lambda **kwargs: calls.append(kwargs["new_entries"]))
+    # No new cycle() call: progress from a lengthy public history fetch must
+    # still drive the previously frozen conditional plan.
+    p.progress({"phase": "STRATEGY_HISTORY"})
+    assert calls == [True]
+    store.control(pause=True)
+    now[0] += 5000
+    p.progress({"phase": "STRATEGY_HISTORY"})
+    assert calls == [True]

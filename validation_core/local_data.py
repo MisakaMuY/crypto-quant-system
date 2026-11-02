@@ -30,7 +30,7 @@ from validation_core.replay import FundingEvent, SimulationConfig
 
 INTERVAL_MS = 300_000
 AVAILABILITY_MODEL = "BAR_CLOSE_ASSUMED"
-BRIDGE_VERSION = "0.3.0"
+BRIDGE_VERSION = "0.4.0"
 LIMITATIONS = (
     "HISTORICAL_BAR_AVAILABILITY_ASSUMED_AT_CLOSE",
     "UPSTREAM_FLOAT64_PRECISION_NOT_RECOVERABLE",
@@ -44,6 +44,17 @@ LIMITATIONS = (
 
 def profile_limitations(profile: VenueCostProfile) -> tuple[str, ...]:
     base = LIMITATIONS
+    if profile.market_data_venue == "OKX":
+        base = tuple(
+            x
+            for x in base
+            if x
+            not in {
+                "UPSTREAM_FLOAT64_PRECISION_NOT_RECOVERABLE",
+                "RAW_ARCHIVE_PROVENANCE_NOT_EXPOSED_BY_DATA_API",
+            }
+        )
+        base += ("OKX_PUBLIC_ARCHIVE_VERIFIED_CURRENT_RULES_NOT_HISTORICAL_RULES",)
     if profile.funding_mode == "EXPLICIT_EVENTS":
         base = tuple(x for x in base if x != "FUNDING_SETTLEMENT_MARK_UNAVAILABLE")
     return (*base, *profile.labels())
@@ -220,6 +231,13 @@ def prepare_local_case(
     )
     if data_api is None:
         import data as data_api
+    source_venue = getattr(data_api, "source_venue", "BINANCE_USDM")
+    if cost_profile.market_data_venue != source_venue:
+        raise ValueError(
+            "Cost profile must match actual data source; do not relabel Binance as OKX"
+        )
+    if source_venue == "OKX" and getattr(data_api, "source_receipt", {}).get("venue") != "OKX":
+        raise ValueError("Verified OKX source receipt required")
 
     f, t, e = request.front_start_ms, request.decision_at_ms, request.evaluation_end_ms
     step = request.interval_ms
@@ -266,8 +284,10 @@ def prepare_local_case(
         "limitations": profile_limitations(cost_profile),
         "cost_profile": json.loads(canonical(cost_profile)),
         "explicit_funding_input_events": len(funding_events or ()),
-        "raw_funding_observations_venue": "BINANCE_USDM",
+        "raw_funding_observations_venue": source_venue,
     }
+    if source_venue == "OKX":
+        quality["source_archive_receipt"] = data_api.source_receipt
     receipt = {
         "bridge_version": BRIDGE_VERSION,
         "manifest_hash": digest(manifest),
@@ -303,7 +323,7 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
     }
     version = receipt.get("bridge_version")
     profile = None
-    if version in {"0.2.0", BRIDGE_VERSION}:
+    if version in {"0.2.0", "0.3.0", BRIDGE_VERSION}:
         name = "CostProfile.json"
         profile_raw = (case / name).read_bytes()
         if hashlib.sha256(profile_raw).hexdigest() != receipt["files"].get(name):
@@ -316,11 +336,16 @@ def local_plan_inputs(case: Path) -> tuple[RunManifest, tuple[Bar, ...], bytes]:
             names.add("funding.json")
         if receipt["quality"].get("cost_profile") != values:
             raise ValueError("Cost profile labels do not match the input archive")
-        if receipt["quality"].get("raw_funding_observations_venue") != "BINANCE_USDM":
+        if receipt["quality"].get("raw_funding_observations_venue") != profile.market_data_venue:
             raise ValueError("Do not relabel the raw funding observations")
+        if profile.market_data_venue == "OKX" and (
+            version != BRIDGE_VERSION
+            or receipt["quality"].get("source_archive_receipt", {}).get("venue") != "OKX"
+        ):
+            raise ValueError("Verified OKX source archive required")
     if (
         set(receipt) != {"bridge_version", "manifest_hash", "quality", "files"}
-        or version not in {"0.1.0", "0.2.0", BRIDGE_VERSION}
+        or version not in {"0.1.0", "0.2.0", "0.3.0", BRIDGE_VERSION}
         or set(receipt["files"]) != names
         or receipt["quality"]["funding_complete"] is not False
         or tuple(receipt["quality"]["limitations"])

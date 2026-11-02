@@ -172,7 +172,7 @@ def test_cadence_or_empty_events_cannot_infer_complete_funding(tmp_path, inputs)
 @pytest.mark.parametrize(
     "change",
     [
-        {"market_data_venue": "OKX"},
+        {"market_data_venue": "UNKNOWN"},
         {"funding_interval_ms": 0},
         {"funding_interval_ms": True},
         {"funding_mode": "ASSUME_ZERO"},

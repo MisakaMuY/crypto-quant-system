@@ -164,7 +164,11 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_pos
                     break
                 # Manage each position independently before considering another entry.
                 if portfolio_mode:
-                    engine.tick(new_entries=False)
+                    engine.tick(
+                        new_entries=not once
+                        and not control["pause_requested"]
+                        and not control["stop_requested"]
+                    )
                 elif positions():
                     engine.manage()
                 circuit = engine.circuit_snapshot()

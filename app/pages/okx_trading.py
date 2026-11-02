@@ -176,6 +176,12 @@ class OkxTradingPage(AutoTradingPage):
             and 0 <= time.time_ns() // 1_000_000 - report.get("observed_at_ms", 0) < 60_000
         )
         self.start_button.setEnabled(permitted and not active)
+        if (
+            report.get("connected")
+            and not active
+            and time.time_ns() // 1_000_000 - report.get("observed_at_ms", 0) >= 60_000
+        ):
+            self.status.setText("账户信息已超过1分钟，请重新读取后再启动；启动时仍会独立复核风控。")
         self.resume_button.setEnabled(active)
         self.exchange_mode.setEnabled(not active and self._check_process is None)
 

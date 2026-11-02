@@ -232,6 +232,7 @@ def main() -> int:
     local_prepare.add_argument("--store-dir", type=Path)
     local_prepare.add_argument("--cost-profile", type=Path)
     local_prepare.add_argument("--funding-events", type=Path)
+    local_prepare.add_argument("--okx-archive", type=Path)
     local_plan = commands.add_parser(
         "plan-local-p01", aliases=["plan-local-strategy"], help="Freeze a registered local strategy"
     )
@@ -339,13 +340,23 @@ def main() -> int:
 
             result = write_failure_review(args.previous, args.output, args.paper_feedback)
         elif args.command == "prepare-local":
-            from validation_core.costs import DEFAULT_COST_PROFILE, VenueCostProfile
+            from validation_core.costs import (
+                DEFAULT_COST_PROFILE,
+                OKX_COST_PROFILE,
+                VenueCostProfile,
+            )
             from validation_core.local_data import case_request_from_dict, prepare_local_case
 
             values = json.loads(args.request.read_text(encoding="utf-8"))
             config_values = json.loads(args.config.read_text(encoding="utf-8"))
             checked_keys(SimulationConfig, config_values)
             profile = DEFAULT_COST_PROFILE
+            data_api = None
+            if args.okx_archive is not None:
+                from data.okx_history import ArchiveReader
+
+                data_api = ArchiveReader(args.okx_archive)
+                profile = OKX_COST_PROFILE
             if args.cost_profile is not None:
                 profile_values = json.loads(args.cost_profile.read_text(encoding="utf-8"))
                 checked_keys(VenueCostProfile, profile_values)
@@ -363,6 +374,7 @@ def main() -> int:
                 SimulationConfig(**config_values),
                 args.output,
                 args.store_dir,
+                data_api=data_api,
                 cost_profile=profile,
                 funding_events=funding_events,
             )

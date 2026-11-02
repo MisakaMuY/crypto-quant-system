@@ -23,9 +23,9 @@ class VenueCostProfile:
     def __post_init__(self) -> None:
         for name in ("profile_id", "fee_source_uri", "funding_source_uri"):
             required(getattr(self, name))
-        # This bridge currently reads Claude's Binance UM adapter only.
-        if self.market_data_venue != "BINANCE_USDM":
-            raise ValueError("The local data API is Binance UM; do not relabel it as OKX")
+        # prepare_local_case separately verifies the actual data adapter venue.
+        if self.market_data_venue not in {"BINANCE_USDM", "OKX"}:
+            raise ValueError("Unknown historical market venue")
         if self.execution_venue not in {"OKX", "BINANCE_USDM"}:
             raise ValueError("Unknown target venue")
         if any(
@@ -64,6 +64,17 @@ DEFAULT_COST_PROFILE = VenueCostProfile(
     "UNPRICED",
     "BINANCE_USDM",
     "data-api://binance_um/funding",
+    None,
+)
+OKX_COST_PROFILE = VenueCostProfile(
+    "okx-public-history-research-unverified-costs-v1",
+    "OKX",
+    "OKX",
+    "UNVERIFIED",
+    "assumption://SimulationConfig/taker_fee",
+    "UNPRICED",
+    "OKX",
+    "https://www.okx.com/docs-v5/en/#public-data-rest-api-get-funding-rate-history",
     None,
 )
 

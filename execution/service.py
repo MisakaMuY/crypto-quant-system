@@ -324,17 +324,41 @@ def spawn_service(env_path: Path, investment: Decimal, leverage: int, *, max_pos
         "--max-positions",
         str(max_positions),
     ]
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS if os.name == "nt" else 0
-    process = subprocess.Popen(
-        args,
-        cwd=Path(__file__).resolve().parents[1],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=flags,
-        start_new_session=os.name != "nt",
-        close_fds=True,
-    )
+    return spawn_detached(args)
+
+
+def spawn_detached(args):
+    from datetime import UTC, datetime
+
+    folder = LATEST.parent / "service-logs"
+    folder.mkdir(parents=True, exist_ok=True)
+    log = folder / (datetime.now(UTC).strftime("%Y%m%dT%H%M%S") + "-" + uuid4().hex[:8] + ".log")
+    flags = 0
+    if os.name == "nt":
+        flags = (
+            subprocess.CREATE_NO_WINDOW
+            | subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        )
+    options = {
+        "cwd": Path(__file__).resolve().parents[1],
+        "stdin": subprocess.DEVNULL,
+        "creationflags": flags,
+        "start_new_session": os.name != "nt",
+        "close_fds": True,
+    }
+    with log.open("xb") as stream:
+        try:
+            process = subprocess.Popen(args, stdout=stream, stderr=stream, **options)
+        except OSError as error:
+            if os.name != "nt" or getattr(error, "winerror", None) != 5:
+                raise
+            # Some Windows job policies disallow breakaway. Retain a durable
+            # diagnostic instead of claiming a hidden child will outlive its host.
+            stream.write(b"HOST_JOB_BREAKAWAY_UNAVAILABLE\n")
+            stream.flush()
+            options["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+            process = subprocess.Popen(args, stdout=stream, stderr=stream, **options)
     return process.pid
 
 
@@ -354,14 +378,4 @@ def spawn_okx_service(env_path: Path, investment: Decimal, leverage: int) -> int
         "--leverage",
         str(leverage),
     ]
-    flags = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS if os.name == "nt" else 0
-    return subprocess.Popen(
-        args,
-        cwd=Path(__file__).resolve().parents[1],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=flags,
-        start_new_session=os.name != "nt",
-        close_fds=True,
-    ).pid
+    return spawn_detached(args)
