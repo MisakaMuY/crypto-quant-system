@@ -281,6 +281,7 @@ def main() -> int:
         choices=["IMMEDIATE", "CONDITIONAL", "SCAN"],
     )  # fmt: skip
     sample_generation.add_argument("--scan-hours", type=int, help="SCAN watch length (frozen)")
+    sample_generation.add_argument("--observed-sources", type=Path)
     h1 = commands.add_parser(
         "prepare-h1-iteration", help="Freeze the next paired H1 TRAIN generation"
     )
@@ -438,8 +439,18 @@ def main() -> int:
         elif args.command == "sample-generation":
             from validation_core.generation import read_json, sample_generation
 
+            candidates = read_json(args.candidates)
+            isolation = None
+            if args.output.exists():
+                raise ValueError("Frozen specification already exists")
+            if args.observed_sources is not None:
+                from research.evidence import isolate_candidates
+
+                candidates, isolation = isolate_candidates(
+                    candidates, read_json(args.observed_sources)
+                )
             spec = sample_generation(
-                read_json(args.candidates),
+                candidates,
                 args.count,
                 args.seed,
                 args.generation,
@@ -452,6 +463,12 @@ def main() -> int:
                 args.scan_hours * 3_600_000 if args.scan_hours is not None else None,
                 tuple(args.strategies),
             )
+            if isolation is not None:
+                spec["changes"].append("Observed sample exclusion receipt: " + digest(isolation))
+                with (args.output.parent / "SamplingIsolation.json").open(
+                    "x", encoding="utf-8"
+                ) as stream:
+                    stream.write(canonical(isolation) + "\n")
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")
             result = {

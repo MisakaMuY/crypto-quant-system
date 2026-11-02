@@ -114,6 +114,9 @@ def plan_steps(
     core = ("-m", "validation_core")
     candidates, spec = batch_dir / "candidates.json", batch_dir / "spec.json"
     scan = ("--scan-hours", str(b.scan_hours)) if "SCAN" in b.modes else ()
+    from research.evidence import REGISTRY
+
+    isolation = ("--observed-sources", str(REGISTRY)) if REGISTRY.is_file() else ()
     return [
         runner.Step("candidates", "生成候选窗口（按时点币池）",
                     (*core, "pool-candidates", "--pool", str(b.pool),
@@ -128,7 +131,7 @@ def plan_steps(
                      "--universe-source", b.pool.stem, "--config", str(config),
                      "--cost-profile", str(runner.COST_PROFILE),
                      "--windows-per-symbol", str(b.windows_per_symbol),
-                     "--modes", *b.modes, *scan, "--output", str(spec))),
+                     "--modes", *b.modes, *scan, *isolation, "--output", str(spec))),
         runner.Step("run", "批量回放",
                     (*core, "run-generation", "--spec", str(spec),
                      "--output", str(batch_dir / "run"))),
@@ -150,6 +153,30 @@ def list_batches(root: Path) -> list[Path]:
     done = [p for p in root.iterdir() if (p / "run" / "BatchReport.json").exists()]
     return sorted(done, key=lambda p: (p / "run" / "BatchReport.json").stat().st_mtime,
                   reverse=True)  # fmt: skip
+
+
+def list_attempts(root: Path) -> list[Path]:
+    """Preserve visibility of rejected, interrupted and completed attempts alike."""
+    if not root.is_dir():
+        return []
+    paths = [
+        p
+        for p in root.iterdir()
+        if p.is_dir()
+        and any(
+            (p / name).is_file()
+            for name in ("BatchInput.json", "config.json", "run/BatchReport.json")
+        )
+    ]
+    return sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def attempt_status(root: Path) -> str:
+    path = root / "AttemptState.json"
+    try:
+        return json.loads(path.read_bytes())["status"]
+    except (OSError, ValueError, KeyError):
+        return "COMPLETE" if (root / "run/BatchReport.json").is_file() else "INCOMPLETE"
 
 
 @dataclass

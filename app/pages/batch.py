@@ -1,8 +1,9 @@
-"""「历史回溯」页面：列出系统随机挑的币和时间点、策略的判断和结果；也可以再跑一批。
+"""「历史回溯」页面：保留抽样、失败、完成的尝试与完整历史结果。
 
 只调用命令行（python -m validation_core），只读取 BatchReport.json。
 """
 
+import json
 from decimal import Decimal
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 from app.info import explained
 from app.pages.validation import STEP_ICONS, _card, _muted
 from app.validation import batch, runner
+from research.baseline import load_baseline
 
 NOTICE = (
     "批量结果只用于研究和找问题，不是策略准入证据（AGENTS.md 第 6 节）。"
@@ -127,11 +129,19 @@ class BatchPage(QWidget):
         self.seed.setRange(0, 2_000_000_000)
         self.seed.setValue(7)
         self.generation = QSpinBox()
-        self.generation.setRange(0, 999)
+        self.generation.setRange(0, 2_147_483_647)
         self.generation.setValue(1)
 
         form = QFormLayout()
         form.setSpacing(8)
+        try:
+            baseline = load_baseline()
+            model_text = f"量策 {baseline['baseline_id']} · {baseline['version']}（研究基线）"
+        except (OSError, ValueError, KeyError):
+            model_text = "研究基线尚未通过文件核验"
+        self.baseline_label = QLabel(model_text)
+        self.baseline_label.setWordWrap(True)
+        form.addRow("当前研究版本", self.baseline_label)
         form.addRow("候选池", pool_row)
         form.addRow("起始月份", self.first_month)
         form.addRow("结束月份", self.last_month)
@@ -165,10 +175,10 @@ class BatchPage(QWidget):
             ),
         )
         form.addRow(
-            "代次标签",
+            "批次标签",
             explained(
                 self.generation,
-                "代次标签",
+                "批次标签与模型代次",
                 "这份研究批次的标签。修改数字不会自动学习或更新策略；真正迭代需要父代收据、明确改动、样本隔离和新验证记录。数字大不代表策略更好。",
             ),
         )
@@ -320,14 +330,33 @@ class BatchPage(QWidget):
             self._proc.kill()
             self._proc.waitForFinished(3000)
             self._set_step(self._steps[self._step_index], "fail")
-            self._log("\n已取消。未完成的批次没有最终报告，不会出现在结果列表里。\n")
+            self._log("\n已取消。未完成的批次没有最终报告，配置和日志保留在回验历史中。\n")
         self._finish(ok=False)
 
     def _finish(self, ok: bool) -> None:
         self._proc = None
+        if self._batch_dir and (self._batch_dir / "run/BatchReceipt.json").is_file():
+            from research.evidence import register_batch
+
+            try:
+                register_batch(self._batch_dir / "run")
+            except (OSError, ValueError, KeyError):
+                self._log("\n本次收据未能加入样本隔离登记，后续迭代前需要修复登记。\n")
+        if self._batch_dir and self._batch_dir.is_dir():
+            (self._batch_dir / "AttemptState.json").write_text(
+                json.dumps(
+                    {
+                        "status": "COMPLETE" if ok else "INTERRUPTED_OR_FAILED",
+                        "last_step": self._steps[self._step_index].key
+                        if self._step_index >= 0
+                        else None,
+                    }
+                ),
+                encoding="utf-8",
+            )
         self.start_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
-        self.reload_batches(select=self._batch_dir if ok else None)
+        self.reload_batches(select=self._batch_dir)
 
     def _set_step(self, step: runner.Step, state: str) -> None:
         self.step_labels[step.key].setText(f"{STEP_ICONS[state]}  {step.title}")
@@ -391,11 +420,18 @@ class BatchPage(QWidget):
         return card
 
     def reload_batches(self, select: Path | None = None) -> None:
-        paths = batch.list_batches(self._runs_dir)
+        paths = batch.list_attempts(self._runs_dir)
         self.batches.blockSignals(True)
         self.batches.clear()
         for p in paths:
-            self.batches.addItem(p.name, str(p))
+            labels = {
+                "COMPLETE": "有回放报告",
+                "INTERRUPTED_OR_FAILED": "失败/中断",
+                "INCOMPLETE": "未完成",
+            }
+            self.batches.addItem(
+                p.name + " · " + labels.get(batch.attempt_status(p), "运行记录"), str(p)
+            )
         self.batches.blockSignals(False)
         index = 0
         if select is not None and str(select) in [str(p) for p in paths]:
@@ -416,11 +452,17 @@ class BatchPage(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
 
     def show_batch(self, batch_dir: Path | None) -> None:
-        self.report = batch.load_report(batch_dir) if batch_dir else None
+        self.report = (
+            batch.load_report(batch_dir)
+            if batch_dir and (batch_dir / "run/BatchReport.json").is_file()
+            else None
+        )
         if self.report is None:
             self.cases = []
             self.summary.setText(
-                "还没有跑完的回溯批次。左边设置好后点「开始批量回测」，跑完会列在这里。"
+                "该次回验未生成完整报告。抽样、配置和日志仍保留，可打开文件夹查看；不能计为一次已完成的策略验证。"
+                if batch_dir
+                else "尚无回验记录。成功、失败和中断的尝试都会保留在此列表。"
             )
             self._fill_table()
             return
@@ -430,7 +472,7 @@ class BatchPage(QWidget):
         errors = sum(r["status"] == "ERROR" for r in rows)
         lines = [
             f"共检验 {len(rows)} 次，涉及 {symbols} 个币"
-            f"（第 {self.report['generation']} 代，出错 {errors} 次）。"
+            f"（批次标签 {self.report['generation']}，出错 {errors} 次；该标签不是模型代次）。"
         ]
         for s in batch.summarize(rows):
             name = batch.MODES[s.mode]

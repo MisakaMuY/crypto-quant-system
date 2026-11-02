@@ -122,6 +122,9 @@ class PaperPortfolio:
             path = self.store.path.parent / "contracts" / digest(symbol)[:24] / "history.sqlite3"
             child = RuntimeStore(path)
             child.cache("portfolio-symbol", {"symbol": symbol})
+            track = self.store.cached("research-track")
+            if track:
+                child.rolling_cache("research-track", track)
             self.engines[symbol] = ContractEngine(self, child)
         return self.engines[symbol]
 

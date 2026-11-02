@@ -113,6 +113,9 @@ def account_report(path: Path, mode: str, *, factory=account_client):
             connected=True,
             equity_usdt=str(equity),
             available_usdt=str(available),
+            unrealized_pnl_usdt=(
+                str(amount(rows[0]["upl"])) if rows[0].get("upl") not in (None, "") else None
+            ),
             account_mode=config.get("acctLv"),
             position_mode=config.get("posMode"),
             trade_permission="trade" in permissions,
@@ -120,6 +123,7 @@ def account_report(path: Path, mode: str, *, factory=account_client):
         )
         if mode == "demo":
             report["history_path"] = str(account_history_path(config.get("uid")))
+        report["observed_at_ms"] = time.time_ns() // 1_000_000
         report["reason"] = (
             "DEMO_READ_COMPLETE" if mode == "demo" else "LIVE_READ_ONLY_EXECUTION_LOCKED"
         )

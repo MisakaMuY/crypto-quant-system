@@ -141,8 +141,14 @@ def journal_positions(history):
     ]
 
 
-def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=False) -> dict:
+def run_service(
+    env_path: Path, investment: Decimal, leverage: int, *, once=False, universe_mode="NORMAL"
+) -> dict:
     validate_settings(investment, leverage)
+    from research.universe_modes import MODES, select_universe
+
+    if universe_mode not in MODES:
+        raise ValueError("Unknown universe mode")
     client, store, account = connect_store(env_path)
     owner = uuid4().hex
 
@@ -218,8 +224,10 @@ def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=Fals
                     payload["blockers"].append("USER_PAUSED_NEW_ENTRIES")
                 payload["status"] = "SCANNING"
                 publish()
-                universe = scanner.universe(scanner.server_time())
+                universe = select_universe(scanner.universe(scanner.server_time()), universe_mode)
                 payload["universe"] = universe
+                payload["universe_mode"] = universe_mode
+                payload["research_track"] = MODES[universe_mode][1]
                 scan = scanner.scan(
                     universe, admitted=tuple(s + ":" + v for s, v in (*versions, *research))
                 )
@@ -308,7 +316,9 @@ def run_service(env_path: Path, investment: Decimal, leverage: int, *, once=Fals
         return payload
 
 
-def spawn_service(env_path: Path, investment: Decimal, leverage: int, *, max_positions=1) -> int:
+def spawn_service(
+    env_path: Path, investment: Decimal, leverage: int, *, max_positions=1, universe_mode="NORMAL"
+) -> int:
     validate_settings(investment, leverage)
     if type(max_positions) is not int or not 1 <= max_positions <= 5:
         raise ValueError("Position limit must be 1..5")
@@ -323,6 +333,8 @@ def spawn_service(env_path: Path, investment: Decimal, leverage: int, *, max_pos
         str(leverage),
         "--max-positions",
         str(max_positions),
+        "--universe-mode",
+        universe_mode,
     ]
     return spawn_detached(args)
 
@@ -362,7 +374,9 @@ def spawn_detached(args):
     return process.pid
 
 
-def spawn_okx_service(env_path: Path, investment: Decimal, leverage: int) -> int:
+def spawn_okx_service(
+    env_path: Path, investment: Decimal, leverage: int, *, universe_mode="NORMAL"
+) -> int:
     validate_settings(investment, leverage)
     args = [
         sys.executable,
@@ -377,5 +391,7 @@ def spawn_okx_service(env_path: Path, investment: Decimal, leverage: int) -> int
         str(investment),
         "--leverage",
         str(leverage),
+        "--universe-mode",
+        universe_mode,
     ]
     return spawn_detached(args)

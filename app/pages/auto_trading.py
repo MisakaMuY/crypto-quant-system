@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QPushButton,
@@ -30,6 +31,7 @@ from execution.history import DemoHistory
 from execution.research_report import demo_research_report
 from execution.runtime_store import RuntimeStore
 from execution.service import latest_history_path, spawn_service
+from risk.margin_mode import require_supported_margin
 from validation_core.contracts import canonical
 
 DEFAULT_HISTORY = Path(__file__).resolve().parents[2] / "config" / "demo_history.local.sqlite3"
@@ -62,6 +64,21 @@ class AutoTradingPage(QWidget):
         self.leverage.setValue(3)
         self.leverage.setSuffix(" 倍")
         form = QFormLayout()
+        self.universe_mode = QComboBox()
+        self.universe_mode.addItem("普通模式 · S1-NORMAL-01 · 最多50币", "NORMAL")
+        self.universe_mode.addItem("主流币模式 · S1-MAINSTREAM-01 · 最多10币", "MAINSTREAM")
+        form.addRow(
+            "选币模式",
+            explained(
+                self.universe_mode,
+                "普通与主流币模式",
+                "两种模式暂用同一组策略。主流币模式只保留满足资格且过去30个完整UTC日成交额靠前的最多10个加密永续合约；不保证更稳定或更赚钱。模式编号会随交易历史保留。",
+            ),
+        )
+        self.margin_mode = QComboBox()
+        self.margin_mode.addItem("逐仓 · 默认", "isolated")
+        self.margin_mode.addItem("全仓 · 研发中，暂不可启动", "cross")
+        self.margin_mode.currentIndexChanged.connect(self._margin_changed)
         self.allocation_mode = QComboBox()
         self.allocation_mode.addItem("原有单仓模式", 1)
         for count in range(2, 6):
@@ -91,6 +108,19 @@ class AutoTradingPage(QWidget):
                 "默认3倍，允许1–100倍。杠杆越高，强平距离越近；止损必须在强平之前，否则拒绝开仓。选择高杠杆不代表必须用满仓位。",
             ),
         )
+        form.addRow(
+            "保证金模式",
+            explained(
+                self.margin_mode,
+                "逐仓与全仓",
+                "逐仓把每仓保证金分开；全仓会让账户共同承担仓位风险。全仓选项已列入研发，但账户级强平与连带风险模型尚未验收，选中后不能启动。默认逐仓不变。",
+            ),
+        )
+        self.balance_label = QLabel("本地虚拟账户：等待读取账本。")
+        self.pnl_label = QLabel("实时模型盈亏：等待后台报价；不代表欧易实际收益。")
+        self.pnl_label.setWordWrap(True)
+        form.addRow("账户余额", self.balance_label)
+        form.addRow("盈亏", self.pnl_label)
         self.allocation_help = QLabel(
             "五仓模式：每仓最多使用总投入的1/5；全部仓位共用账户1%止损风险预算。没有合格机会就空仓，不要求用满。"
         )
@@ -144,15 +174,17 @@ class AutoTradingPage(QWidget):
         layout.addLayout(form)
         layout.addWidget(self.allocation_help)
         layout.addWidget(self.model_label)
-        layout.addWidget(self.start_button)
-        layout.addWidget(self.stop_button)
-        layout.addWidget(self.resume_button)
-        layout.addWidget(self.export_button)
+        controls = QHBoxLayout()
+        for button in (self.start_button, self.stop_button, self.resume_button, self.export_button):
+            controls.addWidget(button)
+        layout.addLayout(controls)
         layout.addWidget(self.runtime_status)
         layout.addWidget(self.positions)
         layout.addWidget(self.candidates)
-        layout.addWidget(self.check_button)
-        layout.addWidget(self.refresh_button)
+        reads = QHBoxLayout()
+        reads.addWidget(self.check_button)
+        reads.addWidget(self.refresh_button)
+        layout.addLayout(reads)
         layout.addWidget(self.table)
         self.refresh_history()
         self._timer = QTimer(self)
@@ -164,6 +196,8 @@ class AutoTradingPage(QWidget):
         return latest_history_path()
 
     def start_service(self) -> None:
+        if not self._margin_supported():
+            return
         self._follow_service = True
         try:
             self._service_pid = spawn_service(
@@ -171,11 +205,29 @@ class AutoTradingPage(QWidget):
                 Decimal(str(self.amount.value())),
                 self.leverage.value(),
                 max_positions=self.allocation_mode.currentData(),
+                universe_mode=self.universe_mode.currentData(),
             )
             self.start_button.setEnabled(False)
             self.runtime_status.setText("正在启动本地虚拟盘，核对虚拟账本和公开行情。")
         except Exception:
             self.runtime_status.setText("模拟运行未能启动，请检查本机设置。")
+
+    def _margin_supported(self) -> bool:
+        try:
+            require_supported_margin(self.margin_mode.currentData())
+            return True
+        except ValueError:
+            self.start_button.setEnabled(False)
+            self.status.setText("全仓已纳入研发；账户级强平与风险模型尚未验收，当前不能启动。")
+            return False
+
+    def _margin_changed(self):
+        if hasattr(self, "start_button"):
+            self.start_button.setEnabled(
+                self._margin_supported() and not self.stop_button.isEnabled()
+            )
+            if self.margin_mode.currentData() == "isolated":
+                self.status.setText("已选择逐仓；仍需通过策略、资金、止损与熔断检查。")
 
     def resume_service(self) -> None:
         if self._resume_process is not None:
@@ -284,11 +336,37 @@ class AutoTradingPage(QWidget):
                 }
                 and 0 <= time.time_ns() // 1_000_000 - snapshot["heartbeat_ms"] < 60_000
             )
-            self.start_button.setEnabled(not active)
+            self.start_button.setEnabled(not active and self._margin_supported())
             self.stop_button.setEnabled(active)
             self.amount.setEnabled(not active)
             self.leverage.setEnabled(not active)
             self.allocation_mode.setEnabled(not active)
+            self.margin_mode.setEnabled(not active)
+            self.universe_mode.setEnabled(not active)
+            if active:
+                self.universe_mode.setCurrentIndex(
+                    self.universe_mode.findData(snapshot.get("universe_mode", "NORMAL"))
+                )
+            pnl = snapshot.get("pnl")
+            if pnl is not None and snapshot.get("venue") == "LOCAL_PAPER":
+                self.balance_label.setText(
+                    f"虚拟现金 {Decimal(pnl['cash']):.4f} USDT；"
+                    f"未占用保证金资金 {Decimal(pnl['available_capital']):.4f} USDT"
+                )
+
+                def value(key):
+                    return f"{Decimal(pnl[key]):+.4f}" if pnl.get(key) is not None else "未知"
+
+                self.pnl_label.setText(
+                    f"模型总盈亏 {value('total_net_pnl')} USDT；"
+                    f"已平净盈亏 {value('realized_net_pnl')}；"
+                    f"持仓浮动估算 {value('unrealized_net_pnl')}。"
+                    + (
+                        "报价已过期，等待更新。"
+                        if not pnl.get("fresh")
+                        else "含估算平仓费和资金费。"
+                    )
+                )
             if active:
                 self.amount.setValue(float(snapshot.get("investment", self.amount.value())))
                 self.leverage.setValue(snapshot.get("leverage", self.leverage.value()))

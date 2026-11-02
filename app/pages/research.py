@@ -1,0 +1,155 @@
+"""Visible S1 inventory; idea cards and running implementations are distinct."""
+
+import time
+
+from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QSpinBox,
+    QTableWidget,
+    QTableWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from research.baseline import ROOT, load_baseline, strategy_rows
+from research.collector import Collector, observations, spawn_collector
+
+
+class ResearchPage(QWidget):
+    def __init__(self):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(48, 32, 48, 32)
+        title = QLabel("量策 S1 研究总览")
+        title.setObjectName("PageTitle")
+        layout.addWidget(title)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+        self.workflow = QLabel(
+            "回验完成 → 数据/成本/策略现象分类 → 合并本地模拟反馈 → 冻结改进假设 → "
+            "TRAIN研究与旧窗口REGRESSION → 独立验证 → 证据约束发布 → 新开仓使用新版本。\n"
+            "当前已实现自动复盘与待办队列；尚未实现无人复核的参数优化和自动晋级。"
+        )
+        self.workflow.setWordWrap(True)
+        layout.addWidget(self.workflow)
+        self.collector = Collector()
+        self.threshold = QSpinBox()
+        self.threshold.setRange(10, 1000)
+        self.threshold.setValue(self.collector.settings()["threshold"])
+        self.threshold.setSuffix(" 条新增证据后请求复盘")
+        self.collect_button = QPushButton("开始收集迭代资料")
+        self.collect_button.clicked.connect(self.start_collection)
+        self.pause_collect_button = QPushButton("暂停收集")
+        self.pause_collect_button.clicked.connect(lambda: self.collector.update(enabled=False))
+        self.help_button = QPushButton("请求 Codex 处理问题")
+        self.help_button.clicked.connect(self.request_help)
+        self.copy_button = QPushButton("复制待处理请求")
+        self.copy_button.clicked.connect(self.copy_requests)
+        controls = QHBoxLayout()
+        for widget in (
+            self.threshold,
+            self.collect_button,
+            self.pause_collect_button,
+            self.help_button,
+            self.copy_button,
+        ):
+            controls.addWidget(widget)
+        layout.addLayout(controls)
+        self.collection_label = QLabel()
+        self.collection_label.setWordWrap(True)
+        layout.addWidget(self.collection_label)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["编号", "策略/技术", "范围", "版本", "证据状态"])
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.table, 1)
+        self.note = QLabel(
+            "S1 是统一研究基线，不是把90种方法一起下单。实际研究运行只调用明确登记的插件；"
+            "参数规则不等于训练出的预测模型。数据或费用不完整时禁止晋级，正式准入目前为空。"
+        )
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        open_button = QPushButton("查看 S1 说明与证据目录")
+        open_button.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "docs/research/S1")))
+        )
+        layout.addWidget(open_button)
+        self.reload()
+        self._collection_timer = QTimer(self)
+        self._collection_timer.timeout.connect(self.refresh_collection)
+        self._collection_timer.start(5000)
+        self.refresh_collection()
+
+    def start_collection(self):
+        from execution.service import latest_history_path
+
+        try:
+            state = self.collector.status()
+            current = observations(paper_path=latest_history_path())
+            self.collector.start(current, threshold=self.threshold.value())
+            if not state["enabled"] or time.time_ns() // 1_000_000 - state["heartbeat_ms"] > 90_000:
+                spawn_collector()
+            self.refresh_collection()
+        except (OSError, ValueError, KeyError):
+            self.collection_label.setText(
+                "部分输入无法核验，未把它算作已收集；请复制问题请求供检查。"
+            )
+
+    def request_help(self):
+        self.collector.request_review(
+            "USER_REQUESTED_ENGINEERING_REVIEW", category="ENGINEERING_HELP"
+        )
+        self.refresh_collection()
+
+    def copy_requests(self):
+        requests = self.collector.status()["pending_requests"]
+        text = (
+            "请按 AGENTS.md 检查量策 S1 收集队列，处理待复盘和工程问题；"
+            "核验原证据，禁止按数量直接晋级。队列目录：" + str(self.collector.folder)
+        )
+        if requests:
+            text += "\n请求编号：" + ", ".join(r["id"] for r in requests)
+        QApplication.clipboard().setText(text)
+
+    def refresh_collection(self):
+        state = self.collector.status()
+        fresh = 0 <= time.time_ns() // 1_000_000 - state["heartbeat_ms"] < 90_000
+        running = state["enabled"] and fresh
+        self.collection_label.setText(
+            ("收集中" if running else "等待收集服务" if state["enabled"] else "未开始/已暂停")
+            + f"；资料共 {state['total_records']} 条；"
+            + f"新增可复盘 {state['since_last_review']} / {state['threshold']} 条；"
+            + f"待处理请求 {len(state['pending_requests'])} 条。"
+            + "旧资料作为背景，不重复计数；普通空仓扫描不凑数量。达到门槛后请求复盘，不自动改模型。"
+            + (
+                "已接入本聊天定时检查，收到和完成会另留记录。"
+                if (self.collector.folder / "CodexConnection.json").is_file()
+                else "自动联系尚未配置，可复制请求发到当前聊天。"
+            )
+        )
+
+    def reload(self):
+        try:
+            baseline, rows = load_baseline(), strategy_rows()
+            self.summary.setText(
+                f"量策 {baseline['baseline_id']} · {baseline['version']} · 研究体系第"
+                f"{baseline['research_generation']}代。知识卡片90张（加密80/未来股票10）；"
+                f"已登记本地研究运行插件{len(baseline['research_plugins'])}个。所有来源摘要核验通过。"
+            )
+            self.table.setRowCount(len(rows))
+            for i, row in enumerate(rows):
+                for j, key in enumerate(("id", "name", "scope", "version", "state")):
+                    self.table.setItem(i, j, QTableWidgetItem(row[key]))
+        except (OSError, ValueError, KeyError):
+            self.table.setRowCount(0)
+            self.summary.setText(
+                "S1 资料核验未通过，不能据此宣称模型已升级。请检查版本及文件变化。"
+            )

@@ -49,8 +49,14 @@ def connect_paper_store():
     return store
 
 
-def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_positions=1):
+def run_paper_service(
+    investment: Decimal, leverage: int, *, once=False, max_positions=1, universe_mode="NORMAL"
+):
     validate_settings(investment, leverage)
+    from research.universe_modes import MODES, select_universe
+
+    if universe_mode not in MODES:
+        raise ValueError("Unknown universe mode")
     if type(max_positions) is not int or not 1 <= max_positions <= 5:
         raise ValueError("Position limit must be 1..5")
     store = connect_paper_store()
@@ -108,6 +114,12 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_pos
             "execution_enabled": not once,
         }
         store.begin(owner, payload)
+        payload["universe_mode"] = universe_mode
+        payload["research_track"] = MODES[universe_mode][1]
+        store.rolling_cache("research-track", {"id": MODES[universe_mode][1]})
+        if portfolio_mode:
+            for child in engine.all_engines():
+                child.store.rolling_cache("research-track", {"id": MODES[universe_mode][1]})
 
         def positions():
             return (
@@ -137,6 +149,14 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_pos
                     controller_state=store.history.snapshot()[0],
                     local_closed_positions=len(engine.broker.closed()),
                 )
+            from execution.paper_metrics import paper_metrics
+
+            brokers = (
+                [e.broker for e in engine.all_engines()] if portfolio_mode else [engine.broker]
+            )
+            payload["pnl"] = paper_metrics(brokers, now())
+            payload["research_baseline"] = "S1"
+            payload["margin_mode"] = "isolated"
             control = store.snapshot()
             payload["blockers"] = ["USER_PAUSED_NEW_ENTRIES"] if control["pause_requested"] else []
             if payload.get("circuit", {}).get("latched"):
@@ -185,7 +205,9 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_pos
                 if now() >= next_scan and (portfolio_mode or not positions()):
                     payload["status"] = "LOCAL_PAPER_SCANNING"
                     publish()
-                    universe = scanner.universe(scanner.server_time())
+                    universe = select_universe(
+                        scanner.universe(scanner.server_time()), universe_mode
+                    )
                     payload["universe"] = universe
                     scan = scanner.scan(
                         universe, admitted=tuple(s + ":" + v for s, v in research_versions())
@@ -222,9 +244,13 @@ def run_paper_service(investment: Decimal, leverage: int, *, once=False, max_pos
         return payload
 
 
-def supervise_paper_service(investment: Decimal, leverage: int, *, max_positions=1):
+def supervise_paper_service(
+    investment: Decimal, leverage: int, *, max_positions=1, universe_mode="NORMAL"
+):
     while True:
-        result = run_paper_service(investment, leverage, max_positions=max_positions)
+        result = run_paper_service(
+            investment, leverage, max_positions=max_positions, universe_mode=universe_mode
+        )
         if result["status"] != "LOCAL_PAPER_DATA_UNKNOWN":
             return result
         time.sleep(5)

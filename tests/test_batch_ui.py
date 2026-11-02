@@ -67,6 +67,22 @@ def test_progress_lines_are_parsed():
     assert batch.parse_progress("no progress here") is None
 
 
+def test_failed_and_interrupted_attempts_remain_in_history(qapp, tmp_path, monkeypatch):
+    from app.pages.batch import BatchPage
+
+    failed = tmp_path / "failed"
+    failed.mkdir()
+    (failed / "config.json").write_text("{}")
+    (failed / "run.log").write_text("not enough eligible symbols")
+    monkeypatch.setattr(batch, "default_pool", lambda: None)
+    assert batch.list_batches(tmp_path) == []
+    assert batch.list_attempts(tmp_path) == [failed]
+    page = BatchPage(tmp_path)
+    assert page.batches.count() == 1 and "未生成完整报告" in page.summary.text()
+    assert page.generation.maximum() > 999
+    assert "S1" in page.baseline_label.text()
+
+
 def test_too_many_symbols_is_explained_before_launching_sampler(qapp, tmp_path, monkeypatch):
     from app.pages.batch import BatchPage
     from app.validation.runner import Step

@@ -145,7 +145,9 @@ class PaperBroker:
             or any(not 0 <= now - int(row["ts"]) <= 5000 for row in (books[0], marks[0]))
         ):
             raise ValueError("Quote stale")
-        return books[0], number(marks[0]["markPx"], positive=True)
+        mark = number(marks[0]["markPx"], positive=True)
+        self.last_quote = {"symbol": symbol, "mark": mark, "at_ms": int(marks[0]["ts"])}
+        return books[0], mark
 
     def reconcile_account(self):
         position = self.account()["position"]
@@ -263,6 +265,9 @@ class PaperBroker:
                 account["position"] = {
                     "strategy_id": intent.strategy_id,
                     "strategy_version": intent.strategy_version,
+                    "research_track": (self.store.cached("research-track") or {}).get(
+                        "id", "LEGACY"
+                    ),
                     "plan_hash": intent.plan_hash,
                     "entry_client_id": intent.client_id,
                     "symbol": intent.symbol,

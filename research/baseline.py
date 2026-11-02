@@ -1,0 +1,47 @@
+"""Read and verify the immutable S1 inventory, without loading credentials or trading."""
+
+import json
+from hashlib import sha256
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BASELINE = "docs/research/S1/Baseline.json"
+
+
+def load_baseline(root: Path = ROOT) -> dict:
+    baseline = json.loads((root / BASELINE).read_bytes())
+    if (
+        baseline.get("kind") != "QUANT_RESEARCH_BASELINE_V1"
+        or baseline.get("baseline_id") != "S1"
+        or baseline.get("formal_admission") is not False
+        or baseline.get("historical_validation_success") is not False
+    ):
+        raise ValueError("Unknown or misleading research baseline")
+    for entry in baseline["sources"]:
+        path = (root / entry["path"]).resolve()
+        if not path.is_relative_to(root.resolve()):
+            raise ValueError("Research inventory source path escaped repository")
+        if sha256(path.read_bytes()).hexdigest() != entry["sha256"]:
+            raise ValueError("Research baseline source changed; freeze a new reviewed revision")
+    return baseline
+
+
+def strategy_rows(root: Path = ROOT) -> list[dict]:
+    baseline = load_baseline(root)
+    catalog = json.loads((root / baseline["knowledge_catalog"]).read_bytes())
+    rows = [
+        {
+            "id": s["id"],
+            "name": s["name"],
+            "scope": s["scope"],
+            "state": "知识卡片 · 不直接执行",
+            "version": s["version"],
+            "trade_enabled": False,
+        }
+        for s in catalog["strategies"]
+    ]
+    rows.extend(
+        {**entry, "state": "已实现研究插件 · 未正式准入", "trade_enabled": False}
+        for entry in baseline["research_plugins"]
+    )
+    return rows

@@ -9,6 +9,8 @@ import yaml
 
 from execution.okx_demo import DemoTransportError
 from execution.runtime_store import RuntimeStore
+from research.features import VERSION as FEATURE_VERSION
+from research.features import causal_features
 from validation_core.contracts import Bar, digest
 from validation_strategies.regime import classify_regime
 
@@ -281,6 +283,8 @@ class PublicScanner:
                         "reason": reason,
                         "history_hash": digest(history),
                         "history_bars": len(history),
+                        "s1_feature_version": FEATURE_VERSION,
+                        "s1_features": causal_features(history, cutoff, STEP),
                         "availability_model": "CONFIRMED_BAR_CLOSE_OBSERVED_AFTER_FETCH",
                     }
                 )

@@ -55,6 +55,7 @@ def main(argv=None) -> int:
     parser.add_argument("--investment", type=Decimal, default=Decimal("100"))
     parser.add_argument("--leverage", type=int, default=3)
     parser.add_argument("--max-positions", type=int, choices=range(1, 6), default=1)
+    parser.add_argument("--universe-mode", choices=["NORMAL", "MAINSTREAM"], default="NORMAL")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
     parser.add_argument("--output", type=Path)
@@ -102,7 +103,13 @@ def main(argv=None) -> int:
         try:
             path = credentials_path(args.env_file)
             if args.command == "okx-run":
-                result = run_service(path, args.investment, args.leverage, once=args.once)
+                result = run_service(
+                    path,
+                    args.investment,
+                    args.leverage,
+                    once=args.once,
+                    universe_mode=args.universe_mode,
+                )
                 print(json.dumps({"ok": True, "status": result["status"]}))
             else:
                 from execution.live_engine import LiveDemoEngine
@@ -228,6 +235,8 @@ def main(argv=None) -> int:
 
         try:
             options = {"max_positions": args.max_positions} if args.max_positions != 1 else {}
+            if args.universe_mode != "NORMAL":
+                options["universe_mode"] = args.universe_mode
             result = (
                 run_paper_service(args.investment, args.leverage, once=True, **options)
                 if args.once

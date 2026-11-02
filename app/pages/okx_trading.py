@@ -6,8 +6,8 @@ import time
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import QProcess
-from PySide6.QtWidgets import QComboBox, QLabel
+from PySide6.QtCore import QProcess, QTimer
+from PySide6.QtWidgets import QComboBox
 
 from app.info import explained
 from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
@@ -37,9 +37,9 @@ class OkxTradingPage(AutoTradingPage):
                 "欧易模拟盘使用交易所虚拟资金，可以单独启动研究模拟服务。实盘目前只读取资金，不提供自动下单入口。两种模式使用独立凭证，不会混用本地虚拟盘记录。",
             ),
         )
-        self.balance_label = QLabel("尚未读取所选模式的账户。只在点击“读取所选账户资金”后查询。")
+        self.balance_label.setText("尚未读取所选模式的账户。只在点击“读取所选账户资金”后查询。")
         self.balance_label.setWordWrap(True)
-        self.layout().insertWidget(2, self.balance_label)
+        self.pnl_label.setText("账户未实现盈亏：未读取；程序已平净收益尚未核验。")
         self.status.setText("欧易模拟盘订单与本地模型分开记录；实盘当前只读，不能启动自动下单。")
         self.allocation_mode.clear()
         self.allocation_mode.addItem("欧易执行初版 · 最多1仓", 1)
@@ -51,7 +51,14 @@ class OkxTradingPage(AutoTradingPage):
         self.start_button.setEnabled(False)
         self.check_button.setText("读取所选账户资金")
         self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
+        self._account_timer = QTimer(self)
+        self._account_timer.timeout.connect(self._refresh_visible_account)
+        self._account_timer.start(15_000)
         self.poll_service()
+
+    def _refresh_visible_account(self):
+        if self.isVisible() and self.account_read and self.account_read.get("connected"):
+            self.check_connection()
 
     def session_path(self):
         if hasattr(self, "exchange_mode") and self.exchange_mode.currentData() == "demo":
@@ -77,6 +84,7 @@ class OkxTradingPage(AutoTradingPage):
         self.candidates.setRowCount(0)
         self.table.setRowCount(0)
         self.balance_label.setText("账户模式已切换，请点击“读取所选账户资金”。")
+        self.pnl_label.setText("账户未实现盈亏：未读取；程序已平净收益尚未核验。")
         self.start_button.setEnabled(False)
         self.resume_button.setEnabled(False)
         self.stop_button.setEnabled(False)
@@ -115,6 +123,13 @@ class OkxTradingPage(AutoTradingPage):
                         f"USDT权益 {Decimal(report['equity_usdt']):.4f}；"
                         f"可用 {Decimal(report['available_usdt']):.4f}。"
                         "总投入上限由你设置，程序不会自动使用全部账户资金。"
+                    )
+                    upl = report.get("unrealized_pnl_usdt")
+                    self.pnl_label.setText(
+                        "账户未实现盈亏 "
+                        + (f"{Decimal(upl):+.4f} USDT" if upl is not None else "未知")
+                        + "；页面打开时约15秒刷新。包含账户其他交易，不等于本程序策略收益；"
+                        "程序已平净收益尚未核验。"
                     )
                     self.status.setText(
                         "账户已读取；启动前仍会重新核对风险、仓位、费用和保护。"
@@ -173,6 +188,7 @@ class OkxTradingPage(AutoTradingPage):
             and report.get("account_mode") == "2"
             and report.get("position_mode") == "net_mode"
             and report.get("trade_permission") is True
+            and self.margin_mode.currentData() == "isolated"
             and 0 <= time.time_ns() // 1_000_000 - report.get("observed_at_ms", 0) < 60_000
         )
         self.start_button.setEnabled(permitted and not active)
@@ -186,6 +202,8 @@ class OkxTradingPage(AutoTradingPage):
         self.exchange_mode.setEnabled(not active and self._check_process is None)
 
     def start_service(self):
+        if not self._margin_supported():
+            return
         if not self.start_button.isEnabled() or self.exchange_mode.currentData() != "demo":
             return
         report = self.account_read or {}
@@ -194,7 +212,10 @@ class OkxTradingPage(AutoTradingPage):
             return
         self._follow_service = True
         self._service_pid = spawn_okx_service(
-            self.env_path, Decimal(str(self.amount.value())), self.leverage.value()
+            self.env_path,
+            Decimal(str(self.amount.value())),
+            self.leverage.value(),
+            universe_mode=self.universe_mode.currentData(),
         )
         self.start_button.setEnabled(False)
         self.runtime_status.setText("正在启动欧易模拟服务，重新核对账户和风控；尚不能视为已开仓。")
