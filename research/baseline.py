@@ -6,10 +6,33 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = "docs/research/S1/Baseline.json"
+POINTER = "config/research_baseline.json"
+
+
+def reference_hash(raw: bytes, reference: dict) -> str:
+    mode = reference.get("hash_mode", "RAW")
+    if mode not in {"RAW", "TEXT_LF"}:
+        raise ValueError("Unknown research reference hash mode")
+    return sha256(raw.replace(b"\r\n", b"\n") if mode == "TEXT_LF" else raw).hexdigest()
+
+
+def baseline_path(root: Path = ROOT) -> Path:
+    pointer = root / POINTER
+    if not pointer.is_file():
+        return root / BASELINE
+    data = json.loads(pointer.read_bytes())
+    if set(data) != {"schema_version", "active"} or data["schema_version"] != "1.0":
+        raise ValueError("Unknown research baseline pointer")
+    path = (root / data["active"]["path"]).resolve()
+    if not path.is_relative_to((root / "docs/research/S1/revisions").resolve()):
+        raise ValueError("Research revision escaped the committed revision directory")
+    if reference_hash(path.read_bytes(), data["active"]) != data["active"]["sha256"]:
+        raise ValueError("Research revision checksum changed")
+    return path
 
 
 def load_baseline(root: Path = ROOT) -> dict:
-    baseline = json.loads((root / BASELINE).read_bytes())
+    baseline = json.loads(baseline_path(root).read_bytes())
     if (
         baseline.get("kind") != "QUANT_RESEARCH_BASELINE_V1"
         or baseline.get("baseline_id") != "S1"
@@ -17,6 +40,13 @@ def load_baseline(root: Path = ROOT) -> dict:
         or baseline.get("historical_validation_success") is not False
     ):
         raise ValueError("Unknown or misleading research baseline")
+    parent = baseline.get("previous_revision")
+    if parent:
+        path = (root / parent["path"]).resolve()
+        if not path.is_relative_to((root / "docs/research/S1").resolve()):
+            raise ValueError("Research parent escaped the baseline directory")
+        if reference_hash(path.read_bytes(), parent) != parent["sha256"]:
+            raise ValueError("Previous immutable research baseline changed")
     for entry in baseline["sources"]:
         path = (root / entry["path"]).resolve()
         if not path.is_relative_to(root.resolve()):

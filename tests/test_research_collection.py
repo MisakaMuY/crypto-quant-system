@@ -36,6 +36,61 @@ def test_engineering_contact_is_persistent_and_does_not_need_threshold(tmp_path)
     assert len(collector.status()["pending_requests"]) == 1
 
 
+def test_runtime_error_and_circuit_request_help_without_unlocking_risk(tmp_path):
+    collector = Collector(tmp_path)
+    collector.start([], threshold=50)
+    collector.update(heartbeat_ms=1000, launch_requested_at_ms=1)
+    runtime = {
+        "execution_enabled": True,
+        "started_at_ms": 1,
+        "heartbeat_ms": 1000,
+        "status": "LOCAL_PAPER_DATA_UNKNOWN",
+        "error": "ValueError",
+        "pause_requested": True,
+        "circuit": {"latched": True},
+    }
+    collector.check_health(runtime, now_ms=2000)
+    collector.check_health(runtime, now_ms=3000)
+    assert len(collector.status()["pending_requests"]) == 2
+    assert runtime["pause_requested"] is True and runtime["circuit"]["latched"] is True
+
+
+def test_stopped_enabled_services_generate_deduplicated_help_without_threshold(tmp_path):
+    collector = Collector(tmp_path)
+    collector.start([], threshold=50)
+    collector.update(heartbeat_ms=10, launch_requested_at_ms=1)
+    runtime = {"execution_enabled": True, "status": "LOCAL_PAPER_RUNNING", "heartbeat_ms": 20}
+    assert len(collector.check_health(runtime, now_ms=100_000)) == 2
+    collector.check_health(runtime, now_ms=200_000)
+    assert len(collector.status()["pending_requests"]) == 2
+    assert collector.status()["since_last_review"] == 0
+    collector.update(enabled=False)
+    assert collector.check_health(runtime, now_ms=300_000) == []
+
+
+def test_collection_start_has_a_short_health_grace_and_ui_reports_task_start_failure(
+    qapp, tmp_path, monkeypatch
+):
+
+    from app.pages.research import ResearchPage
+
+    collector = Collector(tmp_path)
+    collector.start([], threshold=50)
+    now = collector.settings()["launch_requested_at_ms"]
+    assert collector.check_health(None, now_ms=now + 89_999) == []
+    collector.update(enabled=False)
+    monkeypatch.setattr("app.pages.research.Collector", lambda: collector)
+    monkeypatch.setattr("app.pages.research.observations", lambda **_: [])
+
+    def failed_start():
+        raise RuntimeError("WINDOWS_BACKGROUND_TASK_NOT_STARTED")
+
+    monkeypatch.setattr("app.pages.research.spawn_collector", failed_start)
+    page = ResearchPage()
+    page.start_collection()
+    assert "未能启动" in page.collection_label.text()
+
+
 def test_mainstream_research_track_keeps_same_eligibility_and_uses_turnover_order():
     rows = [{"instrument": f"C{i}-USDT-SWAP", "turnover_30d_usdt": str(i)} for i in range(50)]
     universe = {

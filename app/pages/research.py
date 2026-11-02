@@ -98,6 +98,10 @@ class ResearchPage(QWidget):
             if not state["enabled"] or time.time_ns() // 1_000_000 - state["heartbeat_ms"] > 90_000:
                 spawn_collector()
             self.refresh_collection()
+        except RuntimeError:
+            self.collection_label.setText(
+                "后台收集任务未能启动或仍在退出；记录已保留，请稍后重试。"
+            )
         except (OSError, ValueError, KeyError):
             self.collection_label.setText(
                 "部分输入无法核验，未把它算作已收集；请复制问题请求供检查。"

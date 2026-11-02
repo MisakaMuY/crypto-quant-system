@@ -91,6 +91,7 @@ class Collector:
             enabled=True,
             threshold=threshold,
             started_at_ms=settings.get("started_at_ms") or time.time_ns() // 1_000_000,
+            launch_requested_at_ms=time.time_ns() // 1_000_000,
         )
 
     def status(self) -> dict:
@@ -167,6 +168,49 @@ class Collector:
         state = self.status()
         if state["since_last_review"] >= state["threshold"] and not state["pending_requests"]:
             self.request_review("NEW_EVIDENCE_THRESHOLD_REACHED")
+
+    def check_health(self, runtime: dict | None, *, now_ms: int) -> list[dict]:
+        state = self.settings()
+        if not state["enabled"]:
+            return []
+        requests = []
+        last_alive = max(state["heartbeat_ms"], state.get("launch_requested_at_ms", 0))
+        if state.get("started_at_ms") and now_ms - last_alive > 90_000:
+            requests.append(
+                self.request_review(
+                    "COLLECTOR_HEARTBEAT_STALE:" + str(state["heartbeat_ms"]),
+                    category="ENGINEERING_HELP",
+                )
+            )
+        if runtime and runtime.get("execution_enabled"):
+            if runtime.get("error"):
+                requests.append(
+                    self.request_review(
+                        "PAPER_RUNTIME_ERROR:"
+                        + str(runtime.get("started_at_ms", 0))
+                        + ":"
+                        + str(runtime["error"]),
+                        category="ENGINEERING_HELP",
+                    )
+                )
+            if (runtime.get("circuit") or {}).get("latched"):
+                requests.append(
+                    self.request_review(
+                        "PAPER_CIRCUIT_REQUIRES_MANUAL_REVIEW:"
+                        + str(runtime.get("started_at_ms", 0)),
+                        category="ENGINEERING_HELP",
+                    )
+                )
+            status = runtime.get("status", "")
+            terminal = status in {"LOCAL_PAPER_STOPPED", "LOCAL_PAPER_ONE_SCAN_FINISHED"}
+            if not terminal and now_ms - runtime.get("heartbeat_ms", 0) > 90_000:
+                requests.append(
+                    self.request_review(
+                        "PAPER_HEARTBEAT_STALE:" + str(runtime.get("heartbeat_ms", 0)),
+                        category="ENGINEERING_HELP",
+                    )
+                )
+        return requests
 
 
 def observations(runs: Path = RUNS, paper_path: Path | None = None) -> list[dict]:
@@ -259,17 +303,26 @@ def observations(runs: Path = RUNS, paper_path: Path | None = None) -> list[dict
 
 
 def spawn_collector() -> int:
-    from execution.service import spawn_detached
+    from execution.background import spawn_public_worker
 
-    return spawn_detached([sys.executable, "-m", "research.collector", "run"])
+    return spawn_public_worker(
+        [sys.executable, "-m", "research.collector", "run"], kind="collector"
+    )
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["run", "status", "ack"])
+    parser.add_argument("command", choices=["run", "status", "health", "ack"])
     parser.add_argument("--request-id")
     args = parser.parse_args()
     collector = Collector()
+    if args.command == "health":
+        from execution.runtime_store import RuntimeStore
+        from execution.service import latest_history_path
+
+        path = latest_history_path()
+        runtime = RuntimeStore(path).snapshot() if path else None
+        collector.check_health(runtime, now_ms=time.time_ns() // 1_000_000)
     if args.command == "ack":
         if not args.request_id:
             parser.error("ack requires --request-id")
@@ -283,6 +336,13 @@ def main():
         while collector.settings()["enabled"]:
             try:
                 collector.tick(observations(paper_path=latest_history_path()))
+                from execution.runtime_store import RuntimeStore
+
+                path = latest_history_path()
+                collector.check_health(
+                    RuntimeStore(path).snapshot() if path else None,
+                    now_ms=time.time_ns() // 1_000_000,
+                )
             except Exception as error:
                 collector.update(
                     last_error=type(error).__name__, heartbeat_ms=time.time_ns() // 1_000_000

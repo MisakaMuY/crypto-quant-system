@@ -336,7 +336,9 @@ def spawn_service(
         "--universe-mode",
         universe_mode,
     ]
-    return spawn_detached(args)
+    from execution.background import spawn_public_worker
+
+    return spawn_public_worker(args, kind="paper")
 
 
 def spawn_detached(args):

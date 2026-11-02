@@ -5,7 +5,7 @@ from decimal import Decimal as D
 
 import pytest
 
-from research.baseline import BASELINE, ROOT, load_baseline, strategy_rows
+from research.baseline import BASELINE, POINTER, ROOT, baseline_path, load_baseline, strategy_rows
 from research.diagnostics import TRAIN_START, diagnose, fit_transform, ranks
 from research.features import causal_features
 from validation_core.contracts import Bar
@@ -96,7 +96,10 @@ def test_s1_inventory_preserves_ideas_and_does_not_admit_runtime_plugins(tmp_pat
     assert len(rows) == 93 and len(baseline["research_plugins"]) == 3
     assert all(r["trade_enabled"] is False for r in rows)
     assert baseline["historical_validation_success"] is False
-    for source in [BASELINE, *(s["path"] for s in baseline["sources"])]:
+    references = [BASELINE, *(s["path"] for s in baseline["sources"])]
+    if (ROOT / POINTER).is_file():
+        references.extend([POINTER, str(baseline_path().relative_to(ROOT))])
+    for source in references:
         dest = tmp_path / source
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / source, dest)
@@ -114,6 +117,67 @@ def test_sealed_snapshot_rejects_before_reading_any_result(tmp_path):
     # No result or receipt exists: rejecting sealed metadata must be the first step.
     with pytest.raises(ValueError, match="Sealed"):
         observed_evidence([{"kind": "BATCH", "path": str(tmp_path)}])
+
+
+def test_revision_pointer_cannot_escape_or_accept_a_changed_manifest(tmp_path):
+    pointer = tmp_path / POINTER
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "active": {
+                    "path": "../foreign.json",
+                    "sha256": "0" * 64,
+                },
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="escaped"):
+        baseline_path(tmp_path)
+    path = tmp_path / "docs/research/S1/revisions/1.0.1.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    pointer.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "active": {
+                    "path": str(path.relative_to(tmp_path)),
+                    "sha256": "0" * 64,
+                },
+            }
+        )
+    )
+    with pytest.raises(ValueError, match="checksum"):
+        baseline_path(tmp_path)
+
+
+def test_revision_reference_handles_windows_checkout_line_endings(tmp_path):
+    from hashlib import sha256
+
+    pointer = tmp_path / POINTER
+    pointer.parent.mkdir(parents=True)
+    path = tmp_path / "docs/research/S1/revisions/1.0.1.json"
+    path.parent.mkdir(parents=True)
+    raw = b'{\n  "version": "1.0.1"\n}\n'
+    path.write_bytes(raw.replace(b"\n", b"\r\n"))
+    pointer.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "active": {
+                    "path": str(path.relative_to(tmp_path)),
+                    "hash_mode": "TEXT_LF",
+                    "sha256": sha256(raw).hexdigest(),
+                },
+            }
+        )
+    )
+    assert baseline_path(tmp_path) == path
+    path.write_bytes(raw.replace(b"1.0.1", b"1.0.2"))
+    with pytest.raises(ValueError, match="checksum"):
+        baseline_path(tmp_path)
 
 
 def test_new_sampling_excludes_union_including_warmup_but_regression_is_explicit(monkeypatch):
