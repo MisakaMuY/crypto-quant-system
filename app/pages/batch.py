@@ -4,6 +4,7 @@
 """
 
 import json
+import secrets
 from decimal import Decimal
 from pathlib import Path
 
@@ -128,6 +129,10 @@ class BatchPage(QWidget):
         self.seed = QSpinBox()
         self.seed.setRange(0, 2_000_000_000)
         self.seed.setValue(7)
+        self.auto_seed = QCheckBox("每批自动抽取新种子（保留实际编号以便复现）")
+        self.auto_seed.setChecked(True)
+        self.seed.setEnabled(False)
+        self.auto_seed.toggled.connect(lambda checked: self.seed.setEnabled(not checked))
         self.generation = QSpinBox()
         self.generation.setRange(0, 2_147_483_647)
         self.generation.setValue(1)
@@ -150,7 +155,7 @@ class BatchPage(QWidget):
             explained(
                 self.split,
                 "数据切分",
-                "TRAIN用于研究和调整；REGRESSION重测旧窗口；VALIDATION用于独立评估，不应用它反复调参。最终考试样本不从这里运行。",
+                "TRAIN用于研究和调整；REGRESSION重测旧窗口；VALIDATION用于独立评估。FORWARD_RESEARCH单列2026年10月以后观察，当前只作报告；预热不进入封存的1–9月。最终考试不从这里运行。",
             ),
         )
         form.addRow(
@@ -174,6 +179,7 @@ class BatchPage(QWidget):
                 "随机抽签编号。输入数据、代码和其余设置相同时，同一个编号重现同一批抽样。它不代表收益或策略优劣，不应挑选成绩最好看的种子来报告。",
             ),
         )
+        form.addRow("抽样方式", self.auto_seed)
         form.addRow(
             "批次标签",
             explained(
@@ -226,6 +232,11 @@ class BatchPage(QWidget):
             low, high = batch.SPLIT_PERIODS[split]
             self.first_month.setText(low)
             self.last_month.setText(high)
+        elif split == "FORWARD_RESEARCH":
+            from data.download import last_complete_month
+
+            self.first_month.setText("2026-10")
+            self.last_month.setText(last_complete_month())
 
     def _browse_pool(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择候选池", self.pool.text(), "CSV (*.csv)")
@@ -249,6 +260,8 @@ class BatchPage(QWidget):
         )
 
     def start(self) -> None:
+        if self.auto_seed.isChecked():
+            self.seed.setValue(secrets.randbelow(2_000_000_001))
         b = self.batch_input()
         self._running_input = b
         errors = batch.validate(b)
@@ -263,7 +276,10 @@ class BatchPage(QWidget):
         self._step_index = -1
         self.log.clear()
         self.progress.setValue(0)
-        self._log(f"批次 {batch_id}\n目录 {self._batch_dir}\n")
+        self._log(
+            f"批次 {batch_id}\n随机种子 {b.seed}"
+            f"（币和UTC时间均抽样，分布见 SamplingAudit.json）\n目录 {self._batch_dir}\n"
+        )
         for step in self._steps:
             self._set_step(step, "wait")
         self.start_button.setEnabled(False)

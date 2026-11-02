@@ -74,6 +74,16 @@ def test_first_signal_is_the_spike_close():
     assert signal == SIGNAL_AT
     # Watched T, T+5m, ..., T+35m (the spike bar opens at T+30m and closes at T+35m).
     assert stats["bars_watched"] == 8 and stats["volume_prefilter_passed"] == 1
+    assert stats["first_failed_gate_counts"] == {"RELATIVE_VOLUME_NOT_CONFIRMED": 7}
+    assert stats["analysis_complete"] and stats["signals_found"] == 1
+
+
+def test_low_volume_does_not_hide_a_gap_in_the_required_history():
+    api = ScanData()
+    api.trade = api.trade[api.trade.open_time != pd.Timestamp(3 * DAY, unit="ms", tz="UTC")]
+    signal, stats = first_signal(scan_job(scan_ms=30 * 60000), risk_config(), data_api=api)
+    assert signal is None and stats["analysis_complete"] is False
+    assert stats["history_gaps"] == 6
 
 
 def test_prefilter_never_skips_a_signal_the_full_rules_would_take():
@@ -109,6 +119,8 @@ def test_no_signal_inside_the_frozen_watch_is_a_known_zero(tmp_path):
     assert row["mode"] == "SCAN" and row["status"] == "NO_TRADE"
     assert row["reason_codes"] == ["SCAN_NO_SIGNAL"] and row["net_return"] == "0"
     assert row["scan"]["signal_at_ms"] is None and row["scan"]["bars_watched"] == 6
+    assert row["scan"]["first_failed_gate_counts"] == {"RELATIVE_VOLUME_NOT_CONFIRMED": 6}
+    assert row["scan"]["analysis_complete"] is True
 
 
 def test_scan_hands_the_signal_to_the_frozen_single_case_pipeline(tmp_path):
@@ -145,6 +157,7 @@ def test_missing_watch_data_is_unknown_not_zero_pnl_or_a_later_trade(
     assert row["status"] == "INCOMPLETE_DATA" and row["decision"] is None
     assert row["net_return"] is None and row["modeled_return"] is None
     assert row["cost_complete"] is False and row["reason_codes"] == ["SCAN_DATA_UNKNOWN"]
+    assert row["scan"]["analysis_complete"] is False
 
 
 @pytest.mark.parametrize(

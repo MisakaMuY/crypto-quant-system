@@ -100,3 +100,18 @@ def test_repo_config_keeps_only_gold_among_tradfi():
     types = universe.load_contract_types()
     assert types["XAUUSDT"] == "TRADIFI_PERPETUAL" and types["BTCUSDT"] == "PERPETUAL"
     assert not cfg.crypto_confirmed & {s for s, t in types.items() if t == "TRADIFI_PERPETUAL"}
+
+
+def test_missing_duplicate_or_invalid_ranking_day_never_enters_new_pool():
+    daily = _daily({"OKUSDT": 1, "GAPUSDT": 100, "DUPUSDT": 200, "BADUSDT": 300})
+    at = pd.Timestamp("2026-01-10", tz="UTC")
+    daily = daily[~((daily.symbol == "GAPUSDT") & (daily.open_time == at))]
+    duplicate = daily[(daily.symbol == "DUPUSDT") & (daily.open_time == at)]
+    daily = pd.concat([daily, duplicate], ignore_index=True)
+    daily["quote_volume"] = daily.quote_volume.astype(float)
+    daily.loc[(daily.symbol == "BADUSDT") & (daily.open_time == at), "quote_volume"] = float("inf")
+    result = universe.monthly_pool(
+        daily, dict.fromkeys(daily.symbol.unique(), COIN), CFG, "2026-02"
+    )
+    assert result.pool.symbol.tolist() == ["OKUSDT"]
+    assert set(result.incomplete.symbol) == {"GAPUSDT", "DUPUSDT", "BADUSDT"}

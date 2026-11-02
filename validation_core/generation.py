@@ -229,11 +229,28 @@ def first_signal(job, config, store_dir=None, data_api=None):
     parameters = readonly(clean_parameters(base))
     deadline_hold = base["entry_deadline_ms"] + base["hold_ms"]
     stats = Counter()
+    reasons = Counter()
+
+    def audit():
+        return {
+            **dict(stats),
+            "first_failed_gate_counts": dict(sorted(reasons.items())),
+            "reason_basis": "FIRST_FAILED_GATE_PER_WATCHED_BAR_NOT_ALL_FAILED_CONDITIONS",
+            "analysis_complete": not any(
+                stats[k] for k in ("missing_bars", "history_gaps", "unknown_relative_volume")
+            ),
+            "strategy_thresholds_unchanged": True,
+        }
+
     for t in range(job["decision_at_ms"], stop, STEP_MS):
         stats["bars_watched"] += 1
         current = by_start.get(t - STEP_MS)
         if current is None:
             stats["missing_bars"] += 1
+            continue
+        first = index.get(t - history_ms)
+        if first is None or index[current.start_ms] - first + 1 != history_ms // STEP_MS:
+            stats["history_gaps"] += 1
             continue
         volume_bar = by_start.get(current.start_ms - STEP_MS) if confirm else current
         rvol = relative_volume(by_start, volume_bar) if volume_bar is not None else None
@@ -241,21 +258,22 @@ def first_signal(job, config, store_dir=None, data_api=None):
             stats["unknown_relative_volume"] += 1
             continue
         if rvol < minimum:
+            stats["volume_prefilter_rejected"] += 1
+            reasons["RELATIVE_VOLUME_NOT_CONFIRMED"] += 1
             continue
         stats["volume_prefilter_passed"] += 1
-        first = index.get(t - history_ms)
-        history = bars[first : index[current.start_ms] + 1] if first is not None else ()
-        if len(history) != history_ms // STEP_MS:
-            stats["history_gaps"] += 1  # the single-case pipeline would reject this prefix
-            continue
+        history = bars[first : index[current.start_ms] + 1]
         manifest = LocalCaseRequest(
             job["run_id"], 0, 0, job["symbol"], t - history_ms, t, t + deadline_hold,
             job["split"], "scan", AVAILABILITY_MODEL,
         ).manifest(config, (SourceRef("TRADE_OHLCV", "scan://trade", "0" * 64),))  # fmt: skip
         plan = plugin.analyze(history, StrategyContext(manifest, parameters, "scan", ()))
+        stats["plugin_evaluations"] += 1
         if plan.decision != "NO_TRADE":
-            return t, dict(stats)
-    return None, dict(stats)
+            stats["signals_found"] += 1
+            return t, audit()
+        reasons.update(plan.reason_codes)
+    return None, audit()
 
 
 def request(spec, job):
@@ -604,7 +622,7 @@ def pool_candidates(
     integer(per_symbol_month, "per_symbol_month")
     if not per_symbol_month or history_ms > MAX_POOL_HISTORY_MS:
         raise ValueError("Need >=1 window per symbol-month and history within the prior month")
-    if split not in {"TRAIN", "VALIDATION", "REGRESSION"}:
+    if split not in {"TRAIN", "VALIDATION", "REGRESSION", "FORWARD_RESEARCH"}:
         raise ValueError("Pool candidates are research splits; SEALED_OOS uses the release flow")
     with pool_csv.open(encoding="utf-8", newline="") as stream:
         members = sorted(
@@ -622,7 +640,13 @@ def pool_candidates(
         start = _month_start_ms(month)
         year, number = map(int, month.split("-"))
         end = _month_start_ms(f"{year + number // 12}-{number % 12 + 1:02d}")
+        if split == "FORWARD_RESEARCH":
+            from validation_core.contracts import FORWARD_RESEARCH_START_MS
+
+            start = max(start, FORWARD_RESEARCH_START_MS + history_ms)
         slots = (end - evaluation_ms - start) // STEP_MS + 1
+        if slots <= 0:
+            continue
         for slot in sorted(rng.sample(range(slots), min(per_symbol_month, slots))):
             decision = start + slot * STEP_MS
             candidates.append(
@@ -635,6 +659,40 @@ def pool_candidates(
                 }
             )
     return candidates
+
+
+def sampling_audit(candidates: list[dict], spec: dict) -> dict:
+    """Describe the frozen draw without reading prices or ranking realized outcomes."""
+
+    def unique(items):
+        return sorted(
+            {(x["symbol"], x["decision_at_ms"], x["evaluation_end_ms"], x["split"]) for x in items}
+        )
+
+    def distribution(items):
+        stamps = [datetime.fromtimestamp(x[1] / 1000, UTC) for x in items]
+        return {
+            "windows": len(items),
+            "distinct_symbols": len({x[0] for x in items}),
+            "by_month_utc": dict(sorted(Counter(t.strftime("%Y-%m") for t in stamps).items())),
+            "by_hour_utc": dict(sorted(Counter(f"{t.hour:02d}" for t in stamps).items())),
+            "by_weekday_utc": dict(sorted(Counter(t.strftime("%A") for t in stamps).items())),
+        }
+
+    return {
+        "kind": "FROZEN_RANDOM_SAMPLING_AUDIT_V1",
+        "seed": spec["seed"],
+        "universe_source": spec["universe_source"],
+        "candidates_after_isolation": distribution(unique(candidates)),
+        "selected": distribution(unique(spec["jobs"])),
+        "selected_windows": [
+            {"symbol": s, "decision_at_ms": t, "evaluation_end_ms": e, "split": p}
+            for s, t, e, p in unique(spec["jobs"])
+        ],
+        "selection": "UNIFORM_DISTINCT_SYMBOLS_THEN_RANDOM_ELIGIBLE_WINDOWS",
+        "uniform_calendar_months_guaranteed": False,
+        "outcomes_or_prices_used_for_sampling": False,
+    }
 
 
 def sample_generation(

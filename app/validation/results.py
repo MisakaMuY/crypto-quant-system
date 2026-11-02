@@ -141,7 +141,7 @@ CODE_NOTES = {
     "INVALIDATED_BEFORE_TRIGGER": "触发前已失效",
     "MIN_NOTIONAL_SKIP": "仓位低于最小下单金额",
     # 策略在判断时刻给出的理由
-    "RELATIVE_VOLUME_NOT_CONFIRMED": "成交量没有放大到 1.5 倍",
+    "RELATIVE_VOLUME_NOT_CONFIRMED": "成交量未达到本批冻结阈值",
     "RVOL_BASELINE_UNAVAILABLE": "成交量基准数据不全",
     "ATR_UNAVAILABLE": "波动率数据不足",
     "BREAKOUT_NOT_CONFIRMED": "价格没有突破通道",

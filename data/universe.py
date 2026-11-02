@@ -83,19 +83,36 @@ def load_daily(store_dir: Path) -> pd.DataFrame:
 class PoolResult:
     pool: pd.DataFrame  # month, symbol, rank, quote_volume
     unconfirmed: pd.DataFrame  # month, symbol, would_rank：因分类未确认而排除、否则会进池的
+    incomplete: pd.DataFrame  # month, symbol, rows, unique_days: ranking coverage failures
 
 
 def monthly_pool(
     daily: pd.DataFrame, classes: dict[str, str], cfg: UniverseConfig, end: str
 ) -> PoolResult:
     first_seen = daily.groupby("symbol").open_time.min()
-    rows, skipped = [], []
+    rows, skipped, incomplete = [], [], []
     for month in pd.period_range(cfg.start, end, freq="M"):
         cut = pd.Timestamp(month.start_time, tz="UTC")
         window = daily[
             (daily.open_time < cut) & (daily.open_time >= cut - pd.Timedelta(days=cfg.volume_days))
         ]
-        volume = window.groupby("symbol").quote_volume.sum()
+        expected = pd.date_range(
+            cut - pd.Timedelta(days=cfg.volume_days), cut, freq="D", inclusive="left"
+        )
+        complete = []
+        for symbol, group in window.groupby("symbol"):
+            values = pd.to_numeric(group.quote_volume, errors="coerce")
+            if (
+                len(group) == cfg.volume_days
+                and list(group.open_time.sort_values()) == list(expected)
+                and values.notna().all()
+                and values.ge(0).all()
+                and values.lt(float("inf")).all()
+            ):
+                complete.append(symbol)
+            else:
+                incomplete.append((str(month), symbol, len(group), group.open_time.nunique()))
+        volume = window[window.symbol.isin(complete)].groupby("symbol").quote_volume.sum()
         aged = first_seen[first_seen <= cut - pd.Timedelta(days=cfg.min_age_days)].index
         ranked = volume[volume.index.isin(aged)].sort_values(ascending=False, kind="stable")
         candidates = [s for s in ranked.index if classes.get(s, UNKNOWN) != TRADFI]
@@ -111,6 +128,7 @@ def monthly_pool(
     return PoolResult(
         pd.DataFrame(rows, columns=["month", "symbol", "rank", "quote_volume"]),
         pd.DataFrame(skipped, columns=["month", "symbol", "would_rank"]),
+        pd.DataFrame(incomplete, columns=["month", "symbol", "rows", "unique_days"]),
     )
 
 

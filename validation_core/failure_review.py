@@ -24,6 +24,8 @@ def summarize_failures(spec, report, paper=None):
     outcomes = Counter()
     categories = Counter()
     by_strategy = defaultdict(Counter)
+    no_trade_gates = Counter()
+    no_trade_watched_bars = 0
     for row in report["rows"]:
         job = jobs[row["run_id"]]
         status = row["status"]
@@ -53,6 +55,9 @@ def summarize_failures(spec, report, paper=None):
             tags.append("ENTRY_OR_RISK_REVIEW")
         if status == "NO_TRADE":
             by_strategy[version]["NORMAL_NO_TRADE"] += 1
+            scan = row.get("scan") or {}
+            no_trade_gates.update(scan.get("first_failed_gate_counts", {}))
+            no_trade_watched_bars += scan.get("bars_watched", 0)
         for tag in tags:
             categories[tag] += 1
         if tags:
@@ -109,7 +114,7 @@ def summarize_failures(spec, report, paper=None):
                 "action": "VALIDATION_REPORT_ONLY_NO_PARAMETER_TUNING",
                 "priority": 2,
                 "state": "REPORT_ONLY",
-                "reason": "验证期用于评估，不能利用结果反复调参。",
+                "reason": "VALIDATION和独立FORWARD_RESEARCH只作评估报告，不能据此反复调参。",
             }
         )
     paper_summary = {"available": False}
@@ -142,6 +147,13 @@ def summarize_failures(spec, report, paper=None):
         }
     return {
         "kind": "RESEARCH_FAILURE_REVIEW_V1",
+        "no_trade_observations": {
+            "watched_bars": no_trade_watched_bars,
+            "first_failed_gate_counts": dict(sorted(no_trade_gates.items())),
+            "all_failed_conditions_measured": False,
+            "no_trade_is_strategy_failure": False,
+            "missed_profit_inferred": False,
+        },
         "source_spec_hash": digest(spec),
         "source_report_hash": digest(report),
         "generation_label": spec["generation"],

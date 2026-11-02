@@ -53,7 +53,7 @@ def default_pool() -> Path | None:
     from data.config import load_config
 
     folder = load_config().store_dir / "binance_um" / "universe"
-    pools = sorted(folder.glob("pool_top*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+    pools = sorted(folder.rglob("pool_top*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
     return pools[0] if pools else None
 
 
@@ -72,6 +72,8 @@ def validate(b: BatchInput, now: datetime | None = None) -> list[str]:
         low, high = SPLIT_PERIODS[b.split]
         if not low <= b.first_month <= b.last_month <= high:
             errors.append(f"{b.split} 只能用 {low} 至 {high} 的数据（决策 0011）")
+    elif b.split == "FORWARD_RESEARCH" and b.first_month < "2026-10":
+        errors.append("FORWARD_RESEARCH 只能从2026-10开始，不解封1–9月")
     if b.split not in runner.SPLITS:
         errors.append(f"数据切分只能是 {' / '.join(runner.SPLITS)}")
     if not 1 <= b.count <= 500 or not 1 <= b.windows_per_symbol <= 5:
@@ -313,6 +315,11 @@ def _note(row: dict) -> str:
         exits = [c for c in EXIT_CODES if c in row["reason_codes"]]
         return plain(exits[0]) if exits else ""
     if row["status"] == "NO_TRADE":
+        scan = row.get("scan") or {}
+        counts = scan.get("first_failed_gate_counts")
+        if counts:
+            detail = "；".join(f"{plain(code)} {n}根" for code, n in sorted(counts.items()))
+            return f"检查{scan.get('bars_watched', 0)}根，无信号；首个未通过条件：{detail}"
         reasons = row.get("signal_reasons") or row["reason_codes"]
         return plain(reasons[0]) if reasons else ""
     meaningful = [c for c in row["reason_codes"] if c != "OHLC_MODEL_NOT_LIVE_EXECUTION"]

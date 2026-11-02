@@ -99,6 +99,8 @@ def test_s1_inventory_preserves_ideas_and_does_not_admit_runtime_plugins(tmp_pat
     references = [BASELINE, *(s["path"] for s in baseline["sources"])]
     if (ROOT / POINTER).is_file():
         references.extend([POINTER, str(baseline_path().relative_to(ROOT))])
+    if baseline.get("previous_revision"):
+        references.append(baseline["previous_revision"]["path"])
     for source in references:
         dest = tmp_path / source
         dest.parent.mkdir(parents=True, exist_ok=True)

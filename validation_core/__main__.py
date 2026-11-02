@@ -437,7 +437,7 @@ def main() -> int:
                 "jobs": len(spec["jobs"]),
             }
         elif args.command == "sample-generation":
-            from validation_core.generation import read_json, sample_generation
+            from validation_core.generation import read_json, sample_generation, sampling_audit
 
             candidates = read_json(args.candidates)
             isolation = None
@@ -469,6 +469,10 @@ def main() -> int:
                     "x", encoding="utf-8"
                 ) as stream:
                     stream.write(canonical(isolation) + "\n")
+            audit = sampling_audit(candidates, spec)
+            spec["changes"].append("Frozen random sampling audit: " + digest(audit))
+            with (args.output.parent / "SamplingAudit.json").open("x", encoding="utf-8") as stream:
+                stream.write(canonical(audit) + "\n")
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")
             result = {

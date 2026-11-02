@@ -11,6 +11,8 @@ from typing import Any
 
 from validation_core import SCHEMA_VERSION
 
+FORWARD_RESEARCH_START_MS = 1_790_812_800_000  # 2026-10-01T00:00:00Z
+
 
 def decimal(value: str | Decimal | int) -> Decimal:
     if isinstance(value, (float, bool)):
@@ -125,8 +127,11 @@ class RunManifest:
             "REGRESSION",
             "LIVE_DEMO",
             "LOCAL_PAPER",
+            "FORWARD_RESEARCH",
         }:
             raise ValueError("Unknown split")
+        if self.split == "FORWARD_RESEARCH" and self.front_start_ms < FORWARD_RESEARCH_START_MS:
+            raise ValueError("Forward research history must not enter the sealed Jan–Sep 2026 set")
         object.__setattr__(self, "initial_equity", decimal(self.initial_equity))
         if self.initial_equity <= 0 or self.schema_version != SCHEMA_VERSION:
             raise ValueError("Invalid equity or schema version")

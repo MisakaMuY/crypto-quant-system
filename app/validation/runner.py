@@ -39,7 +39,7 @@ STRATEGIES = {
 }
 
 BAR_MS = 300_000  # P01 固定 5m
-SPLITS = ("TRAIN", "VALIDATION", "REGRESSION")  # SEALED_OOS 走封存流程，不从这里开
+SPLITS = ("TRAIN", "VALIDATION", "REGRESSION", "FORWARD_RESEARCH")
 MIN_HISTORY_DAYS = 21  # P01 预热需要 21 天连续 5m 历史
 MIN_EVAL_HOURS = 4  # P01 默认最长持有 4 小时
 # AGENTS.md §3：每笔风险 ≤ 1% 权益；杠杆默认 3 倍、硬上限 100 倍（决策 0009，核心也会拒绝越界）
@@ -97,6 +97,11 @@ def validate(case: CaseInput, now: datetime | None = None) -> list[str]:
         errors.append(f"评估时长至少 {need} 小时（入场截止 + 最长持有 4 小时）")
     if case.split not in SPLITS:
         errors.append(f"数据切分只能是 {' / '.join(SPLITS)}")
+    if case.split == "FORWARD_RESEARCH" and case.decision_at.tzinfo is not None:
+        from validation_core.contracts import FORWARD_RESEARCH_START_MS
+
+        if _ms(case.decision_at) - case.history_days * 86_400_000 < FORWARD_RESEARCH_START_MS:
+            errors.append("10月后研究的预热数据也必须在2026-10-01以后，不能进入封存集")
     if case.generation < 0 or case.seed < 0:
         errors.append("代数和种子不能为负")
     if case.strategy not in STRATEGIES:

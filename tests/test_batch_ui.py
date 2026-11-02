@@ -186,6 +186,9 @@ def test_batch_page_lists_reports_without_running(qapp, tmp_path, monkeypatch):
     assert page.batches.count() == 1 and page.report["generation"] == 1
     assert page.start_button.isEnabled() and not page.cancel_button.isEnabled()
     assert page.leverage.maximum() == batch.runner.LEVERAGE_MAX and page.leverage.value() == 3
+    assert page.auto_seed.isChecked() and not page.seed.isEnabled()
+    page.auto_seed.setChecked(False)
+    assert page.seed.isEnabled()
     assert page.table.rowCount() == 6 and "共检验 6 次" in page.summary.text()
     page.split.setCurrentText("VALIDATION")  # 换切分时月份自动跟着换（决策 0011）
     assert (page.first_month.text(), page.last_month.text()) == ("2025-01", "2025-12")

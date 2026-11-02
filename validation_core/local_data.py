@@ -80,7 +80,7 @@ class LocalCaseRequest:
     def manifest(self, config: SimulationConfig, sources: tuple[SourceRef, ...]) -> RunManifest:
         if self.availability_model != AVAILABILITY_MODEL:
             raise ValueError("Explicit BAR_CLOSE_ASSUMED research model required")
-        if self.split not in {"TRAIN", "VALIDATION", "REGRESSION"}:
+        if self.split not in {"TRAIN", "VALIDATION", "REGRESSION", "FORWARD_RESEARCH"}:
             raise ValueError("Local bridge cannot prepare/release a sealed final set")
         if config.funding_complete:
             # Fixed-capital 1x and isolated risk-budget leverage are both allowed here.
