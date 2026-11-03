@@ -12,6 +12,8 @@ def test_environment_specific_balance_reads_never_send_orders(tmp_path):
     assert demo["connected"] and demo["available_usdt"] == "750"
     assert demo["execution_enabled"] is False and demo["live_execution_enabled"] is False
     assert "uid" not in demo and client.creates == [] and client.leverages == []
+    assert demo["exposure"]["state"] == "OBSERVED_FLAT"
+    assert demo["exposure"]["trade_authorization"] is False
     mismatch = account_report(tmp_path / ".env", "live", factory=lambda *_: client)
     assert not mismatch["connected"] and mismatch["reason"] == "ACCOUNT_ENVIRONMENT_MISMATCH"
 
@@ -99,3 +101,57 @@ def test_exchange_connection_never_replaces_local_session(tmp_path, monkeypatch)
     assert latest.read_bytes() == before
     assert service.latest_history_path() == local
     assert service.okx_history_path() == store.path
+
+
+def test_read_only_exposure_keeps_signed_positions_and_never_claims_ownership():
+    from execution.okx_account import exposure_report
+
+    client = Client()
+    client.positions = [
+        {"instId": "BTC-USDT-SWAP", "pos": "-2", "posSide": "net", "mgnMode": "cross"}
+    ]
+    client.algos = [{"ordType": "trigger"}]
+    report = exposure_report(client)
+    assert report["complete"] and report["state"] == "EXPOSURE_REQUIRES_RECONCILIATION"
+    assert report["positions"][0]["signed_contracts"] == "-2"
+    assert report["positions"][0]["ownership"] == "NOT_RECONCILED"
+    assert report["pending_orders_present"] and not report["trade_authorization"]
+    assert not client.creates and not client.cancels and not client.leverages
+
+
+def test_exposure_failure_or_invalid_quantity_is_unknown_not_flat():
+    from execution.okx_account import exposure_report
+
+    client = Client()
+    for value in (None, "", "NaN", True):
+        client.positions = [{"instId": "BTC-USDT-SWAP", "pos": value}]
+        report = exposure_report(client)
+        assert not report["complete"] and report["positions"] is None
+        assert report["pending_orders_present"] is None
+    client.positions = []
+    client.privateGetTradeOrdersAlgoPending = lambda _: {"code": "500", "data": []}
+    assert exposure_report(client)["state"] == "ACCOUNT_EXPOSURE_UNKNOWN"
+
+
+def test_pause_explanation_does_not_hide_unreconciled_exposure(qapp, tmp_path, monkeypatch):
+    import time
+
+    from execution.runtime_store import RuntimeStore
+
+    path = tmp_path / "history.sqlite3"
+    store = RuntimeStore(path)
+    store.begin(
+        "owner",
+        {
+            "kind": "DEMO_RUNTIME_V1",
+            "status": "OBSERVING_NO_ORDERS",
+            "controller_state": "HALTED_WITH_EXPOSURE",
+            "heartbeat_ms": time.time_ns() // 1000000,
+            "positions": [],
+            "blockers": ["USER_PAUSED_NEW_ENTRIES"],
+        },
+    )
+    monkeypatch.setattr("app.pages.okx_trading.okx_history_path", lambda: path)
+    page = OkxTradingPage(env_path=tmp_path / ".env")
+    assert "账本核对" in page.runtime_status.text()
+    assert "账户持仓/挂单" in page.account_exposure_label.text()

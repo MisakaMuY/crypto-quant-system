@@ -221,7 +221,13 @@ def run_paper_service(
                         or circuit.latched
                     ):
                         plan_observation(
-                            scanner, store, scan, investment, leverage, venue="LOCAL_PAPER"
+                            scanner,
+                            store,
+                            scan,
+                            investment,
+                            leverage,
+                            venue="LOCAL_PAPER",
+                            progress=publish,
                         )
                     else:
                         engine.cycle(scan, publish=publish)

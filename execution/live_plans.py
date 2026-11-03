@@ -120,18 +120,31 @@ def freeze_candidate(
     return plan, archive
 
 
-def plan_observation(scanner, store, scan, investment, leverage, *, venue="LIVE_DEMO"):
+def plan_observation(
+    scanner, store, scan, investment, leverage, *, venue="LIVE_DEMO", progress=lambda: None
+):
     from execution.live_engine import deployed_plugins, research_versions
 
-    for row in scan["rows"]:
+    scan["analysis_progress"] = {"completed": 0, "total": len(scan["rows"])}
+    for index, row in enumerate(scan["rows"]):
+        matched = False
         for strategy, _version in research_versions():
             factory, parameters, regime = deployed_plugins()[strategy]
             plugin = factory()
-            if (
-                row["regime"] != regime
-                or scan["decision_at_ms"] % plugin.spec.execution_interval_ms
-            ):
+            if row["regime"] != regime:
                 continue
+            matched = True
+            interval = plugin.spec.execution_interval_ms
+            if scan["decision_at_ms"] % interval:
+                row.update(
+                    analysis_status="WAIT_BAR_CLOSE",
+                    reason="WAIT_STRATEGY_BAR_CLOSE",
+                    next_decision_at_ms=(scan["decision_at_ms"] // interval + 1) * interval,
+                )
+                progress()
+                continue
+            row.update(analysis_status="ANALYZING", selected_strategy=strategy)
+            progress()
             try:
                 freeze_candidate(
                     scanner,
@@ -144,10 +157,20 @@ def plan_observation(scanner, store, scan, investment, leverage, *, venue="LIVE_
                     leverage,
                     venue=venue,
                 )
+                row["analysis_status"] = "COMPLETE"
             except Exception as error:
                 category, reason = failure_reason(error)
                 row.update(
                     reason=category + ":" + reason,
                     decision="NO_TRADE",
+                    analysis_status="INPUT_OR_ANALYSIS_ERROR",
                 )
+            progress()
+        if not matched:
+            row["analysis_status"] = "NO_MATCHING_RESEARCH_STRATEGY"
+            if row.get("reason") == "PLAN_EVALUATION_REQUIRED":
+                row["reason"] = "NO_STRATEGY_FOR_REGIME"
+            progress()
+        scan["analysis_progress"]["completed"] = index + 1
+        progress()
     return scan

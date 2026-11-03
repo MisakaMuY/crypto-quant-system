@@ -150,7 +150,7 @@ def test_once_is_observation_only_even_when_the_account_supports_contracts(tmp_p
     monkeypatch.setattr(service, "PublicScanner", lambda *_a, **_k: scan)
     monkeypatch.setattr(service, "admitted_versions", lambda: ())
     monkeypatch.setattr(service, "research_versions", lambda: (("P01_DUAL_5M", "1.0.0"),))
-    monkeypatch.setattr(service, "plan_observation", lambda _s, _d, result, *_: result)
+    monkeypatch.setattr(service, "plan_observation", lambda _s, _d, result, *_, **_kw: result)
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("--once cannot start a trading manager")

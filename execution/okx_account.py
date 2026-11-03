@@ -8,7 +8,70 @@ from pathlib import Path
 import ccxt
 
 from exchange.okx import ENV_FILE, has_keys, load_env, make_client
-from execution.okx_demo import DemoTransportError, account_history_path, client_from_local_env
+from execution.okx_demo import (
+    ALGO_TYPES,
+    DemoTransportError,
+    account_history_path,
+    client_from_local_env,
+)
+
+
+def exposure_report(client):
+    """Account-wide read-only exposure; never infer program ownership from a symbol."""
+    started = time.time_ns() // 1_000_000
+    try:
+        positions = []
+        for row in read_rows(client.privateGetAccountPositions, {}):
+            value = row.get("pos")
+            if value in (None, "") or isinstance(value, bool):
+                raise ValueError("Unknown position size")
+            size = Decimal(str(value))
+            if not size.is_finite():
+                raise ValueError("Unknown position size")
+            if size:
+                if not isinstance(row.get("instId"), str) or not row["instId"]:
+                    raise ValueError("Unknown position instrument")
+                positions.append(
+                    {
+                        "instrument": row["instId"],
+                        "signed_contracts": str(size),
+                        "position_side": row.get("posSide", "unknown"),
+                        "margin_mode": row.get("mgnMode", "unknown"),
+                        "ownership": "NOT_RECONCILED",
+                    }
+                )
+        orders = read_rows(client.privateGetTradeOrdersPending, {"limit": "100"})
+        counts = {
+            kind: len(
+                read_rows(
+                    client.privateGetTradeOrdersAlgoPending, {"ordType": kind, "limit": "100"}
+                )
+            )
+            for kind in ALGO_TYPES
+        }
+        if not 0 <= time.time_ns() // 1_000_000 - started <= 10_000:
+            raise ValueError("Exposure snapshot stale")
+        return {
+            "complete": True,
+            "observed_at_ms": started,
+            "positions": positions,
+            "pending_orders_present": bool(orders) or any(counts.values()),
+            "ordinary_orders_at_least": len(orders),
+            "algo_orders_at_least": counts,
+            "state": "EXPOSURE_REQUIRES_RECONCILIATION"
+            if positions or orders or any(counts.values())
+            else "OBSERVED_FLAT",
+            "trade_authorization": False,
+        }
+    except Exception:  # noqa: BLE001 — never turn a failed read into a flat account
+        return {
+            "complete": False,
+            "observed_at_ms": started,
+            "positions": None,
+            "pending_orders_present": None,
+            "state": "ACCOUNT_EXPOSURE_UNKNOWN",
+            "trade_authorization": False,
+        }
 
 
 def credentials_path(path: Path) -> Path:
@@ -123,6 +186,7 @@ def account_report(path: Path, mode: str, *, factory=account_client):
         )
         if mode == "demo":
             report["history_path"] = str(account_history_path(config.get("uid")))
+            report["exposure"] = exposure_report(client)
         report["observed_at_ms"] = time.time_ns() // 1_000_000
         report["reason"] = (
             "DEMO_READ_COMPLETE" if mode == "demo" else "LIVE_READ_ONLY_EXECUTION_LOCKED"

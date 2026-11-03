@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QComboBox, QLabel
 
 from app.info import explained
 from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
@@ -50,6 +50,11 @@ class OkxTradingPage(AutoTradingPage):
         self.start_button.setText("开始欧易模拟自动交易")
         self.start_button.setEnabled(False)
         self.check_button.setText("读取所选账户资金")
+        self.account_exposure_label = QLabel(
+            "交易所账户持仓/挂单：尚未读取；下方持仓表仅显示程序跟踪的仓位。"
+        )
+        self.account_exposure_label.setWordWrap(True)
+        self.layout().insertWidget(3, self.account_exposure_label)
         self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
         self._account_timer = QTimer(self)
         self._account_timer.timeout.connect(self._refresh_visible_account)
@@ -80,6 +85,7 @@ class OkxTradingPage(AutoTradingPage):
 
     def mode_changed_selection(self):
         self.account_read = None
+        self.account_exposure_label.setText("交易所账户持仓/挂单：切换模式后需重新读取。")
         self.positions.setRowCount(0)
         self.candidates.setRowCount(0)
         self.table.setRowCount(0)
@@ -117,6 +123,27 @@ class OkxTradingPage(AutoTradingPage):
                 if report.get("kind") != "OKX_ACCOUNT_READ_ONLY_V1" or report.get("mode") != mode:
                     raise ValueError("Unexpected account report")
                 self.account_read = report
+                exposure = report.get("exposure") or {}
+                if mode == "demo" and exposure.get("complete"):
+                    positions = exposure["positions"]
+                    detail = "；".join(
+                        f"{p['instrument']} 净合约数{p['signed_contracts']}（归属待核对）"
+                        for p in positions
+                    )
+                    self.account_exposure_label.setText(
+                        f"交易所账户持仓 {len(positions)} 项；"
+                        + (
+                            "有待核对挂单。"
+                            if exposure["pending_orders_present"]
+                            else "未观察到挂单。"
+                        )
+                        + detail
+                        + " 下方仅显示程序跟踪仓位，空表不代表交易所空仓。"
+                    )
+                elif mode == "demo":
+                    self.account_exposure_label.setText(
+                        "交易所账户持仓/挂单读取不完整，不能判断空仓；不会自动接管或平仓。"
+                    )
                 if report["connected"]:
                     self.balance_label.setText(
                         f"{'欧易模拟盘' if mode == 'demo' else '欧易实盘'}："
@@ -180,6 +207,17 @@ class OkxTradingPage(AutoTradingPage):
             )
             return
         super().poll_service()
+        path = self.session_path()
+        if path:
+            from execution.runtime_store import RuntimeStore
+
+            snapshot = RuntimeStore(path).snapshot() or {}
+            if snapshot.get("controller_state") == "HALTED_WITH_EXPOSURE":
+                self.runtime_status.setText(
+                    "账户持仓或挂单尚未与程序账本核对，已阻止新开仓。"
+                    "程序跟踪表为空也可能有账户原有持仓；请先读取账户持仓详情。"
+                    "不会自动接管、平仓或解除风控。"
+                )
         report = self.account_read or {}
         active = self.stop_button.isEnabled()
         permitted = (
@@ -218,6 +256,7 @@ class OkxTradingPage(AutoTradingPage):
             universe_mode=self.universe_mode.currentData(),
         )
         self.start_button.setEnabled(False)
+        self._launch_requested_ms = time.time_ns() // 1_000_000
         self.runtime_status.setText("正在启动欧易模拟服务，重新核对账户和风控；尚不能视为已开仓。")
 
     def resume_service(self):

@@ -75,7 +75,7 @@ def test_local_status_exposes_virtual_balance_and_complete_candidate_reason(
     page = AutoTradingPage()
     assert "虚拟现金 1000.0000 USDT" in page.runtime_status.text()
     assert "当前空仓" in page.runtime_status.text()
-    assert page.candidates.item(0, 4).text() == "策略条件尚未满足，保持空仓"
+    assert page.candidates.item(0, 4).text().startswith("策略条件尚未满足，保持空仓")
     assert page.candidates.item(0, 4).toolTip() == reason
 
 

@@ -47,6 +47,7 @@ class AutoTradingPage(QWidget):
         self.env_path = env_path
         self._check_process = None
         self._service_pid = None
+        self._launch_requested_ms = None
         self._resume_process = None
         title = QLabel("模拟自动交易")
         title.setObjectName("PageTitle")
@@ -208,6 +209,7 @@ class AutoTradingPage(QWidget):
                 universe_mode=self.universe_mode.currentData(),
             )
             self.start_button.setEnabled(False)
+            self._launch_requested_ms = time.time_ns() // 1_000_000
             self.runtime_status.setText("正在启动本地虚拟盘，核对虚拟账本和公开行情。")
         except Exception:
             self.runtime_status.setText("模拟运行未能启动，请检查本机设置。")
@@ -307,10 +309,12 @@ class AutoTradingPage(QWidget):
             return
         path = self.session_path()
         if path is None:
+            self._show_missing_startup()
             return
         try:
             snapshot = RuntimeStore(path).snapshot()
             if snapshot is None:
+                self._show_missing_startup()
                 return
             self.history_path = path
             models = snapshot.get("model_deployment", {})
@@ -427,9 +431,13 @@ class AutoTradingPage(QWidget):
                 "NO_ADMITTED_STRATEGY": "没有通过准入的策略",
                 "ACCOUNT_MODE_NOT_SUPPORTED": "模拟账户仍非合约模式",
                 "EXECUTION_INTEGRATION_NOT_ACCEPTED": "交易执行链路尚未验收",
-                "USER_PAUSED_NEW_ENTRIES": "新开仓已暂停，可人工复核后恢复",
+                "USER_PAUSED_NEW_ENTRIES": (
+                    "新开仓已暂停（用户操作或服务重启）；恢复前自动核对账户，正常交易无需逐笔确认"
+                ),
                 "CIRCUIT_BREAKER": "已触发熔断，暂停新开仓",
                 "PLAN_EVALUATION_REQUIRED": "等待策略检查",
+                "WAIT_STRATEGY_BAR_CLOSE": "等待该策略周期K线收盘，再判断入场",
+                "NO_STRATEGY_FOR_REGIME": "当前行情暂无匹配研究策略",
                 "CLOSED_HISTORY_UNKNOWN": "已收盘行情不完整，保持空仓",
                 "PORTFOLIO_POSITION_LIMIT": "已达持仓上限，等待已有仓位退出",
                 "ALREADY_HOLDING_CONTRACT": "已有该合约持仓，不重复开仓",
@@ -439,7 +447,17 @@ class AutoTradingPage(QWidget):
                     "状态更新已中断，以下为最后记录，请核对后台"
                     if not active
                     and status
-                    in {"LOCAL_PAPER_RUNNING", "LOCAL_PAPER_SCANNING", "LOCAL_PAPER_MANAGING"}
+                    in {
+                        "STARTING",
+                        "SCANNING",
+                        "OBSERVING_NO_ORDERS",
+                        "RESEARCH_DEMO_RUNNING",
+                        "MANAGING_WITH_ERRORS",
+                        "LOCAL_PAPER_STARTING",
+                        "LOCAL_PAPER_RUNNING",
+                        "LOCAL_PAPER_SCANNING",
+                        "LOCAL_PAPER_MANAGING",
+                    }
                     else labels.get(status, "运行状态待核对")
                 )
                 + (
@@ -465,6 +483,13 @@ class AutoTradingPage(QWidget):
                     else ""
                 )
             )
+
+            analysis = (snapshot.get("scan") or {}).get("analysis_progress")
+            if analysis:
+                self.runtime_status.setText(
+                    self.runtime_status.text()
+                    + f" 策略分析 {analysis['completed']}/{analysis['total']}。"
+                )
             rows = (snapshot.get("scan") or {}).get("rows", [])
             self.candidates.setRowCount(len(rows))
             regime_names = {
@@ -476,24 +501,46 @@ class AutoTradingPage(QWidget):
             for index, row in enumerate(rows):
                 reason = row["reason"]
                 if reason.startswith("RESEARCH_SIGNAL:"):
+                    from app.validation.results import CODE_NOTES
+
+                    detail = "、".join(
+                        CODE_NOTES.get(c, c) for c in reason.split(":", 1)[1].split(",")
+                    )
                     reason_text = (
                         "策略条件尚未满足，保持空仓"
                         if row.get("decision") == "NO_TRADE"
                         else "出现研究信号，仍需通过成交和风控检查"
                     )
+                    reason_text += "：" + detail
                 elif reason.startswith("REGIME_UNKNOWN:"):
                     reason_text = "行情状态无法确认，保持空仓"
                 elif reason.startswith("DATA:"):
                     reason_text = "策略所需历史数据不完整，保持空仓"
                 else:
                     reason_text = reasons.get(reason, "数据或策略条件不满足")
+                decision_text = {
+                    "LONG": "研究做多信号",
+                    "SHORT": "研究做空信号",
+                    "NO_TRADE": "空仓观察",
+                }.get(row.get("decision"), "等待条件")
+                if (
+                    reason == "PLAN_EVALUATION_REQUIRED"
+                    or row.get("analysis_status") == "ANALYZING"
+                ):
+                    decision_text = "分析中"
+                if row.get("next_decision_at_ms"):
+                    reason_text += (
+                        "（UTC "
+                        + datetime.fromtimestamp(row["next_decision_at_ms"] / 1000, UTC).strftime(
+                            "%H:%M"
+                        )
+                        + "）"
+                    )
                 values = (
                     row["instrument"],
                     regime_names.get(row["regime"], "未知"),
                     row.get("selected_strategy") or "等待合格研究信号",
-                    {"LONG": "研究做多信号", "SHORT": "研究做空信号", "NO_TRADE": "空仓观察"}.get(
-                        row.get("decision"), "等待条件"
-                    ),
+                    decision_text,
                     reason_text,
                 )
                 for column, value in enumerate(values):
@@ -510,6 +557,15 @@ class AutoTradingPage(QWidget):
             self.refresh_history()
         except (OSError, ValueError, sqlite3.Error, KeyError):
             self.runtime_status.setText("本机运行状态暂时无法读取，自动下单保持停用。")
+
+    def _show_missing_startup(self):
+        if (
+            self._launch_requested_ms is not None
+            and time.time_ns() // 1_000_000 - self._launch_requested_ms > 60_000
+        ):
+            self.runtime_status.setText(
+                "启动超过1分钟仍未收到后台记录，请检查启动日志；尚未确认运行成功。"
+            )
 
     def check_connection(self) -> None:
         if self._check_process is not None:

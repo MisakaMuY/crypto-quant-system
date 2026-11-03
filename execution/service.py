@@ -195,6 +195,7 @@ def run_service(
         scanner = PublicScanner(client, store, progress=publish)
         try:
             while True:
+                entry_blocked = False
                 versions = admitted_versions()
                 research = research_versions()
                 payload["admitted_strategies"] = versions
@@ -218,8 +219,10 @@ def run_service(
                     payload["controller_state"] = engine.tick(new_entries=False)
                     publish()
                     if payload["controller_state"] != "READY":
-                        time.sleep(5)
-                        continue
+                        entry_blocked = True
+                        if journal_positions(store.history):
+                            time.sleep(5)
+                            continue
                 if store.snapshot()["pause_requested"]:
                     payload["blockers"].append("USER_PAUSED_NEW_ENTRIES")
                 payload["status"] = "SCANNING"
@@ -232,8 +235,12 @@ def run_service(
                     universe, admitted=tuple(s + ":" + v for s, v in (*versions, *research))
                 )
                 payload["scan"] = scan
-                if research and engine is None:
-                    scan = plan_observation(scanner, store, scan, investment, leverage)
+                if research and (
+                    engine is None or entry_blocked or store.snapshot()["pause_requested"]
+                ):
+                    scan = plan_observation(
+                        scanner, store, scan, investment, leverage, progress=publish
+                    )
                 with exclusive_file(store.path.with_suffix(".lock")):
                     state, _ = store.history.snapshot()
                     store.history.append(
@@ -256,7 +263,11 @@ def run_service(
                         )
                     )
                 payload["status"] = "OBSERVING_NO_ORDERS"
-                if engine is not None and not store.snapshot()["pause_requested"]:
+                if (
+                    engine is not None
+                    and not entry_blocked
+                    and not store.snapshot()["pause_requested"]
+                ):
                     payload["controller_state"] = engine.cycle(scan, publish=publish)
                     payload["status"] = "RESEARCH_DEMO_RUNNING"
                 payload["orders_submitted"] = sum(
