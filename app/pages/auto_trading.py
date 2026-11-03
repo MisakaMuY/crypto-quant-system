@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QTimer, Signal
+from PySide6.QtCore import QProcess, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from app.entry_status import entry_permission_text
 from app.info import explained
+from app.table_zoom import table_zoom
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
 from execution.research_report import demo_research_report
@@ -125,6 +127,7 @@ class AutoTradingPage(QWidget):
         form.addRow("账户余额", self.balance_label)
         form.addRow("盈亏", self.pnl_label)
         self._editing_settings = False
+        self._syncing_settings = False
         self.edit_settings_button = QPushButton("编辑下次启动设置")
         self.edit_settings_button.clicked.connect(self.edit_next_settings)
         self.cancel_settings_button = QPushButton("取消修改")
@@ -149,6 +152,12 @@ class AutoTradingPage(QWidget):
             control.setStyleSheet(
                 "#TradeSetting {border:1px solid #666; border-radius:5px; padding:3px 8px;}"
             )
+            signal = (
+                control.valueChanged
+                if hasattr(control, "valueChanged")
+                else control.currentIndexChanged
+            )
+            signal.connect(self._settings_edited)
         self.allocation_help = QLabel(
             "五仓模式：每仓最多使用总投入的1/5；全部仓位共用账户1%止损风险预算。没有合格机会就空仓，不要求用满。"
         )
@@ -195,7 +204,16 @@ class AutoTradingPage(QWidget):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        layout = QVBoxLayout(self)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        self.content_layout = layout
+        self.scroll_area.setWidget(content)
+        root_layout = QVBoxLayout(self)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.addWidget(self.scroll_area)
         layout.setContentsMargins(48, 32, 48, 32)
         layout.addWidget(title)
         layout.addWidget(self.status)
@@ -207,12 +225,38 @@ class AutoTradingPage(QWidget):
             controls.addWidget(button)
         layout.addLayout(controls)
         layout.addWidget(self.runtime_status)
+        self._zoom_dialogs = {}
+        layout.addLayout(
+            self.table_heading(
+                "positions",
+                "程序跟踪的持仓",
+                self.positions,
+                "只显示程序账本跟踪的仓位，不代表交易所没有其他手动仓位。",
+            )
+        )
         layout.addWidget(self.positions)
+        layout.addLayout(
+            self.table_heading(
+                "candidates",
+                "候选合约与策略判断",
+                self.candidates,
+                "当前扫描和量策检查，不是成交记录；具体未通过条件在原因列。",
+            )
+        )
         layout.addWidget(self.candidates)
         reads = QHBoxLayout()
         reads.addWidget(self.check_button)
         reads.addWidget(self.refresh_button)
         layout.addLayout(reads)
+        layout.addLayout(
+            self.table_heading(
+                "history",
+                "运行事件记录（含未交易的判断）",
+                self.table,
+                "LIVE_RESEARCH_PLAN是研究判断；READY是控制器状态，不表示买入。"
+                "订单列为空表示本事件无关联订单。UTC加8小时为北京时间。",
+            )
+        )
         layout.addWidget(self.table)
         self.refresh_history()
         self._timer = QTimer(self)
@@ -231,6 +275,26 @@ class AutoTradingPage(QWidget):
             self.margin_mode,
             self.universe_mode,
         )
+
+    def _settings_edited(self, *_args):
+        if not self._syncing_settings:
+            self.edit_next_settings()
+
+    def table_heading(self, key, title, source, explanation):
+        row = QHBoxLayout()
+        row.addWidget(QLabel(title), 1)
+        button = QPushButton("放大查看")
+        button.clicked.connect(lambda: self.expand_table(key, title, source, explanation))
+        row.addWidget(button)
+        return row
+
+    def expand_table(self, key, title, source, explanation):
+        if key not in self._zoom_dialogs:
+            self._zoom_dialogs[key] = table_zoom(self, source, title, explanation)
+        dialog = self._zoom_dialogs[key]
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def edit_next_settings(self):
         self._editing_settings = True
@@ -416,10 +480,7 @@ class AutoTradingPage(QWidget):
             self.start_button.setEnabled(not active and self._margin_supported())
             self.stop_button.setEnabled(active)
             for control in self.setting_controls():
-                control.setEnabled(
-                    (not active or self._editing_settings)
-                    and (control is not self.allocation_mode or control.count() > 1)
-                )
+                control.setEnabled(control is not self.allocation_mode or control.count() > 1)
             self.running_settings.setText(
                 f"后台实际设置：总投入 {snapshot.get('investment', '未知')} USDT；"
                 f"杠杆 {snapshot.get('leverage', '未知')} 倍；"
@@ -433,14 +494,13 @@ class AutoTradingPage(QWidget):
             )
             if not self._editing_settings:
                 self.settings_note.setText(
-                    "运行中参数已锁定，点击“编辑下次启动设置”可输入草稿。"
-                    if active
-                    else "可编辑下次启动参数；启动时仍会独立核对账户和风控。"
+                    "可直接输入或选择，修改自动成为本窗口的下次启动草稿，不改变后台当前设置。"
                 )
             if active and not self._editing_settings:
-                self.universe_mode.setCurrentIndex(
-                    self.universe_mode.findData(snapshot.get("universe_mode", "NORMAL"))
-                )
+                with QSignalBlocker(self.universe_mode):
+                    self.universe_mode.setCurrentIndex(
+                        self.universe_mode.findData(snapshot.get("universe_mode", "NORMAL"))
+                    )
             pnl = snapshot.get("pnl")
             if pnl is not None and snapshot.get("venue") == "LOCAL_PAPER":
                 self.balance_label.setText(
@@ -462,11 +522,16 @@ class AutoTradingPage(QWidget):
                     )
                 )
             if active and not self._editing_settings:
-                self.amount.setValue(float(snapshot.get("investment", self.amount.value())))
-                self.leverage.setValue(snapshot.get("leverage", self.leverage.value()))
-                self.allocation_mode.setCurrentIndex(
-                    self.allocation_mode.findData(snapshot.get("max_positions", 1))
-                )
+                with (
+                    QSignalBlocker(self.amount),
+                    QSignalBlocker(self.leverage),
+                    QSignalBlocker(self.allocation_mode),
+                ):
+                    self.amount.setValue(float(snapshot.get("investment", self.amount.value())))
+                    self.leverage.setValue(snapshot.get("leverage", self.leverage.value()))
+                    self.allocation_mode.setCurrentIndex(
+                        self.allocation_mode.findData(snapshot.get("max_positions", 1))
+                    )
             labels = {
                 "LOCAL_PAPER_STARTING": "本地模拟正在启动",
                 "LOCAL_PAPER_SCANNING": "正在扫描合约和本地模拟信号",

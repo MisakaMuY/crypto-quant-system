@@ -1,5 +1,7 @@
 import time
 
+from PySide6.QtTest import QTest
+
 from app.pages import auto_trading
 from execution.runtime_store import RuntimeStore
 
@@ -22,11 +24,12 @@ def test_running_settings_can_be_drafted_without_poll_overwrite_or_runtime_mutat
     )
     monkeypatch.setattr(auto_trading, "latest_history_path", lambda: path)
     page = auto_trading.AutoTradingPage()
-    assert not page.amount.isEnabled()
+    assert page.amount.isEnabled()
     before = store.snapshot()
-    page.edit_settings_button.click()
     assert page.amount.isEnabled() and page.leverage.isEnabled()
-    page.amount.setValue(350)
+    page.amount.lineEdit().selectAll()
+    QTest.keyClicks(page.amount.lineEdit(), "350")
+    page.amount.interpretText()
     page.leverage.setValue(7)
     page.universe_mode.setCurrentIndex(1)
     page.poll_service()
@@ -38,7 +41,7 @@ def test_running_settings_can_be_drafted_without_poll_overwrite_or_runtime_mutat
     assert store.snapshot() == before
     page.cancel_settings_button.click()
     assert page.amount.value() == 100 and page.leverage.value() == 3
-    assert not page.amount.isEnabled()
+    assert page.amount.isEnabled()
 
 
 def test_native_single_position_limit_remains_locked_in_draft(qapp, tmp_path, monkeypatch):

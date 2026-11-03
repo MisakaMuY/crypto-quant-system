@@ -29,8 +29,8 @@ class OkxTradingPage(AutoTradingPage):
             env_path=credentials_path(env_path),
         )
         self._follow_service = True
-        self.layout().itemAt(0).widget().setText("欧易自动交易")
-        self.layout().insertWidget(
+        self.content_layout.itemAt(0).widget().setText("欧易自动交易")
+        self.content_layout.insertWidget(
             1,
             explained(
                 self.exchange_mode,
@@ -42,8 +42,10 @@ class OkxTradingPage(AutoTradingPage):
         self.balance_label.setWordWrap(True)
         self.pnl_label.setText("账户未实现盈亏：未读取；程序已平净收益尚未核验。")
         self.status.setText("欧易模拟盘订单与本地模型分开记录；实盘当前只读，不能启动自动下单。")
+        self._syncing_settings = True
         self.allocation_mode.clear()
         self.allocation_mode.addItem("欧易执行初版 · 最多1仓", 1)
+        self._syncing_settings = False
         self.allocation_help.setText(
             "欧易适配器当前仅支持单仓。五仓模式在本地虚拟盘验证；所选账户的可用资金仍需扣除你的投入上限及风控预留。"
         )
@@ -55,7 +57,7 @@ class OkxTradingPage(AutoTradingPage):
             "交易所账户持仓/挂单：尚未读取；下方持仓表仅显示程序跟踪的仓位。"
         )
         self.account_exposure_label.setWordWrap(True)
-        self.layout().insertWidget(3, self.account_exposure_label)
+        self.content_layout.insertWidget(3, self.account_exposure_label)
         self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
         self._account_timer = QTimer(self)
         self._account_timer.timeout.connect(self._refresh_visible_account)
