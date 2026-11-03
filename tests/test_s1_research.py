@@ -222,3 +222,25 @@ def test_research_page_shows_s1_and_separate_runtime_research_plugins(qapp):
     assert "90" in page.summary.text() and "S1" in page.summary.text()
     assert page.table.rowCount() == 93
     assert "尚未实现" in page.workflow.text()
+    assert "工程版" in page.summary.text() and "第1代" in page.summary.text()
+    assert page.table.columnCount() == 7
+    page.show_strategy_details(32, 1)
+    assert "STR-033" in page.details.toPlainText()
+    assert "所需数据" in page.details.toPlainText()
+    assert "当前不适用" in page.table.item(32, 4).text()
+    assert "未正式准入" in page.table.item(90, 6).text()
+
+
+def test_knowledge_applicability_is_separate_from_implementation_and_admission():
+    rows = strategy_rows()
+    assert sum("当前不适用" in r["scope_label"] for r in rows) == 10
+    assert sum(r["scope"] == "CRYPTO_CORE" for r in rows) == 80
+    assert {r["role"] for r in rows[:90]} == {
+        "交易信号候选",
+        "风险过滤方法",
+        "组合分配方法",
+        "订单执行方法",
+    }
+    for row in rows:
+        assert row["trade_enabled"] is False and row["details"]
+    assert next(r for r in rows if r["id"] == "STR-036")["version"] == "0.1.0"

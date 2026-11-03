@@ -4,6 +4,28 @@ from research.collector import Collector
 from research.universe_modes import select_universe
 
 
+def test_iteration_button_is_distinct_deduplicated_and_default_threshold_is_100(
+    qapp, tmp_path, monkeypatch
+):
+    from app.pages.research import ResearchPage
+
+    collector = Collector(tmp_path)
+    monkeypatch.setattr("app.pages.research.Collector", lambda: collector)
+    page = ResearchPage()
+    assert page.threshold.value() == 100
+    page.request_upgrade()
+    page.request_upgrade()
+    page.request_help()
+    requests = collector.status()["pending_requests"]
+    assert len(requests) == 2
+    assert {r["category"] for r in requests} == {"ITERATION_REVIEW", "ENGINEERING_HELP"}
+    assert all(r["automatic_trade_authorization"] is False for r in requests)
+    assert collector.status()["enabled"] is False
+    page.threshold.setValue(150)
+    page.save_threshold()
+    assert collector.status()["threshold"] == 150 and not collector.status()["enabled"]
+
+
 def test_collection_watermarks_old_data_deduplicates_and_only_requests_review(tmp_path):
     collector = Collector(tmp_path)
     old = [{"identity": "old", "source": "HISTORICAL_REPLAY"}]

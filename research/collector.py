@@ -44,7 +44,7 @@ class Collector:
                     canonical(
                         {
                             "enabled": False,
-                            "threshold": 50,
+                            "threshold": 100,
                             "reviewed_count": 0,
                             "heartbeat_ms": 0,
                         }
@@ -79,7 +79,7 @@ class Collector:
                 )
             return db.total_changes - before
 
-    def start(self, observations: list[dict], *, threshold=50):
+    def start(self, observations: list[dict], *, threshold=100):
         if type(threshold) is not int or not 10 <= threshold <= 1000:
             raise ValueError("Collection threshold must be 10..1000")
         # First click establishes a watermark. Old results stay available for

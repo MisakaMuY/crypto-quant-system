@@ -64,14 +64,51 @@ def strategy_rows(root: Path = ROOT) -> list[dict]:
             "id": s["id"],
             "name": s["name"],
             "scope": s["scope"],
-            "state": "知识卡片 · 不直接执行",
+            "family": s["family"],
+            "role": {
+                "alpha": "交易信号候选",
+                "risk_overlay": "风险过滤方法",
+                "portfolio": "组合分配方法",
+                "execution": "订单执行方法",
+            }.get(s["kind"], "待分类方法"),
+            "scope_label": (
+                "未来股票 · 当前不适用"
+                if s["scope"] == "FUTURE_STOCK"
+                else "加密市场 · 须适配永续短线"
+            ),
+            "state": (
+                "未来扩展 · 未实现"
+                if s["scope"] == "FUTURE_STOCK"
+                else "已有研究规格 · 待实现"
+                if s["validation_status"] == "SPECIFIED"
+                else "方法已收录 · 待适配实现"
+            ),
+            "details": (
+                f"{s['id']} · {s['name']}\n类别：{s['family']}\n"
+                f"假设：{s['hypothesis']}\n所需数据：{s['data_requirements']}\n"
+                f"失败风险：{s['failure_modes']}\n验证要求：{s['validation_plan']}\n"
+                "状态：知识卡片，不代表代码已实现、数据已齐备或通过回测。"
+                "加密范围也不代表可直接用于单交易所USDT永续；需核验产品、周期、成本及风控。"
+            ),
             "version": s["version"],
             "trade_enabled": False,
         }
         for s in catalog["strategies"]
     ]
     rows.extend(
-        {**entry, "state": "已实现研究插件 · 未正式准入", "trade_enabled": False}
+        {
+            **entry,
+            "state": "已实现研究插件 · 未正式准入",
+            "trade_enabled": False,
+            "family": "已登记研究插件",
+            "role": "研究信号实现",
+            "scope_label": "本地/欧易研究模拟 · 须独立检查",
+            "details": (
+                f"{entry['id']} · {entry['version']}\n"
+                "已实现并登记研究信号插件；是否正在运行，须以交易页实际部署版本和服务状态为准。\n"
+                "研究模拟资格不等于完整成本历史验证或正式准入；本列表不会启用任何交易。"
+            ),
+        }
         for entry in baseline["research_plugins"]
     )
     return rows

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -26,7 +27,7 @@ class ResearchPage(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(48, 32, 48, 32)
-        title = QLabel("量策 S1 研究总览")
+        title = QLabel("量策策略与技术库")
         title.setObjectName("PageTitle")
         layout.addWidget(title)
         self.summary = QLabel()
@@ -49,7 +50,15 @@ class ResearchPage(QWidget):
         self.pause_collect_button = QPushButton("暂停收集")
         self.pause_collect_button.clicked.connect(lambda: self.collector.update(enabled=False))
         self.help_button = QPushButton("请求 Codex 处理问题")
+        self.help_button.setToolTip("提交界面、数据或服务异常的排查请求，不直接升级模型。")
         self.help_button.clicked.connect(self.request_help)
+        self.upgrade_button = QPushButton("请求 Codex 复盘并准备升级")
+        self.upgrade_button.setToolTip(
+            "现在提交迭代复盘请求，不必等满门槛；由Codex核验证据、冻结改进假设并验证。"
+            "提交请求不代表已收到、已升级或准入；已有相同待办时不会重复创建。"
+        )
+        self.upgrade_button.clicked.connect(self.request_upgrade)
+        self.threshold.editingFinished.connect(self.save_threshold)
         self.copy_button = QPushButton("复制待处理请求")
         self.copy_button.clicked.connect(self.copy_requests)
         controls = QHBoxLayout()
@@ -57,20 +66,34 @@ class ResearchPage(QWidget):
             self.threshold,
             self.collect_button,
             self.pause_collect_button,
-            self.help_button,
             self.copy_button,
         ):
             controls.addWidget(widget)
         layout.addLayout(controls)
+        requests = QHBoxLayout()
+        requests.addWidget(self.help_button)
+        requests.addWidget(self.upgrade_button)
+        integrated = QPushButton("查看已整合清单")
+        integrated.clicked.connect(self.show_integrated)
+        requests.addWidget(integrated)
+        layout.addLayout(requests)
         self.collection_label = QLabel()
         self.collection_label.setWordWrap(True)
         layout.addWidget(self.collection_label)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["编号", "策略/技术", "范围", "版本", "证据状态"])
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ["编号", "策略/技术", "类别", "用途", "适用范围", "版本", "实现与证据状态"]
+        )
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.cellClicked.connect(self.show_strategy_details)
         layout.addWidget(self.table, 1)
+        self.details = QPlainTextEdit()
+        self.details.setReadOnly(True)
+        self.details.setMaximumHeight(160)
+        self.details.setPlaceholderText("点选上方条目，查看所需数据、失败风险和验证要求。")
+        layout.addWidget(self.details)
         self.note = QLabel(
             "S1 是统一研究基线，不是把90种方法一起下单。实际研究运行只调用明确登记的插件；"
             "参数规则不等于训练出的预测模型。数据或费用不完整时禁止晋级，正式准入目前为空。"
@@ -113,6 +136,25 @@ class ResearchPage(QWidget):
         )
         self.refresh_collection()
 
+    def request_upgrade(self):
+        self.collector.request_review(
+            "USER_REQUESTED_ITERATION_REVIEW", category="ITERATION_REVIEW"
+        )
+        self.refresh_collection()
+
+    def show_integrated(self):
+        try:
+            load_baseline()
+            self.details.setPlainText(
+                (ROOT / "docs/research/S1/IntegrationStatus.md").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError, KeyError):
+            self.details.setPlainText("整合清单核验失败，请勿据此判断已部署或准入。")
+
+    def save_threshold(self):
+        self.collector.update(threshold=self.threshold.value())
+        self.refresh_collection()
+
     def copy_requests(self):
         requests = self.collector.status()["pending_requests"]
         text = (
@@ -144,16 +186,27 @@ class ResearchPage(QWidget):
         try:
             baseline, rows = load_baseline(), strategy_rows()
             self.summary.setText(
-                f"量策 {baseline['baseline_id']} · {baseline['version']} · 研究体系第"
+                f"量策 {baseline['baseline_id']} · 工程版 {baseline['version']} · 研究体系第"
                 f"{baseline['research_generation']}代。知识卡片90张（加密80/未来股票10）；"
                 f"已登记本地研究运行插件{len(baseline['research_plugins'])}个。所有来源摘要核验通过。"
             )
             self.table.setRowCount(len(rows))
+            self._strategy_rows = rows
             for i, row in enumerate(rows):
-                for j, key in enumerate(("id", "name", "scope", "version", "state")):
-                    self.table.setItem(i, j, QTableWidgetItem(row[key]))
+                for j, key in enumerate(
+                    ("id", "name", "family", "role", "scope_label", "version", "state")
+                ):
+                    item = QTableWidgetItem(row[key])
+                    item.setToolTip(row["details"])
+                    self.table.setItem(i, j, item)
         except (OSError, ValueError, KeyError):
+            self._strategy_rows = []
+            self.details.clear()
             self.table.setRowCount(0)
             self.summary.setText(
                 "S1 资料核验未通过，不能据此宣称模型已升级。请检查版本及文件变化。"
             )
+
+    def show_strategy_details(self, row, column):
+        if 0 <= row < len(self._strategy_rows):
+            self.details.setPlainText(self._strategy_rows[row]["details"])
