@@ -123,7 +123,7 @@ QScrollBar::add-line, QScrollBar::sub-line {{
 #ResultValue {{
     background: transparent;
 }}
-#Card QComboBox, #Card QLineEdit, #Card QSpinBox, #Card QDateTimeEdit {{
+#Card QComboBox, #Card QLineEdit, #Card QSpinBox, #Card QDoubleSpinBox, #Card QDateTimeEdit {{
     background: {bg};
     border: 1px solid {border};
     border-radius: 6px;

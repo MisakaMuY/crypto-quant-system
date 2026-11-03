@@ -13,6 +13,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
@@ -65,7 +67,13 @@ class BatchPage(QWidget):
 
         body = QHBoxLayout()
         body.setSpacing(16)
-        body.addWidget(self._build_form(), 0)
+        form_card = self._build_form()
+        self.form_scroll = QScrollArea()
+        self.form_scroll.setWidgetResizable(True)
+        self.form_scroll.setFixedWidth(450)
+        self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.form_scroll.setWidget(form_card)
+        body.addWidget(self.form_scroll, 0)
         body.addWidget(self._build_results(), 1)
 
         layout = QVBoxLayout(self)
@@ -82,10 +90,14 @@ class BatchPage(QWidget):
 
     def _build_form(self) -> QFrame:
         card, layout = _card("再跑一批（可选）")
-        card.setFixedWidth(380)
+        card.setMinimumWidth(420)
+        layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
 
         pool = batch.default_pool()
         self.pool = QLineEdit(str(pool) if pool else "")
+        self.pool.setToolTip(self.pool.text())
+        self.pool.textChanged.connect(self.pool.setToolTip)
+        self.pool.setCursorPosition(0)
         browse = QPushButton("选择")
         browse.setObjectName("SecondaryButton")
         browse.setMinimumWidth(72)
@@ -129,13 +141,28 @@ class BatchPage(QWidget):
         self.seed = QSpinBox()
         self.seed.setRange(0, 2_000_000_000)
         self.seed.setValue(7)
-        self.auto_seed = QCheckBox("每批自动抽取新种子（保留实际编号以便复现）")
+        self.auto_seed = QCheckBox("每批自动生成新种子")
+        self.auto_seed.setToolTip("实际随机种子保存在批次收据中，可用于重现抽样。")
         self.auto_seed.setChecked(True)
         self.seed.setEnabled(False)
         self.auto_seed.toggled.connect(lambda checked: self.seed.setEnabled(not checked))
         self.generation = QSpinBox()
         self.generation.setRange(0, 2_147_483_647)
         self.generation.setValue(1)
+        for control in (
+            self.pool,
+            self.first_month,
+            self.last_month,
+            self.split,
+            self.count,
+            self.windows,
+            self.scan_hours,
+            self.risk_pct,
+            self.leverage,
+            self.seed,
+            self.generation,
+        ):
+            control.setMinimumHeight(control.fontMetrics().height() + 16)
 
         form = QFormLayout()
         form.setSpacing(8)
@@ -147,7 +174,8 @@ class BatchPage(QWidget):
         self.baseline_label = QLabel(model_text)
         self.baseline_label.setWordWrap(True)
         form.addRow("当前研究版本", self.baseline_label)
-        form.addRow("候选池", pool_row)
+        form.addRow(QLabel("候选池（悬停查看完整路径）"))
+        form.addRow(pool_row)
         form.addRow("起始月份", self.first_month)
         form.addRow("结束月份", self.last_month)
         form.addRow(
@@ -223,8 +251,29 @@ class BatchPage(QWidget):
         self.log.setObjectName("Editor")
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("运行日志")
+        self.log.setMinimumHeight(110)
+        self._log_dialog = None
+        self.expand_log_button = QPushButton("放大查看运行日志")
+        self.expand_log_button.clicked.connect(self.expand_log)
+        layout.addWidget(self.expand_log_button)
         layout.addWidget(self.log, 1)
         return card
+
+    def expand_log(self):
+        if self._log_dialog is None:
+            self._log_dialog = QDialog(self)
+            self._log_dialog.setWindowTitle("运行日志 · 可放大、滚动和复制")
+            self._log_dialog.resize(1000, 650)
+            self._log_dialog.setSizeGripEnabled(True)
+            self._log_dialog.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+            layout = QVBoxLayout(self._log_dialog)
+            self._expanded_log = QPlainTextEdit()
+            self._expanded_log.setReadOnly(True)
+            self._expanded_log.setDocument(self.log.document())
+            layout.addWidget(self._expanded_log)
+        self._log_dialog.show()
+        self._log_dialog.raise_()
+        self._log_dialog.activateWindow()
 
     def _on_split_changed(self, split: str) -> None:
         """换切分时把月份范围设成该切分允许的整段（决策 0011）。"""
