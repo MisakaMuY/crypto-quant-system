@@ -158,6 +158,10 @@ def test_missing_watch_data_is_unknown_not_zero_pnl_or_a_later_trade(
     assert row["net_return"] is None and row["modeled_return"] is None
     assert row["cost_complete"] is False and row["reason_codes"] == ["SCAN_DATA_UNKNOWN"]
     assert row["scan"]["analysis_complete"] is False
+    if missing_before_signal == "unknown_volume":
+        assert row["scan"]["relative_volume_unknown_causes"] == {"NONPOSITIVE_BASELINE": 12}
+    else:
+        assert row["scan"]["relative_volume_unknown_causes"] == {}
 
 
 @pytest.mark.parametrize(

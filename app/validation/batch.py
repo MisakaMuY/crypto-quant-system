@@ -314,6 +314,10 @@ def _note(row: dict) -> str:
     if row["status"] == "CLOSED":
         exits = [c for c in EXIT_CODES if c in row["reason_codes"]]
         return plain(exits[0]) if exits else ""
+    if row["status"] == "INCOMPLETE_DATA":
+        causes = (row.get("scan") or {}).get("relative_volume_unknown_causes", {})
+        if causes.get("NONPOSITIVE_BASELINE"):
+            return "成交量基准为0，放量比未定义；未生成交易或盈亏结论"
     if row["status"] == "NO_TRADE":
         scan = row.get("scan") or {}
         counts = scan.get("first_failed_gate_counts")

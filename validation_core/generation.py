@@ -230,11 +230,13 @@ def first_signal(job, config, store_dir=None, data_api=None):
     deadline_hold = base["entry_deadline_ms"] + base["hold_ms"]
     stats = Counter()
     reasons = Counter()
+    volume_unknown_causes = Counter()
 
     def audit():
         return {
             **dict(stats),
             "first_failed_gate_counts": dict(sorted(reasons.items())),
+            "relative_volume_unknown_causes": dict(sorted(volume_unknown_causes.items())),
             "reason_basis": "FIRST_FAILED_GATE_PER_WATCHED_BAR_NOT_ALL_FAILED_CONDITIONS",
             "analysis_complete": not any(
                 stats[k] for k in ("missing_bars", "history_gaps", "unknown_relative_volume")
@@ -256,6 +258,25 @@ def first_signal(job, config, store_dir=None, data_api=None):
         rvol = relative_volume(by_start, volume_bar) if volume_bar is not None else None
         if rvol is None:
             stats["unknown_relative_volume"] += 1
+            # Diagnostic only: retain the same unknown status, never invent RVOL=0.
+            samples = (
+                [
+                    by_start.get(volume_bar.start_ms - back * 86_400_000)
+                    for back in range(1, base["rvol_days"] + 1)
+                ]
+                if volume_bar is not None
+                else []
+            )
+            if (
+                not samples
+                or volume_bar.volume is None
+                or any(x is None or x.volume is None for x in samples)
+            ):
+                volume_unknown_causes["MISSING_SAMPLE_OR_VOLUME"] += 1
+            elif sum(x.volume for x in samples) <= 0:
+                volume_unknown_causes["NONPOSITIVE_BASELINE"] += 1
+            else:
+                volume_unknown_causes["UNCLASSIFIED"] += 1
             continue
         if rvol < minimum:
             stats["volume_prefilter_rejected"] += 1
