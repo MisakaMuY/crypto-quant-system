@@ -325,6 +325,29 @@ class AutoTradingPage(QWidget):
                     + "。已有仓位沿用开仓时冻结版本。"
                 )
             status = snapshot["status"]
+            scan = snapshot.get("scan")
+            if scan and snapshot.get("model_deployment") and "decision_at_ms" in scan:
+                from execution.live_engine import deployed_plugins
+                from execution.live_plans import annotate_analysis
+
+                bindings = deployed_plugins()
+                if all(
+                    snapshot["model_deployment"].get(name, {}).get("version")
+                    == factory.spec.strategy_version
+                    for name, (factory, _parameters, _regime) in bindings.items()
+                ):
+                    annotate_analysis(
+                        scan,
+                        bindings,
+                        final=status
+                        in {
+                            "LOCAL_PAPER_RUNNING",
+                            "RESEARCH_DEMO_RUNNING",
+                            "OBSERVING_NO_ORDERS",
+                            "LOCAL_PAPER_ONE_SCAN_FINISHED",
+                            "ONE_CYCLE_FINISHED",
+                        },
+                    )
             active = (
                 status
                 in {
@@ -438,6 +461,9 @@ class AutoTradingPage(QWidget):
                 "PLAN_EVALUATION_REQUIRED": "等待策略检查",
                 "WAIT_STRATEGY_BAR_CLOSE": "等待该策略周期K线收盘，再判断入场",
                 "NO_STRATEGY_FOR_REGIME": "当前行情暂无匹配研究策略",
+                "ANALYSIS_DEFERRED_EXECUTION_STATE": (
+                    "本轮评估未完成，需核对执行状态；不是无信号结论"
+                ),
                 "CLOSED_HISTORY_UNKNOWN": "已收盘行情不完整，保持空仓",
                 "PORTFOLIO_POSITION_LIMIT": "已达持仓上限，等待已有仓位退出",
                 "ALREADY_HOLDING_CONTRACT": "已有该合约持仓，不重复开仓",
@@ -488,7 +514,7 @@ class AutoTradingPage(QWidget):
             if analysis:
                 self.runtime_status.setText(
                     self.runtime_status.text()
-                    + f" 策略分析 {analysis['completed']}/{analysis['total']}。"
+                    + f" 策略检查状态 {analysis['completed']}/{analysis['total']}。"
                 )
             rows = (snapshot.get("scan") or {}).get("rows", [])
             self.candidates.setRowCount(len(rows))
@@ -528,6 +554,12 @@ class AutoTradingPage(QWidget):
                     or row.get("analysis_status") == "ANALYZING"
                 ):
                     decision_text = "分析中"
+                if row.get("analysis_status") == "DEFERRED":
+                    decision_text = "本轮未评估"
+                elif row.get("analysis_status") == "WAIT_BAR_CLOSE":
+                    decision_text = "等待收盘"
+                elif row.get("analysis_status") == "INPUT_OR_ANALYSIS_ERROR":
+                    decision_text = "分析未完成"
                 if row.get("next_decision_at_ms"):
                     reason_text += (
                         "（UTC "

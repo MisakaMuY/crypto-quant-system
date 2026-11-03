@@ -10,6 +10,45 @@ from validation_core.contracts import RunManifest, SourceRef, canonical, digest
 from validation_core.plugins import generate_frozen_plan, verify_plugin_archive
 
 
+def annotate_analysis(scan, bindings, *, final=False):
+    """Classify display metadata without constructing a strategy or permitting an order."""
+    completed = 0
+    for row in scan["rows"]:
+        reason = row.get("reason", "")
+        if reason == "PLAN_EVALUATION_REQUIRED":
+            intervals = [
+                factory.spec.execution_interval_ms
+                for factory, _params, regime in bindings.values()
+                if regime == row.get("regime")
+            ]
+            due = [step for step in intervals if scan["decision_at_ms"] % step == 0]
+            if not intervals:
+                row.update(
+                    reason="NO_STRATEGY_FOR_REGIME", analysis_status="NO_MATCHING_RESEARCH_STRATEGY"
+                )
+            elif not due:
+                row.update(
+                    reason="WAIT_STRATEGY_BAR_CLOSE",
+                    analysis_status="WAIT_BAR_CLOSE",
+                    next_decision_at_ms=min(
+                        (scan["decision_at_ms"] // step + 1) * step for step in intervals
+                    ),
+                )
+            elif final:
+                row.update(reason="ANALYSIS_DEFERRED_EXECUTION_STATE", analysis_status="DEFERRED")
+            else:
+                row["analysis_status"] = "ANALYZING"
+        elif reason.startswith("RESEARCH_SIGNAL:"):
+            row["analysis_status"] = "COMPLETE"
+        elif reason.startswith(("DATA:", "REGIME_UNKNOWN:")) or reason == "CLOSED_HISTORY_UNKNOWN":
+            row["analysis_status"] = "INPUT_OR_ANALYSIS_ERROR"
+        elif not row.get("analysis_status"):
+            row["analysis_status"] = "EXECUTION_OR_DATA_STATE"
+        completed += row.get("analysis_status") != "ANALYZING"
+    scan["analysis_progress"] = {"completed": completed, "total": len(scan["rows"])}
+    return scan
+
+
 def freeze_candidate(
     scanner, store, row, plugin, parameters, cutoff, investment, leverage, *, venue="LIVE_DEMO"
 ):

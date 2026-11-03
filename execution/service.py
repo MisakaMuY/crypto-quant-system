@@ -18,7 +18,7 @@ from uuid import uuid4
 from execution.admission import admitted_versions
 from execution.history import AuditEvent
 from execution.live_engine import LiveDemoEngine, deployed_plugins, research_versions
-from execution.live_plans import plan_observation
+from execution.live_plans import annotate_analysis, plan_observation
 from execution.market_scan import PublicScanner
 from execution.model_release import model_status
 from execution.okx_demo import DemoTransportError, account_history_path, client_from_local_env
@@ -235,6 +235,12 @@ def run_service(
                     universe, admitted=tuple(s + ":" + v for s, v in (*versions, *research))
                 )
                 payload["scan"] = scan
+                bindings = deployed_plugins()
+
+                def analysis_publish(scan=scan, bindings=bindings):
+                    annotate_analysis(scan, bindings)
+                    publish()
+
                 if research and (
                     engine is None or entry_blocked or store.snapshot()["pause_requested"]
                 ):
@@ -268,8 +274,9 @@ def run_service(
                     and not entry_blocked
                     and not store.snapshot()["pause_requested"]
                 ):
-                    payload["controller_state"] = engine.cycle(scan, publish=publish)
+                    payload["controller_state"] = engine.cycle(scan, publish=analysis_publish)
                     payload["status"] = "RESEARCH_DEMO_RUNNING"
+                annotate_analysis(scan, bindings, final=True)
                 payload["orders_submitted"] = sum(
                     e["event"] == "TRANSPORT_WRITE_RESERVED" and e["reason"] == "CREATE_ENTRY"
                     for e in store.history.events()

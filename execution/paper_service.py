@@ -10,7 +10,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from execution.live_engine import deployed_plugins, research_versions
-from execution.live_plans import plan_observation
+from execution.live_plans import annotate_analysis, plan_observation
 from execution.market_scan import PublicScanner
 from execution.model_release import model_status
 from execution.paper import MODEL, PaperEngine, public_client
@@ -213,6 +213,12 @@ def run_paper_service(
                         universe, admitted=tuple(s + ":" + v for s, v in research_versions())
                     )
                     payload["scan"] = scan
+                    bindings = deployed_plugins()
+
+                    def analysis_publish(scan=scan, bindings=bindings):
+                        annotate_analysis(scan, bindings)
+                        publish()
+
                     current = store.snapshot()
                     if (
                         once
@@ -230,7 +236,8 @@ def run_paper_service(
                             progress=publish,
                         )
                     else:
-                        engine.cycle(scan, publish=publish)
+                        engine.cycle(scan, publish=analysis_publish)
+                    annotate_analysis(scan, bindings, final=True)
                     payload["last_scan_at_ms"] = now()
                     next_scan = (now() // 300_000 + 1) * 300_000 + 2000
                     payload.pop("progress", None)
