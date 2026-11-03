@@ -7,6 +7,7 @@ from pathlib import Path
 
 from exchange.okx import ENV_FILE
 from execution.okx_demo import DemoTransportError, OkxDemoBroker, client_from_local_env
+from execution.resume_diagnostics import resume_failure
 
 
 def check_demo(path: Path) -> dict:
@@ -127,16 +128,19 @@ def main(argv=None) -> int:
                 print(json.dumps({"ok": True, "state": state}))
             return 0
         except Exception as error:
-            print(
-                json.dumps(
-                    {
-                        "ok": False,
-                        "reason": str(error)
-                        if type(error) is DemoTransportError
-                        else type(error).__name__,
-                    }
+            if args.command == "okx-resume":
+                print(json.dumps(resume_failure(error), ensure_ascii=False))
+            else:
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "reason": str(error)
+                            if type(error) is DemoTransportError
+                            else type(error).__name__,
+                        }
+                    )
                 )
-            )
             return 1
     if args.command == "public-check":
         from execution.paper import public_client
@@ -221,10 +225,7 @@ def main(argv=None) -> int:
                 json.dumps(
                     {
                         "kind": "LOCAL_PAPER_MANUAL_RESUME",
-                        "ok": False,
-                        "reason": str(error)
-                        if type(error) is DemoTransportError
-                        else type(error).__name__,
+                        **resume_failure(error),
                     }
                 )
             )

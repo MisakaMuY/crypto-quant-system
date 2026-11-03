@@ -1,0 +1,99 @@
+"""Whitelisted resume diagnostics; arbitrary exception text never leaves the process."""
+
+CHECKS = {
+    "Manual resume requires confirmed flat account": (
+        "ACCOUNT_NOT_CONFIRMED_FLAT",
+        "交易所账户尚未确认同时无持仓、无挂单",
+        "读取账户持仓和挂单核对；不会自动处理你要求保留的手动仓位",
+    ),
+    "Attempted order unresolved": (
+        "ORDER_UNRESOLVED",
+        "此前尝试提交的订单状态仍未核清",
+        "先核对该订单的成交、撤销和剩余数量",
+    ),
+    "Daily loss limit still exceeded": (
+        "DAILY_LOSS_LIMIT",
+        "当日亏损仍达到或超过3%，或亏损数据未知",
+        "保留熔断，先核对当日权益基线与完整账单",
+    ),
+    "Fresh verified daily baseline required": (
+        "DAILY_BASELINE_UNVERIFIED",
+        "缺少当日有效且已核验的权益基线",
+        "先核验当日权益与资金流，不能直接重置基线",
+    ),
+    "Daily bills coverage incomplete": (
+        "DAILY_BILLS_INCOMPLETE",
+        "当日账单覆盖不完整",
+        "补齐分页账单与费用记录后再核对",
+    ),
+    "Account balance incomplete": (
+        "BALANCE_INCOMPLETE",
+        "账户余额或权益数据不完整",
+        "重新读取所选模拟账户的余额与权益",
+    ),
+    "Unclassified account cashflow": (
+        "CASHFLOW_UNCLASSIFIED",
+        "存在尚未分类的账户资金流",
+        "核对充值、划转、费用与结算分类",
+    ),
+    "Prior account settlement unknown": (
+        "SETTLEMENT_UNKNOWN",
+        "此前账户结算结果尚未核清",
+        "补齐结算和费用记录，保留暂停",
+    ),
+    "Paper position still open": (
+        "PAPER_POSITION_OPEN",
+        "本地模拟仍有未结束仓位",
+        "等待程序按原规则管理结束，不强行平仓",
+    ),
+    "Paper portfolio still has exposure": (
+        "PAPER_POSITION_OPEN",
+        "本地模拟组合仍有未结束仓位",
+        "等待程序按原规则管理结束，不强行平仓",
+    ),
+    "Circuit has not been initialized": (
+        "CIRCUIT_UNINITIALIZED",
+        "熔断检查尚未建立有效记录",
+        "先核验账户权益、费用与当日风险记录",
+    ),
+    "Local paper session required; OKX execution disabled": (
+        "LOCAL_SESSION_MISSING",
+        "没有可恢复的本地模拟会话",
+        "先确认本地模拟服务和历史记录",
+    ),
+    "ACCOUNT_MODE_NOT_SUPPORTED": (
+        "ACCOUNT_MODE_NOT_SUPPORTED",
+        "模拟账户模式不符合执行要求",
+        "核对是否为合约模式和单向持仓",
+    ),
+    "EXCHANGE_READ_UNKNOWN": (
+        "EXCHANGE_READ_UNKNOWN",
+        "交易所读取失败或超时，检查未完成",
+        "稍后重新读取账户，不据此认定账户为空",
+    ),
+}
+
+
+def resume_failure(error: Exception) -> dict:
+    match = CHECKS.get(str(error))
+    if match:
+        code, message, action = match
+    else:
+        code = "RESUME_CHECK_FAILED"
+        message = "恢复检查发生未分类异常，具体条件尚未核实"
+        action = "保留暂停并请求排查；不能据此判断是亏损、持仓还是账户模式问题"
+    return {"ok": False, "reason": code, "message": message, "action": action}
+
+
+def resume_message(report: dict) -> str:
+    if report.get("ok") is True:
+        return "恢复检查通过，已请求允许新开仓；最终许可看下方实时状态。"
+    matches = {row[0]: row[1:] for row in CHECKS.values()}
+    message, action = matches.get(
+        report.get("reason"),
+        (
+            "恢复检查未完成，未取得可核验的具体原因",
+            "保留暂停并请求排查，不猜测失败条件",
+        ),
+    )
+    return f"恢复未通过：{message}。下一步：{action}。"

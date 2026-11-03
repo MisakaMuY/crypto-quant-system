@@ -13,6 +13,7 @@ from app.info import explained
 from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
 from exchange.okx import ENV_FILE
 from execution.okx_account import credentials_path
+from execution.resume_diagnostics import resume_message
 from execution.service import okx_history_path, spawn_okx_service
 
 
@@ -279,13 +280,9 @@ class OkxTradingPage(AutoTradingPage):
         def finished(*_args):
             try:
                 report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
-                self.status.setText(
-                    "已核对并恢复欧易模拟研究。"
-                    if report.get("ok")
-                    else "恢复条件未满足，保留暂停。"
-                )
+                self.resume_result_label.setText(resume_message(report))
             except (ValueError, UnicodeError):
-                self.status.setText("恢复未完成，保留暂停。")
+                self.resume_result_label.setText(resume_message({}))
             self._resume_process = None
             self.poll_service()
             process.deleteLater()

@@ -30,6 +30,7 @@ from app.info import explained
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
 from execution.research_report import demo_research_report
+from execution.resume_diagnostics import resume_message
 from execution.runtime_store import RuntimeStore
 from execution.service import latest_history_path, spawn_service
 from risk.margin_mode import require_supported_margin
@@ -139,6 +140,9 @@ class AutoTradingPage(QWidget):
         self.running_settings = QLabel("后台实际设置：等待状态更新。")
         self.running_settings.setWordWrap(True)
         form.addRow(self.running_settings)
+        self.resume_result_label = QLabel("恢复检查：尚未发起；失败时会在此显示具体原因。")
+        self.resume_result_label.setWordWrap(True)
+        form.addRow(self.resume_result_label)
         for control in self.setting_controls():
             control.setObjectName("TradeSetting")
             control.setMinimumHeight(control.fontMetrics().height() + 14)
@@ -295,13 +299,9 @@ class AutoTradingPage(QWidget):
                 return
             try:
                 report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
-                self.runtime_status.setText(
-                    "账户和费用已重新核对，可继续研究模拟。"
-                    if report.get("ok") is True
-                    else "恢复条件未满足；需要确认空仓、费用完整且日亏未超限。"
-                )
+                self.resume_result_label.setText(resume_message(report))
             except (ValueError, UnicodeError):
-                self.runtime_status.setText("恢复未完成，自动开新仓保持暂停。")
+                self.resume_result_label.setText(resume_message({}))
             self.resume_button.setEnabled(True)
             self._resume_process = None
             self.poll_service()
@@ -422,7 +422,8 @@ class AutoTradingPage(QWidget):
                 )
             self.running_settings.setText(
                 f"后台实际设置：总投入 {snapshot.get('investment', '未知')} USDT；"
-                f"杠杆 {snapshot.get('leverage', '未知')} 倍；最多 {snapshot.get('max_positions', 1)} 仓；"
+                f"杠杆 {snapshot.get('leverage', '未知')} 倍；"
+                f"最多 {snapshot.get('max_positions', 1)} 仓；"
                 + (
                     "主流币模式。"
                     if snapshot.get("universe_mode") == "MAINSTREAM"
