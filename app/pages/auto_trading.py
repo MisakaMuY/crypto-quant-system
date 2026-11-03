@@ -123,6 +123,28 @@ class AutoTradingPage(QWidget):
         self.pnl_label.setWordWrap(True)
         form.addRow("账户余额", self.balance_label)
         form.addRow("盈亏", self.pnl_label)
+        self._editing_settings = False
+        self.edit_settings_button = QPushButton("编辑下次启动设置")
+        self.edit_settings_button.clicked.connect(self.edit_next_settings)
+        self.cancel_settings_button = QPushButton("取消修改")
+        self.cancel_settings_button.setEnabled(False)
+        self.cancel_settings_button.clicked.connect(self.cancel_next_settings)
+        settings_buttons = QHBoxLayout()
+        settings_buttons.addWidget(self.edit_settings_button)
+        settings_buttons.addWidget(self.cancel_settings_button)
+        form.addRow("参数修改", settings_buttons)
+        self.settings_note = QLabel("未运行时可直接编辑；运行中的修改仅用于下次启动。")
+        self.settings_note.setWordWrap(True)
+        form.addRow(self.settings_note)
+        self.running_settings = QLabel("后台实际设置：等待状态更新。")
+        self.running_settings.setWordWrap(True)
+        form.addRow(self.running_settings)
+        for control in self.setting_controls():
+            control.setObjectName("TradeSetting")
+            control.setMinimumHeight(control.fontMetrics().height() + 14)
+            control.setStyleSheet(
+                "#TradeSetting {border:1px solid #666; border-radius:5px; padding:3px 8px;}"
+            )
         self.allocation_help = QLabel(
             "五仓模式：每仓最多使用总投入的1/5；全部仓位共用账户1%止损风险预算。没有合格机会就空仓，不要求用满。"
         )
@@ -197,6 +219,30 @@ class AutoTradingPage(QWidget):
     def session_path(self):
         return latest_history_path()
 
+    def setting_controls(self):
+        return (
+            self.amount,
+            self.leverage,
+            self.allocation_mode,
+            self.margin_mode,
+            self.universe_mode,
+        )
+
+    def edit_next_settings(self):
+        self._editing_settings = True
+        self.cancel_settings_button.setEnabled(True)
+        for control in self.setting_controls():
+            control.setEnabled(control is not self.allocation_mode or control.count() > 1)
+        self.settings_note.setText(
+            "正在编辑下次启动设置，尚未应用到后台。要生效，请先停止当前服务；"
+            "程序持仓结束后重新启动。恢复开仓只恢复当前服务，不应用这些草稿。"
+        )
+
+    def cancel_next_settings(self):
+        self._editing_settings = False
+        self.cancel_settings_button.setEnabled(False)
+        self.poll_service()
+
     def start_service(self) -> None:
         if not self._margin_supported():
             return
@@ -209,6 +255,8 @@ class AutoTradingPage(QWidget):
                 max_positions=self.allocation_mode.currentData(),
                 universe_mode=self.universe_mode.currentData(),
             )
+            self._editing_settings = False
+            self.cancel_settings_button.setEnabled(False)
             self.start_button.setEnabled(False)
             self._launch_requested_ms = time.time_ns() // 1_000_000
             self.runtime_status.setText("正在启动本地虚拟盘，核对虚拟账本和公开行情。")
@@ -367,12 +415,28 @@ class AutoTradingPage(QWidget):
             )
             self.start_button.setEnabled(not active and self._margin_supported())
             self.stop_button.setEnabled(active)
-            self.amount.setEnabled(not active)
-            self.leverage.setEnabled(not active)
-            self.allocation_mode.setEnabled(not active)
-            self.margin_mode.setEnabled(not active)
-            self.universe_mode.setEnabled(not active)
-            if active:
+            for control in self.setting_controls():
+                control.setEnabled(
+                    (not active or self._editing_settings)
+                    and (control is not self.allocation_mode or control.count() > 1)
+                )
+            self.running_settings.setText(
+                f"后台实际设置：总投入 {snapshot.get('investment', '未知')} USDT；"
+                f"杠杆 {snapshot.get('leverage', '未知')} 倍；最多 {snapshot.get('max_positions', 1)} 仓；"
+                + (
+                    "主流币模式。"
+                    if snapshot.get("universe_mode") == "MAINSTREAM"
+                    else "普通模式。"
+                )
+                + ("当前服务正在运行。" if active else "以上为最后记录，当前运行未确认。")
+            )
+            if not self._editing_settings:
+                self.settings_note.setText(
+                    "运行中参数已锁定，点击“编辑下次启动设置”可输入草稿。"
+                    if active
+                    else "可编辑下次启动参数；启动时仍会独立核对账户和风控。"
+                )
+            if active and not self._editing_settings:
                 self.universe_mode.setCurrentIndex(
                     self.universe_mode.findData(snapshot.get("universe_mode", "NORMAL"))
                 )
@@ -396,7 +460,7 @@ class AutoTradingPage(QWidget):
                         else "含估算平仓费和资金费。"
                     )
                 )
-            if active:
+            if active and not self._editing_settings:
                 self.amount.setValue(float(snapshot.get("investment", self.amount.value())))
                 self.leverage.setValue(snapshot.get("leverage", self.leverage.value()))
                 self.allocation_mode.setCurrentIndex(

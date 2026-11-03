@@ -199,6 +199,9 @@ class OkxTradingPage(AutoTradingPage):
             return
         mode = self.exchange_mode.currentData()
         if mode == "live":
+            self.edit_settings_button.setEnabled(False)
+            for control in self.setting_controls():
+                control.setEnabled(False)
             self.start_button.setEnabled(False)
             self.resume_button.setEnabled(False)
             self.stop_button.setEnabled(False)
@@ -206,6 +209,7 @@ class OkxTradingPage(AutoTradingPage):
                 "实盘自动交易未开放：需完成策略正式准入、模拟盘验收及后续实盘授权。当前仅可读取资金。"
             )
             return
+        self.edit_settings_button.setEnabled(True)
         super().poll_service()
         path = self.session_path()
         if path:
@@ -255,6 +259,8 @@ class OkxTradingPage(AutoTradingPage):
             self.leverage.value(),
             universe_mode=self.universe_mode.currentData(),
         )
+        self._editing_settings = False
+        self.cancel_settings_button.setEnabled(False)
         self.start_button.setEnabled(False)
         self._launch_requested_ms = time.time_ns() // 1_000_000
         self.runtime_status.setText("正在启动欧易模拟服务，重新核对账户和风控；尚不能视为已开仓。")
