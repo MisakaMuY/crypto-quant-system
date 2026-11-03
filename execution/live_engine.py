@@ -240,8 +240,11 @@ class LiveDemoEngine:
         equity = number(
             next(r for r in balances[0]["details"] if r["ccy"] == "USDT")["eq"], positive=True
         )
-        if any(r.get("type") not in {"1", "2", "8"} for r in bills):
-            raise ValueError("Unclassified account cashflow")
+        unclassified = [r for r in bills if r.get("type") not in {"1", "2", "8"}]
+        if unclassified:
+            from execution.resume_diagnostics import UnclassifiedCashflow
+
+            raise UnclassifiedCashflow(unclassified)
         cashflow = sum(
             (number(r["balChg"], signed=True) for r in bills if r["type"] in {"2", "8"}), Decimal(0)
         )

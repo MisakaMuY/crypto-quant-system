@@ -58,6 +58,9 @@ def main(argv=None) -> int:
     parser.add_argument("--max-positions", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--universe-mode", choices=["NORMAL", "MAINSTREAM"], default="NORMAL")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--check-only", action="store_true", help="Only probe resume on a ledger copy"
+    )
     parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch", type=Path)
@@ -103,6 +106,13 @@ def main(argv=None) -> int:
 
         try:
             path = credentials_path(args.env_file)
+            if args.command == "okx-resume" and args.check_only:
+                from execution.resume_probe import probe_resume
+                from execution.service import okx_history_path
+
+                report = probe_resume(client_from_local_env(path), okx_history_path())
+                print(json.dumps(report))
+                return 0 if report["ok"] else 1
             if args.command == "okx-run":
                 result = run_service(
                     path,
@@ -129,7 +139,7 @@ def main(argv=None) -> int:
             return 0
         except Exception as error:
             if args.command == "okx-resume":
-                print(json.dumps(resume_failure(error), ensure_ascii=False))
+                print(json.dumps(resume_failure(error)))
             else:
                 print(
                     json.dumps(

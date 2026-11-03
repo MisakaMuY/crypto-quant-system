@@ -1,5 +1,20 @@
 """Whitelisted resume diagnostics; arbitrary exception text never leaves the process."""
 
+from collections import Counter
+
+
+class UnclassifiedCashflow(ValueError):
+    def __init__(self, rows):
+        super().__init__("Unclassified account cashflow")
+        self.bill_types = dict(
+            Counter(
+                r["type"]
+                for r in rows
+                if isinstance(r.get("type"), str) and r["type"].isdigit() and len(r["type"]) <= 4
+            )
+        )
+
+
 CHECKS = {
     "Manual resume requires confirmed flat account": (
         "ACCOUNT_NOT_CONFIRMED_FLAT",
@@ -82,7 +97,16 @@ def resume_failure(error: Exception) -> dict:
         code = "RESUME_CHECK_FAILED"
         message = "恢复检查发生未分类异常，具体条件尚未核实"
         action = "保留暂停并请求排查；不能据此判断是亏损、持仓还是账户模式问题"
-    return {"ok": False, "reason": code, "message": message, "action": action}
+    report = {
+        "ok": False,
+        "reason": code,
+        "message": message,
+        "action": action,
+        "error_type": type(error).__name__,
+    }
+    if isinstance(error, UnclassifiedCashflow):
+        report["unclassified_bill_types"] = error.bill_types
+    return report
 
 
 def resume_message(report: dict) -> str:
@@ -96,4 +120,19 @@ def resume_message(report: dict) -> str:
             "保留暂停并请求排查，不猜测失败条件",
         ),
     )
-    return f"恢复未通过：{message}。下一步：{action}。"
+    types = report.get("unclassified_bill_types", {})
+    labels = {"5": "强平类账单", "10": "透支追偿账单"}
+    details = (
+        "；".join(
+            f"{labels[code]} {count} 条"
+            for code, count in types.items()
+            if code in labels and type(count) is int and 0 < count <= 5000
+        )
+        if isinstance(types, dict)
+        else ""
+    )
+    return (
+        f"恢复未通过：{message}。"
+        + (f"其中：{details}。" if details else "")
+        + f"下一步：{action}。"
+    )
