@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.entry_status import entry_permission_text
 from app.info import explained
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
@@ -255,6 +256,7 @@ class AutoTradingPage(QWidget):
                 self.runtime_status.setText("恢复未完成，自动开新仓保持暂停。")
             self.resume_button.setEnabled(True)
             self._resume_process = None
+            self.poll_service()
             process.deleteLater()
 
         process.finished.connect(finished)
@@ -492,7 +494,7 @@ class AutoTradingPage(QWidget):
                     else ""
                 )
                 + "。"
-                + "；".join(reasons.get(r, "条件待核对") for r in snapshot.get("blockers", []))
+                + entry_permission_text(snapshot, active=active, reasons=reasons)
                 + (
                     f" 虚拟现金 {Decimal(snapshot['virtual_cash']):.4f} USDT；"
                     f"{held_text}；"

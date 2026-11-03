@@ -281,6 +281,7 @@ class OkxTradingPage(AutoTradingPage):
             except (ValueError, UnicodeError):
                 self.status.setText("恢复未完成，保留暂停。")
             self._resume_process = None
+            self.poll_service()
             process.deleteLater()
 
         process.finished.connect(finished)
