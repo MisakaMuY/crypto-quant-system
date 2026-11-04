@@ -3,7 +3,7 @@
 import json
 import sys
 import time
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
@@ -246,11 +246,27 @@ class OkxTradingPage(AutoTradingPage):
         self.resume_button.setEnabled(active)
         self.exchange_mode.setEnabled(not active and self._check_process is None)
 
+    def amount_limit(self):
+        report = self.account_read or {}
+        if (
+            self.exchange_mode.currentData() == "demo"
+            and report.get("connected") is True
+            and report.get("mode") == "demo"
+            and 0 <= time.time_ns() // 1_000_000 - report.get("observed_at_ms", 0) < 60_000
+        ):
+            available = Decimal(report.get("available_usdt", "NaN"))
+            if available.is_finite() and available >= 1:
+                ceiling = available.quantize(Decimal(".01"), rounding=ROUND_FLOOR)
+                return min(self.amount.maximum(), float(ceiling))
+        return super().amount_limit()
+
     def start_service(self):
         if not self._margin_supported():
             return
         if not self.start_button.isEnabled() or self.exchange_mode.currentData() != "demo":
             return
+        self.amount.interpretText()
+        self._commit_amount()
         report = self.account_read or {}
         if Decimal(str(self.amount.value())) > Decimal(report.get("available_usdt", "0")):
             self.status.setText("总投入超过所选模拟账户可用资金，请降低金额。")

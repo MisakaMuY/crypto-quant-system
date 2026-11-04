@@ -11,7 +11,6 @@ from pathlib import Path
 from PySide6.QtCore import QProcess, QSignalBlocker, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -26,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.amount_input import AmountInput
 from app.entry_status import entry_permission_text
 from app.info import explained
 from app.table_zoom import table_zoom
@@ -59,7 +59,7 @@ class AutoTradingPage(QWidget):
             "本地研究模拟：只读取公开行情，不连接欧易自动下单。尚无通过验证的策略。"
         )
         self.status.setWordWrap(True)
-        self.amount = QDoubleSpinBox()
+        self.amount = AmountInput()
         self.amount.setDecimals(2)
         self.amount.setRange(1, 1_000_000)
         self.amount.setValue(100)
@@ -113,6 +113,12 @@ class AutoTradingPage(QWidget):
                 "默认3倍，允许1–100倍。杠杆越高，强平距离越近；止损必须在强平之前，否则拒绝开仓。选择高杠杆不代表必须用满仓位。",
             ),
         )
+        self.amount_notice = QLabel("金额超出输入上限时，确认输入后自动采用最高允许值。")
+        self.amount_notice.setWordWrap(True)
+        form.addRow(self.amount_notice)
+        self.amount.capped.connect(self._amount_capped)
+        self.amount.editingFinished.connect(self._commit_amount)
+        self.amount.lineEdit().textEdited.connect(self._settings_edited)
         form.addRow(
             "保证金模式",
             explained(
@@ -267,6 +273,18 @@ class AutoTradingPage(QWidget):
     def session_path(self):
         return latest_history_path()
 
+    def _amount_capped(self, limit):
+        self.amount_notice.setText(f"金额超出上限，已自动改为 {limit:.2f} USDT。")
+
+    def _commit_amount(self):
+        limit = self.amount_limit()
+        if limit is not None and self.amount.value() > limit:
+            self.amount.setValue(limit)
+            self._amount_capped(limit)
+
+    def amount_limit(self):
+        return self.amount.maximum()
+
     def setting_controls(self):
         return (
             self.amount,
@@ -314,6 +332,8 @@ class AutoTradingPage(QWidget):
     def start_service(self) -> None:
         if not self._margin_supported():
             return
+        self.amount.interpretText()
+        self._commit_amount()
         self._follow_service = True
         try:
             self._service_pid = spawn_service(
