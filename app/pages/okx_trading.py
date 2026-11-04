@@ -58,6 +58,9 @@ class OkxTradingPage(AutoTradingPage):
         )
         self.account_exposure_label.setWordWrap(True)
         self.content_layout.insertWidget(3, self.account_exposure_label)
+        self.acceptance_label = QLabel("工程验收：尚无完整开仓、交易所止损、平仓与结算记录。")
+        self.acceptance_label.setWordWrap(True)
+        self.content_layout.insertWidget(4, self.acceptance_label)
         self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
         self._account_timer = QTimer(self)
         self._account_timer.timeout.connect(self._refresh_visible_account)
@@ -88,6 +91,7 @@ class OkxTradingPage(AutoTradingPage):
 
     def mode_changed_selection(self):
         self.account_read = None
+        self.acceptance_label.setText("工程验收：仅显示所选欧易模拟账户的独立验收记录。")
         self.account_exposure_label.setText("交易所账户持仓/挂单：切换模式后需重新读取。")
         self.positions.setRowCount(0)
         self.candidates.setRowCount(0)
@@ -219,6 +223,15 @@ class OkxTradingPage(AutoTradingPage):
             from execution.runtime_store import RuntimeStore
 
             snapshot = RuntimeStore(path).snapshot() or {}
+            if hasattr(self, "acceptance_label"):
+                acceptance = RuntimeStore(path).cached("engineering-acceptance-result")
+                if acceptance and acceptance.get("success") is True:
+                    net = Decimal(acceptance["settlement"]["net_pnl"])
+                    self.acceptance_label.setText(
+                        "工程验收已完成：BTC永续最小单已成交、交易所止损已核验、"
+                        f"已平仓并核对费用；净结果 {net:+.10f} USDT。"
+                        "这是独立工程测试，不是量策盈利成绩；自动策略运行状态另行核对。"
+                    )
             if snapshot.get("controller_state") == "HALTED_WITH_EXPOSURE":
                 self.runtime_status.setText(
                     "账户持仓或挂单尚未与程序账本核对，已阻止新开仓。"

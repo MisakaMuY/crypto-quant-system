@@ -69,6 +69,29 @@ class TodoStore:
                 (identity, "USER_COMPLETED" if completed else "USER_REOPENED", at, "{}"),
             )
 
+    def record_delivery(self, identity: str, evidence: str) -> None:
+        """Record agent delivery without editing user content or checking completion."""
+        if not evidence.strip() or len(evidence) > 12000:
+            raise ValueError("交付证据不能为空且不超过12000字")
+        at = datetime.now(UTC).isoformat()
+        payload = json.dumps({"evidence": evidence}, ensure_ascii=False, sort_keys=True)
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT completed_at FROM todos WHERE id=?", (identity,)).fetchone()
+            if row is None:
+                raise ValueError("事项不存在")
+            if db.execute(
+                "SELECT 1 FROM events WHERE todo_id=? AND action='AGENT_DELIVERED' AND payload=?",
+                (identity, payload),
+            ).fetchone():
+                return
+            if row[0] is None:
+                db.execute("UPDATE todos SET progress=? WHERE id=?", ("已交付待确认", identity))
+            db.execute(
+                "INSERT INTO events(todo_id,action,at_utc,payload) VALUES (?,?,?,?)",
+                (identity, "AGENT_DELIVERED", at, payload),
+            )
+
     def rows(self, *, completed: bool = False) -> list[dict]:
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
             db.row_factory = sqlite3.Row
