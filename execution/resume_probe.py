@@ -18,7 +18,15 @@ class ReadOnlyClient:
         self.bill_time_bounds = []
 
     def __getattr__(self, name):
-        if name in {"id", "options", "headers", "enableRateLimit", "verbose", "timeout"}:
+        if name in {
+            "id",
+            "options",
+            "headers",
+            "enableRateLimit",
+            "verbose",
+            "timeout",
+            "load_markets",
+        }:
             return getattr(self._client, name)
         if name.startswith(("privateGet", "publicGet")):
             method = getattr(self._client, name)

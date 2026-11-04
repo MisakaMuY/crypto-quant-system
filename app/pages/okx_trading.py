@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import QComboBox, QLabel
 
 from app.info import explained
 from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
+from app.resume_check import start_resume_check
 from exchange.okx import ENV_FILE
 from execution.okx_account import credentials_path
 from execution.resume_diagnostics import resume_message
@@ -223,6 +225,14 @@ class OkxTradingPage(AutoTradingPage):
             from execution.runtime_store import RuntimeStore
 
             snapshot = RuntimeStore(path).snapshot() or {}
+            last_check = RuntimeStore(path).cached("last-resume-check")
+            if last_check and self._resume_process is None:
+                at = datetime.fromtimestamp(last_check["checked_at_ms"] / 1000, UTC)
+                self.resume_result_label.setText(
+                    f"最近检查 {at:%Y-%m-%d %H:%M:%S} UTC："
+                    + resume_message(last_check)
+                    + "（历史检查结果；启动前仍会重新核验。）"
+                )
             if hasattr(self, "acceptance_label"):
                 acceptance = RuntimeStore(path).cached("engineering-acceptance-result")
                 if acceptance and acceptance.get("success") is True:
@@ -256,8 +266,31 @@ class OkxTradingPage(AutoTradingPage):
             and time.time_ns() // 1_000_000 - report.get("observed_at_ms", 0) >= 60_000
         ):
             self.status.setText("账户信息已超过1分钟，请重新读取后再启动；启动时仍会独立复核风控。")
-        self.resume_button.setEnabled(active)
-        self.exchange_mode.setEnabled(not active and self._check_process is None)
+        self.resume_button.setText("人工复核后恢复" if active else "检查启动条件（只读）")
+        self.resume_button.setEnabled(path is not None and self._resume_process is None)
+        self.exchange_mode.setEnabled(
+            not active and self._check_process is None and self._resume_process is None
+        )
+
+    def record_resume_result(self, result):
+        from execution.runtime_store import RuntimeStore
+
+        path = self.session_path()
+        if path is None:
+            return
+        report = {
+            key: result[key]
+            for key in (
+                "ok",
+                "reason",
+                "preflight_only",
+                "daily_loss_fraction",
+                "unclassified_bill_types",
+            )
+            if key in result
+        }
+        report["checked_at_ms"] = time.time_ns() // 1_000_000
+        RuntimeStore(path).rolling_cache("last-resume-check", report)
 
     def amount_limit(self):
         report = self.account_read or {}
@@ -300,23 +333,15 @@ class OkxTradingPage(AutoTradingPage):
     def resume_service(self):
         if self.exchange_mode.currentData() != "demo" or self._resume_process is not None:
             return
-        process = QProcess(self)
-        self._resume_process = process
-        process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
-        process.setProgram(sys.executable)
-        process.setArguments(
-            ["-m", "execution", "okx-resume", "--mode", "demo", "--env-file", str(self.env_path)]
-        )
-
-        def finished(*_args):
-            try:
-                report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
-                self.resume_result_label.setText(resume_message(report))
-            except (ValueError, UnicodeError):
-                self.resume_result_label.setText(resume_message({}))
-            self._resume_process = None
-            self.poll_service()
-            process.deleteLater()
-
-        process.finished.connect(finished)
-        process.start()
+        arguments = [
+            "-m",
+            "execution",
+            "okx-resume",
+            "--mode",
+            "demo",
+            "--env-file",
+            str(self.env_path),
+        ]
+        if not self.stop_button.isEnabled():
+            arguments.append("--check-only")
+        start_resume_check(self, arguments)

@@ -12,6 +12,7 @@ from execution.resume_diagnostics import resume_failure, resume_message
         ("Daily loss limit still exceeded", "3%"),
         ("Daily bills coverage incomplete", "账单覆盖"),
         ("Paper portfolio still has exposure", "未结束仓位"),
+        ("Execution journal busy", "账本暂被占用"),
     ],
 )
 def test_known_resume_failure_has_actionable_reason(reason, fragment):
@@ -23,7 +24,7 @@ def test_known_resume_failure_has_actionable_reason(reason, fragment):
 def test_unknown_errors_and_untrusted_report_text_never_echo_secrets():
     report = resume_failure(ValueError("API_SECRET=DO_NOT_ECHO"))
     assert "DO_NOT_ECHO" not in json.dumps(report)
-    assert "未取得" in resume_message(report)
+    assert "未分类异常" in resume_message(report)
     assert "SECRET" not in resume_message({"reason": "SECRET", "message": "SECRET"})
 
 

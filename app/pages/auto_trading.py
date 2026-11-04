@@ -32,7 +32,6 @@ from app.table_zoom import table_zoom
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
 from execution.research_report import demo_research_report
-from execution.resume_diagnostics import resume_message
 from execution.runtime_store import RuntimeStore
 from execution.service import latest_history_path, spawn_service
 from risk.margin_mode import require_supported_margin
@@ -369,33 +368,9 @@ class AutoTradingPage(QWidget):
                 self.status.setText("已选择逐仓；仍需通过策略、资金、止损与熔断检查。")
 
     def resume_service(self) -> None:
-        if self._resume_process is not None:
-            return
-        process = QProcess(self)
-        self._resume_process = process
-        self.resume_button.setEnabled(False)
-        process.setWorkingDirectory(str(Path(__file__).resolve().parents[2]))
-        process.setProgram(sys.executable)
-        process.setArguments(["-m", "execution", "resume"])
+        from app.resume_check import start_resume_check
 
-        def finished(*_):
-            if self._resume_process is not process:
-                return
-            try:
-                report = json.loads(bytes(process.readAllStandardOutput()).decode("utf-8"))
-                self.resume_result_label.setText(resume_message(report))
-            except (ValueError, UnicodeError):
-                self.resume_result_label.setText(resume_message({}))
-            self.resume_button.setEnabled(True)
-            self._resume_process = None
-            self.poll_service()
-            process.deleteLater()
-
-        process.finished.connect(finished)
-        process.errorOccurred.connect(
-            lambda _: finished() if process.state() == QProcess.ProcessState.NotRunning else None
-        )
-        process.start()
+        start_resume_check(self, ["-m", "execution", "resume"])
 
     def export_feedback(self) -> None:
         path = self.session_path()
@@ -510,7 +485,13 @@ class AutoTradingPage(QWidget):
                     if snapshot.get("universe_mode") == "MAINSTREAM"
                     else "普通模式。"
                 )
-                + ("当前服务正在运行。" if active else "以上为最后记录，当前运行未确认。")
+                + (
+                    "当前服务正在运行。"
+                    if active
+                    else "服务已停止；以上为最后运行设置。"
+                    if status in {"STOPPED_FLAT_OBSERVER", "LOCAL_PAPER_STOPPED"}
+                    else "后台心跳已过期或本轮已结束；以上为最后记录。"
+                )
             )
             if not self._editing_settings:
                 self.settings_note.setText(

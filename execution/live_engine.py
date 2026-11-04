@@ -150,8 +150,11 @@ class LiveDemoEngine:
         }
 
     def _bills(self, now):
-        result, cursor = [], None
-        for _ in range(50):
+        result, cursor, seen = [], None, set()
+        # Large manual fills can produce more than 5,000 bills in one day.
+        # Preserve the complete-day requirement; a bounded traversal must end
+        # with a short page, never silently accept a truncated prefix.
+        for _ in range(200):
             params = {
                 "ccy": "USDT",
                 "begin": str(max(now // DAY * DAY, self.circuit.epoch_start())),
@@ -161,6 +164,12 @@ class LiveDemoEngine:
             if cursor:
                 params["after"] = cursor
             rows = self._rows(self.broker.client.privateGetAccountBills, params)
+            identifiers = [r.get("billId") for r in rows]
+            if any(not isinstance(i, str) or not i.isdigit() or i in seen for i in identifiers):
+                break
+            if len(set(identifiers)) != len(identifiers):
+                break
+            seen.update(identifiers)
             result.extend(rows)
             if len(rows) < 100:
                 return result

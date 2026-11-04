@@ -41,10 +41,42 @@ def test_probe_guards_all_non_get_calls():
         def privateGetAccountBalance(self):
             return []
 
+        def load_markets(self):
+            return {"BTC/USDT:USDT": {"id": "BTC-USDT-SWAP"}}
+
     c = ReadOnlyClient(Client())
     assert c.privateGetAccountBalance() == []
+    assert c.load_markets()["BTC/USDT:USDT"]["id"] == "BTC-USDT-SWAP"
     with pytest.raises(RuntimeError, match="FORBIDS_WRITE"):
         c.privatePostTradeOrder()
+
+
+def test_read_only_probe_can_reconcile_a_previously_attempted_real_order(tmp_path, monkeypatch):
+    from execution.live_engine import LiveDemoEngine
+    from execution.okx_demo import OkxDemoBroker, account_history_path
+    from execution.runtime_store import RuntimeStore
+    from tests.test_okx_demo_broker import engine as broker_engine
+
+    controller, broker, client = broker_engine(tmp_path, monkeypatch)
+    from tests.test_demo_controller import intent
+
+    controller.submit(intent(), 1000)
+    source = account_history_path("1234")
+    RuntimeStore(source).begin("test", {"investment": "100", "leverage": 3})
+    before = source.read_bytes()
+
+    def checks(instance, note):
+        observation = instance.broker.reconcile_order(intent().client_id)
+        assert observation.known and observation.status == "FILLED"
+        raise ValueError("Daily bills coverage incomplete")
+
+    def init(instance, client, scanner, store, *args):
+        instance.broker = OkxDemoBroker(client, clock=lambda: 1000)
+
+    monkeypatch.setattr(LiveDemoEngine, "__init__", init)
+    monkeypatch.setattr(LiveDemoEngine, "manual_resume", checks)
+    assert probe_resume(client, source)["reason"] == "DAILY_BILLS_INCOMPLETE"
+    assert source.read_bytes() == before
 
 
 def test_probe_failure_does_not_change_original_ledger(tmp_path, monkeypatch):

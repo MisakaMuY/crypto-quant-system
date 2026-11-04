@@ -23,6 +23,41 @@ class UnclassifiedCashflow(ValueError):
 
 
 CHECKS = {
+    "Execution journal busy": (
+        "EXECUTION_JOURNAL_BUSY",
+        "后台正在核对或管理订单，执行账本暂被占用，本次未执行恢复检查",
+        "等待当前操作结束后再检查；不要反复启动服务或并发恢复",
+    ),
+    "RESUME_CHECK_FAILED": (
+        "RESUME_CHECK_FAILED",
+        "检查程序返回了未分类异常，尚不能判断是哪项恢复条件失败",
+        "提交此检查结果供排查，不要重复点击恢复",
+    ),
+    "RESUME_PROCESS_START_FAILED": (
+        "RESUME_PROCESS_START_FAILED",
+        "恢复检查程序未能启动，尚未执行账户检查",
+        "检查桌面程序的Python启动路径和运行目录",
+    ),
+    "RESUME_PROCESS_EXITED": (
+        "RESUME_PROCESS_EXITED",
+        "检查进程异常结束，没有返回有效结果",
+        "核对进程退出记录；恢复结果未知，以后台实时状态为准",
+    ),
+    "RESUME_PROCESS_TIMEOUT": (
+        "RESUME_PROCESS_TIMEOUT",
+        "检查超过等待时限，恢复结果未确认",
+        "核对后台状态并请求排查，不自动重试恢复",
+    ),
+    "RESUME_REPORT_INVALID": (
+        "RESUME_REPORT_INVALID",
+        "检查进程返回的数据格式不正确，无法读取具体条件",
+        "提交结果传输问题供排查，不把它当成策略不交易",
+    ),
+    "DEMO_SESSION_MISSING": (
+        "DEMO_SESSION_MISSING",
+        "尚无可核验的欧易模拟会话",
+        "读取所选模拟账户，再检查启动条件",
+    ),
     "Account reconciliation incomplete": (
         "ACCOUNT_RECONCILIATION_INCOMPLETE",
         "账户账单或结算字段缺失、重复或范围不一致",
@@ -145,6 +180,8 @@ def resume_failure(error: Exception) -> dict:
 
 def resume_message(report: dict) -> str:
     if report.get("ok") is True:
+        if report.get("preflight_only") is True:
+            return "启动条件只读检查通过；未解除暂停、未启动交易。可点击开始按钮重新启动并复核。"
         return "恢复检查通过，已请求允许新开仓；最终许可看下方实时状态。"
     matches = {row[0]: row[1:] for row in CHECKS.values()}
     message, action = matches.get(
