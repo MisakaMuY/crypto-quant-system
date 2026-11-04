@@ -1,6 +1,8 @@
 """Visible S1 inventory; idea cards and running implementations are distinct."""
 
+import sqlite3
 import time
+from datetime import UTC, datetime
 
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -49,10 +51,10 @@ class ResearchPage(QWidget):
         self.collect_button.clicked.connect(self.start_collection)
         self.pause_collect_button = QPushButton("暂停收集")
         self.pause_collect_button.clicked.connect(lambda: self.collector.update(enabled=False))
-        self.help_button = QPushButton("请求 Codex 处理问题")
+        self.help_button = QPushButton("请求 Codex 排查问题")
         self.help_button.setToolTip("提交界面、数据或服务异常的排查请求，不直接升级模型。")
         self.help_button.clicked.connect(self.request_help)
-        self.upgrade_button = QPushButton("请求 Codex 复盘并准备升级")
+        self.upgrade_button = QPushButton("请求 Codex 升级量策（先复盘）")
         self.upgrade_button.setToolTip(
             "现在提交迭代复盘请求，不必等满门槛；由Codex核验证据、冻结改进假设并验证。"
             "提交请求不代表已收到、已升级或准入；已有相同待办时不会重复创建。"
@@ -77,6 +79,27 @@ class ResearchPage(QWidget):
         integrated.clicked.connect(self.show_integrated)
         requests.addWidget(integrated)
         layout.addLayout(requests)
+        self.contact_note = QLabel(
+            "点击按钮会把请求登记到本机队列，由本聊天的定时任务每小时检查。"
+            "这不是即时通话；本机文件和任务可用时才能处理。"
+            "下面显示真实提交与处理状态，提交不代表已经升级或开启交易。"
+        )
+        self.contact_note.setWordWrap(True)
+        layout.addWidget(self.contact_note)
+        self.request_receipt = QLabel("尚未在本窗口提交请求。")
+        self.request_receipt.setWordWrap(True)
+        layout.addWidget(self.request_receipt)
+        self.request_table = QTableWidget(0, 5)
+        self.request_table.setHorizontalHeaderLabels(
+            ["提交时间（UTC）", "用途", "问题", "处理状态", "请求编号"]
+        )
+        self.request_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.request_table.setMaximumHeight(160)
+        self.request_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents
+        )
+        self.request_table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(self.request_table)
         self.collection_label = QLabel()
         self.collection_label.setWordWrap(True)
         layout.addWidget(self.collection_label)
@@ -131,15 +154,22 @@ class ResearchPage(QWidget):
             )
 
     def request_help(self):
-        self.collector.request_review(
-            "USER_REQUESTED_ENGINEERING_REVIEW", category="ENGINEERING_HELP"
-        )
-        self.refresh_collection()
+        self.submit_request("USER_REQUESTED_ENGINEERING_REVIEW", "ENGINEERING_HELP")
 
     def request_upgrade(self):
-        self.collector.request_review(
-            "USER_REQUESTED_ITERATION_REVIEW", category="ITERATION_REVIEW"
-        )
+        self.submit_request("USER_REQUESTED_ITERATION_REVIEW", "ITERATION_REVIEW")
+
+    def submit_request(self, reason, category):
+        try:
+            request = self.collector.request_review(reason, category=category)
+            self.request_receipt.setText(
+                f"请求已登记，编号 {request['id']}。等待Codex检查；"
+                "重复点击同一待处理事项不会产生多个请求。可复制待处理请求发到当前聊天以便立即处理。"
+            )
+        except (OSError, ValueError, sqlite3.Error):
+            self.request_receipt.setText(
+                "本次请求未能登记，请复制问题发到当前聊天；不能视为已提交。"
+            )
         self.refresh_collection()
 
     def show_integrated(self):
@@ -176,11 +206,43 @@ class ResearchPage(QWidget):
             + f"待处理请求 {len(state['pending_requests'])} 条。"
             + "旧资料作为背景，不重复计数；普通空仓扫描不凑数量。达到门槛后请求复盘，不自动改模型。"
             + (
-                "已接入本聊天定时检查，收到和完成会另留记录。"
+                "已登记本聊天定时检查配置；是否已处理以下方数据库状态为准。"
                 if (self.collector.folder / "CodexConnection.json").is_file()
                 else "自动联系尚未配置，可复制请求发到当前聊天。"
             )
         )
+        rows = self.collector.request_rows()
+        self.request_table.setRowCount(len(rows))
+        labels = {"PENDING": "待Codex处理", "REVIEWED": "已处理（不代表已升级）"}
+        for index, row in enumerate(rows):
+            reason = row.get("reason", "")
+            problem = (
+                "用户提交的量策升级复盘"
+                if reason == "USER_REQUESTED_ITERATION_REVIEW"
+                else "用户提交的问题排查"
+                if reason == "USER_REQUESTED_ENGINEERING_REVIEW"
+                else "新增证据达到复盘门槛"
+                if reason == "NEW_EVIDENCE_THRESHOLD_REACHED"
+                else "收集服务心跳异常"
+                if reason.startswith("COLLECTOR_HEARTBEAT_STALE:")
+                else "模拟服务心跳异常"
+                if reason.startswith("PAPER_HEARTBEAT_STALE:")
+                else "其他工程或研究请求"
+            )
+            values = (
+                datetime.fromtimestamp(row["requested_at_ms"] / 1000, UTC).strftime(
+                    "%m-%d %H:%M:%S"
+                ),
+                "工程排查" if row["category"] == "ENGINEERING_HELP" else "量策复盘",
+                problem,
+                labels.get(row["state"], "状态待核验"),
+                row["id"][:12],
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if column == 4:
+                    item.setToolTip(row["id"])
+                self.request_table.setItem(index, column, item)
 
     def reload(self):
         try:

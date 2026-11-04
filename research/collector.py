@@ -114,31 +114,50 @@ class Collector:
         }
 
     def request_review(self, reason: str, *, category="ITERATION_REVIEW") -> dict:
-        state = self.status()
-        identity = digest(
-            {"category": category, "reason": reason, "reviewed_count": state["reviewed_count"]}
-        )
-        request = {
-            "id": identity,
-            "category": category,
-            "reason": reason,
-            "state": "PENDING",
-            "new_observations": state["new_observations"],
-            "requested_at_ms": time.time_ns() // 1_000_000,
-            "baseline": "S1",
-            "automatic_trade_authorization": False,
-            "instruction": (
-                "核验资料和去重，先修数据/成本；在TRAIN冻结下一轮假设和证据，不能按数量直接晋级。"
-            ),
-        }
+        if category not in {"ENGINEERING_HELP", "ITERATION_REVIEW"}:
+            raise ValueError("Unknown review request category")
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+            raise ValueError("Review reason required")
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-            db.execute(
-                "INSERT OR IGNORE INTO requests VALUES (?,?,'PENDING')",
-                (identity, canonical(request)),
-            )
-            saved = json.loads(
-                db.execute("SELECT payload FROM requests WHERE id=?", (identity,)).fetchone()[0]
-            )
+            db.execute("BEGIN IMMEDIATE")
+            prior = []
+            for payload, status in db.execute(
+                "SELECT payload,status FROM requests ORDER BY rowid DESC"
+            ):
+                request = json.loads(payload)
+                if request.get("category") == category and request.get("reason") == reason:
+                    prior.append((request, status))
+            saved = next((r for r, status in prior if status == "PENDING"), None)
+            if saved is None:
+                settings = json.loads(
+                    db.execute("SELECT payload FROM settings WHERE id=1").fetchone()[0]
+                )
+                key = {
+                    "category": category,
+                    "reason": reason,
+                    "reviewed_count": settings["reviewed_count"],
+                }
+                if prior:
+                    key["previous_request_id"] = prior[0][0]["id"]
+                saved = {
+                    "id": digest(key),
+                    "category": category,
+                    "reason": reason,
+                    "state": "PENDING",
+                    "new_observations": db.execute(
+                        "SELECT COUNT(*) FROM items WHERE counted=1"
+                    ).fetchone()[0],
+                    "requested_at_ms": time.time_ns() // 1_000_000,
+                    "baseline": "S1",
+                    "automatic_trade_authorization": False,
+                    "instruction": (
+                        "核验资料和去重，先修数据/成本；在TRAIN冻结下一轮假设和证据，不能按数量直接晋级。"
+                    ),
+                }
+                db.execute(
+                    "INSERT INTO requests VALUES (?,?,'PENDING')", (saved["id"], canonical(saved))
+                )
+        identity = saved["id"]
         folder = self.folder / "requests"
         folder.mkdir(exist_ok=True)
         target = folder / (identity + ".json")
@@ -153,12 +172,42 @@ class Collector:
     def acknowledge(self, request_id: str):
         # This is receipt of a research review, not an increment of model generation.
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
-            row = db.execute("SELECT payload FROM requests WHERE id=?", (request_id,)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT payload,status FROM requests WHERE id=?", (request_id,)
+            ).fetchone()
             if not row:
                 raise ValueError("Unknown review request")
-            reviewed_through = json.loads(row[0])["new_observations"]
+            request = json.loads(row[0])
+            if request.get("category") not in {"ENGINEERING_HELP", "ITERATION_REVIEW"}:
+                raise ValueError("Unknown review request category")
+            if row[1] == "REVIEWED":
+                return
+            if row[1] != "PENDING":
+                raise ValueError("Unknown review request state")
+            if request["category"] == "ITERATION_REVIEW":
+                reviewed_through = request["new_observations"]
+                count = db.execute("SELECT COUNT(*) FROM items WHERE counted=1").fetchone()[0]
+                if type(reviewed_through) is not int or not 0 <= reviewed_through <= count:
+                    raise ValueError("Invalid frozen review watermark")
+                settings = json.loads(
+                    db.execute("SELECT payload FROM settings WHERE id=1").fetchone()[0]
+                )
+                settings["reviewed_count"] = max(settings["reviewed_count"], reviewed_through)
+                db.execute("UPDATE settings SET payload=? WHERE id=1", (canonical(settings),))
             db.execute("UPDATE requests SET status='REVIEWED' WHERE id=?", (request_id,))
-        self.update(reviewed_count=max(self.settings()["reviewed_count"], reviewed_through))
+
+    def request_rows(self, *, limit: int = 50) -> list[dict]:
+        """Database status is authoritative; immutable outbox files are submission evidence."""
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise ValueError("Request list limit must be 1..200")
+        with closing(sqlite3.connect(self.path, timeout=5)) as db:
+            return [
+                {**json.loads(payload), "state": status}
+                for payload, status in db.execute(
+                    "SELECT payload,status FROM requests ORDER BY rowid DESC LIMIT ?", (limit,)
+                )
+            ]
 
     def tick(self, observations: list[dict]):
         if not self.settings()["enabled"]:
@@ -166,7 +215,10 @@ class Collector:
         self.ingest(observations)
         self.update(heartbeat_ms=time.time_ns() // 1_000_000, last_error=None)
         state = self.status()
-        if state["since_last_review"] >= state["threshold"] and not state["pending_requests"]:
+        review_pending = any(
+            r.get("category") == "ITERATION_REVIEW" for r in state["pending_requests"]
+        )
+        if state["since_last_review"] >= state["threshold"] and not review_pending:
             self.request_review("NEW_EVIDENCE_THRESHOLD_REACHED")
 
     def check_health(self, runtime: dict | None, *, now_ms: int) -> list[dict]:
