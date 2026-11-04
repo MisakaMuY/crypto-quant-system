@@ -55,7 +55,18 @@ class ResearchClient(Client):
 
     def privateGetAccountBalance(self, params):  # noqa: N802
         return response(
-            {"details": [{"ccy": "USDT", "eq": "1000", "availEq": "1000", "availBal": "1000"}]}
+            {
+                "details": [
+                    {
+                        "ccy": "USDT",
+                        "eq": "1000",
+                        "cashBal": "1000",
+                        "upl": "0",
+                        "availEq": "1000",
+                        "availBal": "1000",
+                    }
+                ]
+            }
         )
 
     def privateGetAccountTradeFee(self, params):  # noqa: N802
@@ -83,6 +94,8 @@ class ResearchClient(Client):
         return response(
             {
                 "posId": "test-position",
+                "instType": "SWAP",
+                "type": "2",
                 "ccy": "USDT",
                 "openAvgPx": "196.8",
                 "closeAvgPx": "196.5",

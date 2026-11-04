@@ -80,6 +80,7 @@ def probe_resume(client, source: Path) -> dict:
         store = RuntimeStore(clone)
         current = store.snapshot() or {}
         read_only = ReadOnlyClient(client)
+        engine = None
         try:
             # Broker journals must also point to the disposable copy. This probe
             # runs in a dedicated CLI process, never alongside another thread.
@@ -110,4 +111,5 @@ def probe_resume(client, source: Path) -> dict:
                 for (t, s), n in sorted(read_only.bill_types.items())
             ],
             "bill_time_bounds": read_only.bill_time_bounds,
+            "account_reconciliation": getattr(engine, "last_account_reconciliation", None),
         }

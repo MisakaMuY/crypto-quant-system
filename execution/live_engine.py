@@ -233,40 +233,44 @@ class LiveDemoEngine:
             raise ValueError("No executable quote within frozen limits")
         return request, now, quote_time
 
-    def _account_circuit(self, balances, bills, now):
-        c = self.broker.client
-        if len(balances) != 1:
-            raise ValueError("Account balance incomplete")
-        equity = number(
-            next(r for r in balances[0]["details"] if r["ccy"] == "USDT")["eq"], positive=True
-        )
-        unclassified = [r for r in bills if r.get("type") not in {"1", "2", "8"}]
-        if unclassified:
-            from execution.resume_diagnostics import UnclassifiedCashflow
+    def _account_history(self):
+        result, cursor = [], None
+        for _ in range(50):
+            params = {"instType": "SWAP", "limit": "100"}
+            if cursor is not None:
+                params["after"] = str(cursor)
+            rows = self._rows(self.broker.client.privateGetAccountPositionsHistory, params)
+            result.extend(rows)
+            if len(rows) < 100:
+                return result
+            stamp = min(int(r["uTime"]) for r in rows)
+            if cursor is not None and stamp >= cursor:
+                break
+            cursor = stamp
+        raise ValueError("Account position history incomplete")
 
-            raise UnclassifiedCashflow(unclassified)
-        cashflow = sum(
-            (number(r["balChg"], signed=True) for r in bills if r["type"] in {"2", "8"}), Decimal(0)
-        )
-        recent = self._rows(
-            c.privateGetAccountPositionsHistory, {"instType": "SWAP", "limit": "100"}
-        )
-        outcomes = []
-        for row in recent:
-            item = closed_position_settlement(
-                row,
-                instrument=row["instId"],
-                quantity=number(row["closeTotalPos"], positive=True),
-                opened_after_ms=0,
-                closed_before_ms=now,
-            )
-            if not item.complete:
-                raise ValueError("Prior account settlement unknown")
-            outcomes.append(
-                (item.position_id + ":" + row["uTime"], int(row["uTime"]), item.net_pnl)
-            )
+    def _account_circuit(self, balances, bills, now):
+        from execution.account_reconciliation import reconcile_flat_account
+
+        epoch = self.circuit.epoch_start()
+        history = [r for r in self._account_history() if int(r["uTime"]) >= epoch]
+        audit = reconcile_flat_account(balances, bills, history, now, epoch_start=epoch)
+        self.last_account_reconciliation = {
+            "equity": str(audit.equity),
+            "day_equity": str(audit.day_equity),
+            "day_net": str(audit.day_net),
+            "bill_count": len(bills),
+            "closed_positions_today": sum(
+                item[1] >= max(now // DAY * DAY, epoch) for item in audit.completed
+            ),
+            "account_risk_only": True,
+            "strategy_performance_attribution": False,
+        }
         return self.circuit.observe(
-            now, equity, verified_day_equity=equity - cashflow, completed_trades=tuple(outcomes)
+            now,
+            audit.equity,
+            verified_day_equity=audit.day_equity,
+            completed_trades=audit.completed,
         )
 
     def manual_resume(self, note):
@@ -300,7 +304,14 @@ class LiveDemoEngine:
                 raise ValueError("Manual resume requires confirmed flat account")
             balances = self._rows(self.broker.client.privateGetAccountBalance, {"ccy": "USDT"})
             bills = self._bills(self.clock())
-            self._account_circuit(balances, bills, self.clock())
+            account_state = self._account_circuit(balances, bills, self.clock())
+            if (
+                account_state.daily_loss_fraction is not None
+                and account_state.daily_loss_fraction >= Decimal(".03")
+            ):
+                from execution.resume_diagnostics import DailyLossLimit
+
+                raise DailyLossLimit(account_state.daily_loss_fraction)
             self.circuit.manual_resume(
                 self.clock(), confirmed_flat=True, data_complete=True, note=note
             )

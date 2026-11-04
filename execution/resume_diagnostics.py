@@ -1,6 +1,13 @@
 """Whitelisted resume diagnostics; arbitrary exception text never leaves the process."""
 
 from collections import Counter
+from decimal import Decimal
+
+
+class DailyLossLimit(ValueError):
+    def __init__(self, fraction: Decimal):
+        super().__init__("Daily loss limit still exceeded")
+        self.fraction = str(fraction)
 
 
 class UnclassifiedCashflow(ValueError):
@@ -16,6 +23,31 @@ class UnclassifiedCashflow(ValueError):
 
 
 CHECKS = {
+    "Account reconciliation incomplete": (
+        "ACCOUNT_RECONCILIATION_INCOMPLETE",
+        "账户账单或结算字段缺失、重复或范围不一致",
+        "补齐原始记录后重新核对，不把余额变化直接当成盈亏",
+    ),
+    "Account cashflow settlement mismatch": (
+        "ACCOUNT_CASHFLOW_MISMATCH",
+        "钱包及逐仓保证金流水与完整平仓盈亏尚未对齐",
+        "核对保证金、手续费、资金费和强平罚金；若账户仍在变动请重试",
+    ),
+    "Overnight account baseline unknown": (
+        "OVERNIGHT_BASELINE_UNKNOWN",
+        "存在跨越日初的历史仓位，尚缺日初权益估值证据",
+        "补齐日初估值；不能把整笔跨日盈亏直接当成本日盈亏",
+    ),
+    "Account position history incomplete": (
+        "POSITION_HISTORY_INCOMPLETE",
+        "账户历史仓位分页覆盖不完整",
+        "补齐分页后重新核对连续亏损和日内风险",
+    ),
+    "Verified daily baseline changed; external cashflow review required": (
+        "DAILY_BASELINE_CHANGED",
+        "当日权益基线与已有记录不一致",
+        "核对外部资金流与旧基线，保留原记录，不能直接覆盖",
+    ),
     "Manual resume requires confirmed flat account": (
         "ACCOUNT_NOT_CONFIRMED_FLAT",
         "交易所账户尚未确认同时无持仓、无挂单",
@@ -106,6 +138,8 @@ def resume_failure(error: Exception) -> dict:
     }
     if isinstance(error, UnclassifiedCashflow):
         report["unclassified_bill_types"] = error.bill_types
+    if isinstance(error, DailyLossLimit):
+        report["daily_loss_fraction"] = error.fraction
     return report
 
 
@@ -131,6 +165,13 @@ def resume_message(report: dict) -> str:
         if isinstance(types, dict)
         else ""
     )
+    if report.get("reason") == "DAILY_LOSS_LIMIT":
+        try:
+            fraction = Decimal(report.get("daily_loss_fraction", "NaN"))
+            if fraction.is_finite() and 0 <= fraction <= 1:
+                details = f"已核验当日亏损 {fraction * 100:.4f}%，熔断线 3%"
+        except (ArithmeticError, TypeError, ValueError):
+            pass
     return (
         f"恢复未通过：{message}。"
         + (f"其中：{details}。" if details else "")
