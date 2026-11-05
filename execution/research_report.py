@@ -42,6 +42,7 @@ def demo_research_report(history) -> dict:
         if e["event"] in {"ENTRY_INTENT_RESERVED", "SIMULATION_CIRCUIT_POLICY"}
     )
     failures, signals = Counter(), Counter()
+    sources = Counter()
     settlements = []
     for event in events:
         if event["event"] in {
@@ -57,6 +58,8 @@ def demo_research_report(history) -> dict:
             failures[event["reason"]] += 1
         if event["event"] == "LIVE_RESEARCH_PLAN":
             signals[(event.get("strategy_version"), event["reason"])] += 1
+            evidence = json.loads(event.get("evidence_json") or "{}")
+            sources[(evidence.get("market_data_source") or {}).get("id", "LEGACY_UNSPECIFIED")] += 1
         if event["event"] == "LIVE_POSITION_SETTLED":
             evidence = json.loads(event["evidence_json"])
             settlements.append(
@@ -78,6 +81,7 @@ def demo_research_report(history) -> dict:
             {"strategy_version": version, "reason": reason, "count": count}
             for (version, reason), count in sorted(signals.items(), key=lambda item: str(item[0]))
         ],
+        "market_data_source_counts": dict(sorted(sources.items())),
         "closed_positions": len(settlements),
         "known_net_positions": len(known),
         "net_pnl": str(sum(known)) if settlements and len(known) == len(settlements) else None,

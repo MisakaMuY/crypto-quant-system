@@ -516,6 +516,11 @@ class AutoTradingPage(QWidget):
                     if status in {"STOPPED_FLAT_OBSERVER", "LOCAL_PAPER_STOPPED"}
                     else "后台心跳已过期或本轮已结束；以上为最后记录。"
                 )
+                + "行情来源："
+                + {
+                    "OKX_DEMO_PUBLIC_V1": "欧易模拟行情。",
+                    "OKX_PRODUCTION_PUBLIC_V1": "欧易生产环境公开行情。",
+                }.get((snapshot.get("market_data_source") or {}).get("id"), "旧记录未标明。")
             )
             if not self._editing_settings:
                 self.settings_note.setText(

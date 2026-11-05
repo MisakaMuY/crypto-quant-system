@@ -4,10 +4,11 @@ from hashlib import sha256
 from pathlib import Path
 
 from execution.history import AuditEvent
+from execution.live_source import verify_live_archive
 from execution.research_report import failure_reason
 from execution.runtime_store import exclusive_file
 from validation_core.contracts import RunManifest, SourceRef, canonical, digest
-from validation_core.plugins import generate_frozen_plan, verify_plugin_archive
+from validation_core.plugins import generate_frozen_plan
 
 
 def annotate_analysis(scan, bindings, *, final=False):
@@ -74,9 +75,15 @@ def freeze_candidate(
             for p in sorted((root / folder).glob("*.py"))
         }
     )
-    source_hash = digest((plugin.spec, dict(parameters), code_hash))
+    market_source = getattr(scanner, "source", {"id": "LEGACY_UNSPECIFIED"})
+    binding = {
+        "investment": str(investment),
+        "leverage": leverage,
+        "market_data_source": market_source,
+    }
+    source_hash = digest((plugin.spec, dict(parameters), code_hash, market_source))
     run_id = (
-        "live-"
+        "live-v2-"
         + digest(
             (
                 row["symbol"],
@@ -92,7 +99,7 @@ def freeze_candidate(
     )
     archive = store.path.parent / "live-plans" / run_id
     if archive.exists():
-        manifest, plan = verify_plugin_archive(archive)
+        manifest, plan = verify_live_archive(archive)
     else:
         manifest = RunManifest(
             run_id,
@@ -107,7 +114,7 @@ def freeze_candidate(
             venue,
             investment,
             "sha256:" + code_hash,
-            digest((investment, leverage)),
+            digest(binding),
             (
                 SourceRef(
                     "TRADE_OHLCV",
@@ -119,6 +126,8 @@ def freeze_candidate(
         plan = generate_frozen_plan(
             plugin, manifest, dict(parameters), history, archive, last_exit_at_ms=last_exit
         )
+        (archive / "MarketDataSource.json").write_bytes((canonical(binding) + "\n").encode())
+        verify_live_archive(archive)
     store.cache("live-plan:" + digest(plan), {"path": str(archive)})
     row.update(
         selected_strategy=plan.strategy_id,
@@ -129,6 +138,7 @@ def freeze_candidate(
         plan_hash=digest(plan),
         formally_admitted=False,
         actual_observed_at_ms=scanner.clock(),
+        market_data_source=market_source,
     )
     with exclusive_file(store.path.with_suffix(".lock")):
         if store.history.find_event("live-plan:" + digest(plan)) is not None:
@@ -152,6 +162,7 @@ def freeze_candidate(
                         "plan_hash": digest(plan),
                         "actual_observed_at_ms": row["actual_observed_at_ms"],
                         "formal_admission": False,
+                        "market_data_source": market_source,
                     }
                 ),
             )

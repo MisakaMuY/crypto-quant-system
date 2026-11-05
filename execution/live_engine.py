@@ -10,6 +10,7 @@ from uuid import uuid4
 from execution.controller import DemoController, EntryIntent
 from execution.history import AuditEvent
 from execution.live_plans import freeze_candidate
+from execution.live_source import verify_live_archive as verify_plugin_archive
 from execution.model_release import ModelCodeChanged, implementation_hashes
 from execution.okx_demo import OkxDemoBroker
 from execution.research_report import failure_reason
@@ -19,7 +20,6 @@ from risk.okx_snapshot import build_okx_risk, number
 from risk.pretrade import assess_pretrade
 from risk.simulation_circuit import SimulationCircuitPolicy
 from validation_core.contracts import canonical, digest
-from validation_core.plugins import verify_plugin_archive
 from validation_core.signal_plan import SignalPlan, exit_signal_met
 from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
 from validation_strategies.false_break import FalseBreakPlugin

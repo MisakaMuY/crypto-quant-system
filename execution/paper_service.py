@@ -207,6 +207,7 @@ def run_paper_service(
             publish(progress)
 
         scanner = PublicScanner(client, store, progress=scan_progress)
+        payload["market_data_source"] = getattr(scanner, "source", {"id": "LEGACY_UNSPECIFIED"})
         engine.scanner = scanner
         if portfolio_mode:
             for child in engine.all_engines():

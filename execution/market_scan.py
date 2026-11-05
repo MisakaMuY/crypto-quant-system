@@ -7,6 +7,7 @@ from pathlib import Path
 import ccxt
 import yaml
 
+from execution.market_source import READ_METHODS, source_metadata
 from execution.okx_demo import DemoTransportError
 from execution.runtime_store import RuntimeStore
 from research.features import VERSION as FEATURE_VERSION
@@ -30,6 +31,7 @@ def decimal_field(value, *, positive=False):
 class PublicScanner:
     def __init__(self, client, store: RuntimeStore, *, clock=None, progress=lambda _: None):
         self.client, self.store, self.progress = client, store, progress
+        self._source = None
         self.clock = clock or (lambda: time.time_ns() // 1_000_000)
         with POLICY_PATH.open(encoding="utf-8") as stream:
             policy = yaml.safe_load(stream)
@@ -37,15 +39,21 @@ class PublicScanner:
         if self.policy != {"top_n": 50, "volume_days": 30, "min_age_days": 60}:
             raise ValueError("Live universe policy needs an explicit version update")
 
+    @property
+    def source(self):
+        current = source_metadata(self.client)
+        if self._source is None:
+            self._source = current
+        if current != self._source:
+            raise DemoTransportError("MARKET_DATA_SOURCE_CHANGED")
+        return dict(current)
+
     def read(self, method, *args):
+        if not any(getattr(self.client, name, None) == method for name in READ_METHODS):
+            raise ValueError("Public scanner cannot mix clients or call private APIs")
         for attempt in range(3):
-            if (
-                self.client.id != "okx"
-                or self.client.options.get("sandboxMode") is not True
-                or self.client.headers.get("x-simulated-trading") != "1"
-                or self.client.verbose is not False
-            ):
-                raise DemoTransportError("DEMO_TRANSPORT_NOT_VERIFIED")
+            if source_metadata(self.client) != self.source:
+                raise DemoTransportError("MARKET_DATA_SOURCE_CHANGED")
             try:
                 with localcontext():
                     response = method(*args)
@@ -79,8 +87,10 @@ class PublicScanner:
     ) -> tuple[Bar, ...]:
         if interval_ms not in {STEP, 900_000} or cutoff % interval_ms or not 70 <= count <= 6500:
             raise ValueError("Unsupported live history request")
-        key = f"rolling-history:{instrument}:{interval_ms}"
+        key = f"market:{self.source['id']}:rolling-history:{instrument}:{interval_ms}"
         saved = self.store.cached(key) or {"rows": []}
+        if saved.get("source", self.source) != self.source:
+            raise ValueError("Cached market data source changed")
         by_start = {int(row[0]): row for row in saved["rows"]}
         start, cursor = cutoff - count * interval_ms, cutoff
         expected = set(range(start, cutoff, interval_ms))
@@ -124,7 +134,11 @@ class PublicScanner:
         selected = [by_start[t] for t in range(start, cutoff, interval_ms) if t in by_start]
         if len(selected) != count:
             raise ValueError("Complete live strategy history unavailable")
-        self.store.rolling_cache(key, {"rows": selected, "observed_at_ms": self.clock()})
+        # A 70-bar exit check must not discard the 6048-bar strategy warmup.
+        retained = [by_start[t] for t in sorted(by_start)[-6500:]]
+        self.store.rolling_cache(
+            key, {"source": self.source, "rows": retained, "observed_at_ms": self.clock()}
+        )
         return tuple(
             Bar(
                 int(r[0]),
@@ -137,11 +151,13 @@ class PublicScanner:
 
     def universe(self, now_ms: int) -> dict:
         start = now_ms // DAY * DAY
-        key = "universe-v1:" + str(start) + ":" + digest(self.policy)
+        key = f"market:{self.source['id']}:universe-v1:" + str(start) + ":" + digest(self.policy)
         instruments = self.read(self.client.publicGetPublicInstruments, {"instType": "SWAP"})
         cached = self.store.cached(key)
         live = {r.get("instId"): r for r in instruments if r.get("state") == "live"}
         if cached:
+            if cached.get("market_data_source") != self.source:
+                raise ValueError("Cached universe source changed")
             result = dict(cached)
             result["eligible"] = [r for r in cached["eligible"] if r["instrument"] in live]
             result["rechecked_at_ms"] = self.clock()
@@ -213,6 +229,7 @@ class PublicScanner:
             excluded.append({"instrument": row["instrument"], "reason": "OUTSIDE_TURNOVER_TOP_50"})
         result = {
             "kind": "OKX_LIVE_UNIVERSE_V1",
+            "market_data_source": self.source,
             "as_of_day_ms": start,
             "known_at_ms": self.clock(),
             "source_instruments_hash": digest(instruments),
@@ -228,6 +245,8 @@ class PublicScanner:
     def scan(self, universe: dict, *, admitted: tuple[str, ...] = ()) -> dict:
         # Classification is observational: no incomplete/future candle is used,
         # and no score is presented as probability or expected return.
+        if universe.get("market_data_source", self.source) != self.source:
+            raise ValueError("Universe and scanner data sources differ")
         cutoff = self.server_time() // STEP * STEP
         rows = []
         for index, item in enumerate(universe["eligible"]):
@@ -236,6 +255,7 @@ class PublicScanner:
             )
             base = {
                 **item,
+                "market_data_source": self.source,
                 "decision_at_ms": cutoff,
                 "execution_admitted": False,
                 "selected_strategy": None,
@@ -292,6 +312,7 @@ class PublicScanner:
                 rows.append({**base, "regime": "UNKNOWN", "reason": "CLOSED_HISTORY_UNKNOWN"})
         return {
             "kind": "LIVE_OBSERVATION_NOT_STRATEGY_ADMISSION",
+            "market_data_source": self.source,
             "known_at_ms": self.clock(),
             "decision_at_ms": cutoff,
             "universe_hash": digest(universe),

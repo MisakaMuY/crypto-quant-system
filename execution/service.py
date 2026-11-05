@@ -206,6 +206,7 @@ def run_service(
                 payload["stop_after_flat"] = True
 
         scanner = PublicScanner(client, store, progress=publish)
+        payload["market_data_source"] = getattr(scanner, "source", {"id": "LEGACY_UNSPECIFIED"})
         try:
             while True:
                 entry_blocked = False
