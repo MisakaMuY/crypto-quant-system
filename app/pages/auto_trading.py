@@ -126,6 +126,19 @@ class AutoTradingPage(QWidget):
                 "逐仓把每仓保证金分开；全仓会让账户共同承担仓位风险。全仓选项已列入研发，但账户级强平与连带风险模型尚未验收，选中后不能启动。默认逐仓不变。",
             ),
         )
+        self.circuit_mode = QComboBox()
+        self.circuit_mode.addItem("正常熔断（默认）", False)
+        self.circuit_mode.addItem("忽略熔断 · 仅模拟测试", True)
+        form.addRow(
+            "熔断测试选项",
+            explained(
+                self.circuit_mode,
+                "模拟盘熔断测试开关",
+                "选中后，本次模拟会话不因日亏达到3%或连续亏损5单而停止开新仓。"
+                "实际亏损和旧熔断记录仍保留；单笔风险、逐仓、杠杆、强平检查、止损及数据要求继续执行。"
+                "实盘不可用。修改用于下次启动，不自动解除手动暂停。",
+            ),
+        )
         self.balance_label = QLabel("本地虚拟账户：等待读取账本。")
         self.pnl_label = QLabel("实时模型盈亏：等待后台报价；不代表欧易实际收益。")
         self.pnl_label.setWordWrap(True)
@@ -291,6 +304,7 @@ class AutoTradingPage(QWidget):
             self.allocation_mode,
             self.margin_mode,
             self.universe_mode,
+            self.circuit_mode,
         )
 
     def _settings_edited(self, *_args):
@@ -341,6 +355,11 @@ class AutoTradingPage(QWidget):
                 self.leverage.value(),
                 max_positions=self.allocation_mode.currentData(),
                 universe_mode=self.universe_mode.currentData(),
+                **(
+                    {"ignore_simulation_circuit": True}
+                    if self.circuit_mode.currentData() is True
+                    else {}
+                ),
             )
             self._editing_settings = False
             self.cancel_settings_button.setEnabled(False)
@@ -486,6 +505,11 @@ class AutoTradingPage(QWidget):
                     else "普通模式。"
                 )
                 + (
+                    "熔断：忽略日亏/连亏（仅模拟测试）。"
+                    if snapshot.get("ignore_simulation_circuit") is True
+                    else "熔断：正常。"
+                )
+                + (
                     "当前服务正在运行。"
                     if active
                     else "服务已停止；以上为最后运行设置。"
@@ -527,11 +551,15 @@ class AutoTradingPage(QWidget):
                     QSignalBlocker(self.amount),
                     QSignalBlocker(self.leverage),
                     QSignalBlocker(self.allocation_mode),
+                    QSignalBlocker(self.circuit_mode),
                 ):
                     self.amount.setValue(float(snapshot.get("investment", self.amount.value())))
                     self.leverage.setValue(snapshot.get("leverage", self.leverage.value()))
                     self.allocation_mode.setCurrentIndex(
                         self.allocation_mode.findData(snapshot.get("max_positions", 1))
+                    )
+                    self.circuit_mode.setCurrentIndex(
+                        self.circuit_mode.findData(snapshot.get("ignore_simulation_circuit", False))
                     )
             labels = {
                 "LOCAL_PAPER_STARTING": "本地模拟正在启动",

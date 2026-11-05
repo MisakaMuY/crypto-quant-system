@@ -64,7 +64,7 @@ class ReadOnlyClient:
         raise RuntimeError("READ_ONLY_PROBE_FORBIDS_WRITE")
 
 
-def probe_resume(client, source: Path) -> dict:
+def probe_resume(client, source: Path, *, ignore_simulation_circuit: bool | None = None) -> dict:
     from decimal import Decimal
 
     from execution.live_engine import LiveDemoEngine
@@ -87,6 +87,14 @@ def probe_resume(client, source: Path) -> dict:
 
         store = RuntimeStore(clone)
         current = store.snapshot() or {}
+        from risk.simulation_circuit import SimulationCircuitPolicy
+
+        enabled = (
+            current.get("ignore_simulation_circuit", False)
+            if ignore_simulation_circuit is None
+            else ignore_simulation_circuit
+        )
+        policy = SimulationCircuitPolicy("OKX_DEMO", enabled)
         read_only = ReadOnlyClient(client)
         engine = None
         try:
@@ -99,6 +107,7 @@ def probe_resume(client, source: Path) -> dict:
                     store,
                     Decimal(current.get("investment", "100")),
                     current.get("leverage", 3),
+                    **({"ignore_simulation_circuit": True} if policy.ignore_loss_limits else {}),
                 )
                 engine.manual_resume("READ_ONLY_PROBE_ON_DISPOSABLE_LEDGER")
             result = {"ok": True, "reason": "PREFLIGHT_PASSED"}
@@ -114,6 +123,7 @@ def probe_resume(client, source: Path) -> dict:
             "original_ledger_modified": False,
             "pause_changed": False,
             "orders_submitted": 0,
+            "ignore_simulation_circuit": policy.ignore_loss_limits,
             "bill_type_counts": [
                 {"type": t, "sub_type": s, "count": n}
                 for (t, s), n in sorted(read_only.bill_types.items())

@@ -99,6 +99,7 @@ def released_plugins(builtins, *, pointer=DEPLOYMENT):
         paper, _paper_path = checked_json(entry["paper_feedback"])
         if (
             paper.get("venue") != "LOCAL_PAPER"
+            or paper.get("simulation_circuit_test_only") is True
             or paper.get("formal_admission") is not False
             or not any(
                 p.get("strategy_id") == name
@@ -125,10 +126,14 @@ def native_demo_release_ready(*, pointer=DEPLOYMENT):
     for entry in release["strategies"]:
         historical, _history_path = checked_json(entry["historical_result"])
         paper, _paper_path = checked_json(entry["paper_feedback"])
-        if historical.get("cost_complete") is not True or not any(
-            p.get("strategy_id") == entry["strategy_id"]
-            and p.get("strategy_version") == entry["strategy_version"]
-            for p in paper.get("local_settlements", [])
+        if (
+            paper.get("simulation_circuit_test_only") is True
+            or historical.get("cost_complete") is not True
+            or not any(
+                p.get("strategy_id") == entry["strategy_id"]
+                and p.get("strategy_version") == entry["strategy_version"]
+                for p in paper.get("local_settlements", [])
+            )
         ):
             return False
     return True

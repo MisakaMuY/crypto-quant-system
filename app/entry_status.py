@@ -8,13 +8,16 @@ def entry_permission_text(snapshot: dict, *, active: bool, reasons: dict[str, st
         return "正在停止运行，不再开新仓；已有仓位继续按原规则处理"
     if snapshot.get("pause_requested") is True:
         return "新开仓已暂停；核对后可通过“人工复核后恢复”申请恢复"
-    if (snapshot.get("circuit") or {}).get("latched"):
+    if (snapshot.get("circuit") or {}).get("latched") and snapshot.get(
+        "ignore_simulation_circuit"
+    ) is not True:
         return "已触发熔断，新开仓暂停"
     # Controls update immediately; a full scan may still carry the old pause reason.
     blockers = [
         r
         for r in snapshot.get("blockers", [])
-        if r != "USER_PAUSED_NEW_ENTRIES" or snapshot.get("pause_requested") is not False
+        if (r != "USER_PAUSED_NEW_ENTRIES" or snapshot.get("pause_requested") is not False)
+        and (r != "CIRCUIT_BREAKER" or snapshot.get("ignore_simulation_circuit") is not True)
     ]
     if blockers:
         return "暂不能新开仓：" + "；".join(reasons.get(r, "条件待核对") for r in blockers)

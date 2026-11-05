@@ -57,6 +57,7 @@ def main(argv=None) -> int:
     parser.add_argument("--leverage", type=int, default=3)
     parser.add_argument("--max-positions", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--universe-mode", choices=["NORMAL", "MAINSTREAM"], default="NORMAL")
+    parser.add_argument("--ignore-simulation-circuit", choices=["true", "false"], default=None)
     parser.add_argument("--once", action="store_true")
     parser.add_argument(
         "--check-only", action="store_true", help="Only probe resume on a ledger copy"
@@ -65,6 +66,12 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch", type=Path)
     args = parser.parse_args(argv)
+    if args.ignore_simulation_circuit is not None and (
+        args.mode == "live"
+        or args.command not in {"run", "okx-run"}
+        and not (args.command == "okx-resume" and args.check_only)
+    ):
+        parser.error("Circuit test policy is simulation-only and frozen at start")
     if args.command == "feedback-review":
         from execution.paper import paper_feedback
         from execution.runtime_store import RuntimeStore
@@ -110,7 +117,12 @@ def main(argv=None) -> int:
                 from execution.resume_probe import probe_resume
                 from execution.service import okx_history_path
 
-                report = probe_resume(client_from_local_env(path), okx_history_path())
+                options = (
+                    {"ignore_simulation_circuit": args.ignore_simulation_circuit == "true"}
+                    if args.ignore_simulation_circuit is not None
+                    else {}
+                )
+                report = probe_resume(client_from_local_env(path), okx_history_path(), **options)
                 print(json.dumps(report))
                 return 0 if report["ok"] else 1
             if args.command == "okx-run":
@@ -120,6 +132,11 @@ def main(argv=None) -> int:
                     args.leverage,
                     once=args.once,
                     universe_mode=args.universe_mode,
+                    **(
+                        {"ignore_simulation_circuit": True}
+                        if args.ignore_simulation_circuit == "true"
+                        else {}
+                    ),
                 )
                 print(json.dumps({"ok": True, "status": result["status"]}))
             else:
@@ -131,11 +148,30 @@ def main(argv=None) -> int:
                 investment = Decimal(current.get("investment", str(args.investment)))
                 leverage = current.get("leverage", args.leverage)
                 engine = LiveDemoEngine(
-                    client, PublicScanner(client, store), store, investment, leverage
+                    client,
+                    PublicScanner(client, store),
+                    store,
+                    investment,
+                    leverage,
+                    **(
+                        {"ignore_simulation_circuit": True}
+                        if current.get("ignore_simulation_circuit") is True
+                        else {}
+                    ),
                 )
                 state = engine.manual_resume(args.note)
                 store.control(pause=False)
-                print(json.dumps({"ok": True, "state": state}))
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "state": state,
+                            "ignore_simulation_circuit": current.get(
+                                "ignore_simulation_circuit", False
+                            ),
+                        }
+                    )
+                )
             return 0
         except Exception as error:
             if args.command == "okx-resume":
@@ -210,6 +246,11 @@ def main(argv=None) -> int:
                 raise ValueError("Local paper session required; OKX execution disabled")
             store = RuntimeStore(path)
             client = public_client()
+            options = (
+                {"ignore_simulation_circuit": True}
+                if (store.snapshot() or {}).get("ignore_simulation_circuit") is True
+                else {}
+            )
             settings = store.cached("paper-allocation")
             if settings is not None:
                 from execution.paper_portfolio import PaperPortfolio
@@ -221,14 +262,29 @@ def main(argv=None) -> int:
                     Decimal(settings["investment"]),
                     settings["leverage"],
                     settings["max_positions"],
+                    **options,
                 )
             else:
                 engine = PaperEngine(
-                    client, PublicScanner(client, store), store, args.investment, args.leverage
+                    client,
+                    PublicScanner(client, store),
+                    store,
+                    args.investment,
+                    args.leverage,
+                    **options,
                 )
             state = engine.manual_resume(args.note)
             store.control(pause=False)
-            print(json.dumps({"kind": "LOCAL_PAPER_MANUAL_RESUME", "state": state, "ok": True}))
+            print(
+                json.dumps(
+                    {
+                        "kind": "LOCAL_PAPER_MANUAL_RESUME",
+                        "state": state,
+                        "ok": True,
+                        "ignore_simulation_circuit": bool(options),
+                    }
+                )
+            )
             return 0
         except Exception as error:
             print(
@@ -248,6 +304,8 @@ def main(argv=None) -> int:
             options = {"max_positions": args.max_positions} if args.max_positions != 1 else {}
             if args.universe_mode != "NORMAL":
                 options["universe_mode"] = args.universe_mode
+            if args.ignore_simulation_circuit == "true":
+                options["ignore_simulation_circuit"] = True
             result = (
                 run_paper_service(args.investment, args.leverage, once=True, **options)
                 if args.once

@@ -98,6 +98,7 @@ class DemoController:
         self.history, self.broker, self.admission = history, broker, admission
         self.clock = clock
         self.research_authorization = research_authorization
+        self.simulation_policy = getattr(broker, "simulation_policy", None)
 
     @contextmanager
     def _exclusive(self):
@@ -434,7 +435,8 @@ class DemoController:
                 intent.risk,
                 strategy_admitted=admitted,
                 research_demo_authorized=research_allowed,
-            )
+            ),
+            simulation_policy=self.simulation_policy,
         )
         if not risk.allowed:
             self.history.append(
@@ -478,6 +480,7 @@ class DemoController:
                         "intent": intent,
                         "risk_decision": risk,
                         "controller_version": "demo-protocol-0.1",
+                        "simulation_policy": self.simulation_policy,
                     }
                 ),
             )

@@ -286,6 +286,7 @@ class OkxTradingPage(AutoTradingPage):
                 "preflight_only",
                 "daily_loss_fraction",
                 "unclassified_bill_types",
+                "ignore_simulation_circuit",
             )
             if key in result
         }
@@ -323,6 +324,11 @@ class OkxTradingPage(AutoTradingPage):
             Decimal(str(self.amount.value())),
             self.leverage.value(),
             universe_mode=self.universe_mode.currentData(),
+            **(
+                {"ignore_simulation_circuit": True}
+                if self.circuit_mode.currentData() is True
+                else {}
+            ),
         )
         self._editing_settings = False
         self.cancel_settings_button.setEnabled(False)
@@ -344,4 +350,10 @@ class OkxTradingPage(AutoTradingPage):
         ]
         if not self.stop_button.isEnabled():
             arguments.append("--check-only")
+            arguments.extend(
+                [
+                    "--ignore-simulation-circuit",
+                    "true" if self.circuit_mode.currentData() is True else "false",
+                ]
+            )
         start_resume_check(self, arguments)

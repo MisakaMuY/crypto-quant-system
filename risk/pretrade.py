@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
 
+from risk.simulation_circuit import SimulationCircuitPolicy
+
 ZERO = Decimal(0)
 
 
@@ -64,7 +66,9 @@ def _number(value: Decimal, name: str, *, zero_allowed: bool = False) -> None:
         raise ValueError(f"Invalid decimal {name}")
 
 
-def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
+def assess_pretrade(
+    request: PretradeRequest, *, simulation_policy: SimulationCircuitPolicy | None = None
+) -> PretradeDecision:
     """All monetary inputs are supplied by verified snapshots, not UI guesses.
 
     available_margin and remaining_nominal_budget are separately constrained by
@@ -73,6 +77,11 @@ def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
     Stops/slippage/funding estimates are not guarantees against gap losses.
     """
     r = request
+    if simulation_policy is not None and (
+        not isinstance(simulation_policy, SimulationCircuitPolicy)
+        or simulation_policy.venue != r.execution_venue
+    ):
+        raise ValueError("Simulation circuit policy venue mismatch")
     if type(r.leverage) is not int or not 1 <= r.leverage <= 100:
         raise ValueError("Leverage must be 1..100")
     if r.margin_mode != "ISOLATED" or r.side not in {"LONG", "SHORT"}:
@@ -118,7 +127,9 @@ def assess_pretrade(request: PretradeRequest) -> PretradeDecision:
         return PretradeDecision(False, "UNKNOWN_CIRCUIT_STATE")
     if type(r.circuit_latched) is not bool:
         raise ValueError("Invalid circuit latch state")
-    if r.circuit_latched or r.daily_loss_fraction >= Decimal("0.03") or r.consecutive_losses >= 5:
+    if not (simulation_policy and simulation_policy.ignore_loss_limits) and (
+        r.circuit_latched or r.daily_loss_fraction >= Decimal("0.03") or r.consecutive_losses >= 5
+    ):
         return PretradeDecision(False, "CIRCUIT_BREAKER")
     if (
         (r.atomic_stop_supported is not True and r.execution_venue == "OKX_DEMO")

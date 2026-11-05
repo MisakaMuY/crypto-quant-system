@@ -26,6 +26,7 @@ from execution.controller import (
 )
 from execution.history import AuditEvent, DemoHistory
 from risk.pretrade import PretradeRequest, assess_pretrade
+from risk.simulation_circuit import SimulationCircuitPolicy
 from validation_core.contracts import digest
 
 ZERO = Decimal(0)
@@ -94,10 +95,14 @@ class OkxDemoBroker:
         clock: Callable[[], int] = lambda: time.time_ns() // 1_000_000,
         sleeper: Callable[[float], None] = time.sleep,
         entry_quote_check: Callable[[EntryIntent], dict] | None = None,
+        simulation_policy: SimulationCircuitPolicy | None = None,
     ):
         self.client, self.clock, self.sleeper = client, clock, sleeper
         self.risk_snapshot = risk_snapshot
         self.entry_quote_check = entry_quote_check
+        self.simulation_policy = simulation_policy or SimulationCircuitPolicy("OKX_DEMO")
+        if self.simulation_policy.venue != "OKX_DEMO":
+            raise ValueError("OKX broker requires demo circuit policy")
         self._uid = None
         self._check_transport()
         config = self._configuration()
@@ -282,7 +287,7 @@ class OkxDemoBroker:
         actual = self.risk_snapshot(intent)
         if not isinstance(actual, PretradeRequest) or actual != intent.risk:
             raise DemoTransportError("RISK_SNAPSHOT_CHANGED")
-        decision = assess_pretrade(actual)
+        decision = assess_pretrade(actual, simulation_policy=self.simulation_policy)
         if not decision.allowed or decision.quantity != quantity:
             raise DemoTransportError("PRETRADE_NOT_AUTHORIZED")
         self._configuration()

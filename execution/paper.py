@@ -432,12 +432,23 @@ class PaperEngine(LiveDemoEngine):
     execution_venue = "LOCAL_PAPER"
 
     def __init__(
-        self, client, scanner, store, investment, leverage, *, initial_equity=Decimal("1000")
+        self,
+        client,
+        scanner,
+        store,
+        investment,
+        leverage,
+        *,
+        initial_equity=Decimal("1000"),
+        ignore_simulation_circuit=False,
     ):
         self.clock = scanner.clock
         self.scanner, self.store = scanner, store
         self.investment, self.leverage = investment, leverage
         self.permits = {}
+        from risk.simulation_circuit import SimulationCircuitPolicy
+
+        self.simulation_policy = SimulationCircuitPolicy("LOCAL_PAPER", ignore_simulation_circuit)
         self.broker = PaperBroker(
             client,
             store,
@@ -446,6 +457,7 @@ class PaperEngine(LiveDemoEngine):
             initial_equity=initial_equity,
         )
         self.circuit = CircuitLedger(store.path)
+        self.broker.simulation_policy = self.simulation_policy
         self.controller = DemoController(
             store.history,
             self.broker,
@@ -600,7 +612,7 @@ class PaperEngine(LiveDemoEngine):
         circuit = self.circuit_snapshot()
         if (
             not self.broker.account()["position"]
-            and not circuit.latched
+            and not self.simulation_policy.blocks(circuit)
             and state not in {"ENTRY_PENDING", "EXIT_PENDING"}
         ):
             return self.controller.reconcile(self.clock()) if state != "READY" else "READY"
@@ -609,8 +621,19 @@ class PaperEngine(LiveDemoEngine):
     def manual_resume(self, note):
         if self.broker.account()["position"]:
             raise ValueError("Paper position still open")
-        self.circuit_snapshot()
-        self.circuit.manual_resume(self.clock(), confirmed_flat=True, data_complete=True, note=note)
+        state = self.circuit_snapshot()
+        if self.simulation_policy.ignore_loss_limits:
+            if state.daily_loss_fraction is None:
+                raise ValueError("Fresh verified daily baseline required")
+            self.record(
+                "SIMULATION_CIRCUIT_TEST_RESUME",
+                "LOSS_LIMITS_IGNORED_FOR_TEST",
+                evidence={"simulation_policy": self.simulation_policy},
+            )
+        else:
+            self.circuit.manual_resume(
+                self.clock(), confirmed_flat=True, data_complete=True, note=note
+            )
         return self.controller.reconcile(self.clock())
 
 

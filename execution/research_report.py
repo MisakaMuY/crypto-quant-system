@@ -33,6 +33,14 @@ def failure_reason(error):
 
 def demo_research_report(history) -> dict:
     events = history.events()
+    test_only = any(
+        (json.loads(e.get("evidence_json") or "{}").get("simulation_policy") or {}).get(
+            "ignore_loss_limits"
+        )
+        is True
+        for e in events
+        if e["event"] in {"ENTRY_INTENT_RESERVED", "SIMULATION_CIRCUIT_POLICY"}
+    )
     failures, signals = Counter(), Counter()
     settlements = []
     for event in events:
@@ -63,6 +71,7 @@ def demo_research_report(history) -> dict:
         "kind": "LIVE_DEMO_RESEARCH_FEEDBACK_V1",
         "formal_admission": False,
         "historical_validation_result": False,
+        "simulation_circuit_test_only": test_only,
         "events_sha256": digest(events),
         "failure_counts": dict(sorted(failures.items())),
         "signal_counts": [

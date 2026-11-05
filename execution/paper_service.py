@@ -50,9 +50,18 @@ def connect_paper_store():
 
 
 def run_paper_service(
-    investment: Decimal, leverage: int, *, once=False, max_positions=1, universe_mode="NORMAL"
+    investment: Decimal,
+    leverage: int,
+    *,
+    once=False,
+    max_positions=1,
+    universe_mode="NORMAL",
+    ignore_simulation_circuit=False,
 ):
     validate_settings(investment, leverage)
+    from risk.simulation_circuit import SimulationCircuitPolicy
+
+    policy = SimulationCircuitPolicy("LOCAL_PAPER", ignore_simulation_circuit)
     from research.universe_modes import MODES, select_universe
 
     if universe_mode not in MODES:
@@ -73,16 +82,31 @@ def run_paper_service(
         portfolio_mode = max_positions > 1 or prior is not None
         if portfolio_mode:
             engine = PaperPortfolio(
-                client, PublicScanner(client, store), store, investment, leverage, max_positions
+                client,
+                PublicScanner(client, store),
+                store,
+                investment,
+                leverage,
+                max_positions,
+                ignore_simulation_circuit=policy.ignore_loss_limits,
             )
             if engine.account()["positions"] and prior:
+                policy = SimulationCircuitPolicy(
+                    "LOCAL_PAPER", prior.get("ignore_simulation_circuit", False)
+                )
                 investment, leverage, max_positions = (
                     Decimal(prior["investment"]),
                     prior["leverage"],
                     prior["max_positions"],
                 )
                 engine = PaperPortfolio(
-                    client, engine.scanner, store, investment, leverage, max_positions
+                    client,
+                    engine.scanner,
+                    store,
+                    investment,
+                    leverage,
+                    max_positions,
+                    ignore_simulation_circuit=policy.ignore_loss_limits,
                 )
             store.rolling_cache(
                 "paper-allocation",
@@ -90,10 +114,18 @@ def run_paper_service(
                     "investment": str(investment),
                     "leverage": leverage,
                     "max_positions": max_positions,
+                    "ignore_simulation_circuit": policy.ignore_loss_limits,
                 },
             )
         else:
-            engine = PaperEngine(client, PublicScanner(client, store), store, investment, leverage)
+            engine = PaperEngine(
+                client,
+                PublicScanner(client, store),
+                store,
+                investment,
+                leverage,
+                ignore_simulation_circuit=policy.ignore_loss_limits,
+            )
         payload = {
             "kind": "LOCAL_PAPER_RUNTIME_V1",
             "venue": "LOCAL_PAPER",
@@ -112,8 +144,12 @@ def run_paper_service(
             "scan": None,
             "blockers": [],
             "execution_enabled": not once,
+            "ignore_simulation_circuit": policy.ignore_loss_limits,
         }
         store.begin(owner, payload)
+        from execution.simulation_policy import record_policy
+
+        record_policy(store, policy, now())
         payload["universe_mode"] = universe_mode
         payload["research_track"] = MODES[universe_mode][1]
         store.rolling_cache("research-track", {"id": MODES[universe_mode][1]})
@@ -159,7 +195,7 @@ def run_paper_service(
             payload["margin_mode"] = "isolated"
             control = store.snapshot()
             payload["blockers"] = ["USER_PAUSED_NEW_ENTRIES"] if control["pause_requested"] else []
-            if payload.get("circuit", {}).get("latched"):
+            if payload.get("circuit", {}).get("latched") and not policy.ignore_loss_limits:
                 payload["blockers"].append("CIRCUIT_BREAKER")
             store.publish(owner, payload)
 
@@ -192,7 +228,11 @@ def run_paper_service(
                 elif positions():
                     engine.manage()
                 circuit = engine.circuit_snapshot()
-                paused = control["pause_requested"] or control["stop_requested"] or circuit.latched
+                paused = (
+                    control["pause_requested"]
+                    or control["stop_requested"]
+                    or policy.blocks(circuit)
+                )
                 payload["research_strategies"] = research_versions()
                 payload["model_deployment"] = model_status(deployed_plugins())
                 payload["circuit"] = {
@@ -224,7 +264,7 @@ def run_paper_service(
                         once
                         or current["pause_requested"]
                         or current["stop_requested"]
-                        or circuit.latched
+                        or policy.blocks(circuit)
                     ):
                         plan_observation(
                             scanner,
@@ -258,11 +298,20 @@ def run_paper_service(
 
 
 def supervise_paper_service(
-    investment: Decimal, leverage: int, *, max_positions=1, universe_mode="NORMAL"
+    investment: Decimal,
+    leverage: int,
+    *,
+    max_positions=1,
+    universe_mode="NORMAL",
+    ignore_simulation_circuit=False,
 ):
     while True:
         result = run_paper_service(
-            investment, leverage, max_positions=max_positions, universe_mode=universe_mode
+            investment,
+            leverage,
+            max_positions=max_positions,
+            universe_mode=universe_mode,
+            **({"ignore_simulation_circuit": True} if ignore_simulation_circuit else {}),
         )
         if result["status"] != "LOCAL_PAPER_DATA_UNKNOWN":
             return result

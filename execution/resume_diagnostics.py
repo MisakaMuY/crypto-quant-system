@@ -180,9 +180,17 @@ def resume_failure(error: Exception) -> dict:
 
 def resume_message(report: dict) -> str:
     if report.get("ok") is True:
+        mode = (
+            "本次模拟测试忽略日亏/连亏熔断；"
+            if report.get("ignore_simulation_circuit") is True
+            else ""
+        )
         if report.get("preflight_only") is True:
-            return "启动条件只读检查通过；未解除暂停、未启动交易。可点击开始按钮重新启动并复核。"
-        return "恢复检查通过，已请求允许新开仓；最终许可看下方实时状态。"
+            return (
+                mode
+                + "启动条件只读检查通过；未解除暂停、未启动交易。可点击开始按钮重新启动并复核。"
+            )
+        return mode + "恢复检查通过，已请求允许新开仓；最终许可看下方实时状态。"
     matches = {row[0]: row[1:] for row in CHECKS.values()}
     message, action = matches.get(
         report.get("reason"),

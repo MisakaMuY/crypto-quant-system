@@ -142,9 +142,18 @@ def journal_positions(history):
 
 
 def run_service(
-    env_path: Path, investment: Decimal, leverage: int, *, once=False, universe_mode="NORMAL"
+    env_path: Path,
+    investment: Decimal,
+    leverage: int,
+    *,
+    once=False,
+    universe_mode="NORMAL",
+    ignore_simulation_circuit=False,
 ) -> dict:
     validate_settings(investment, leverage)
+    from risk.simulation_circuit import SimulationCircuitPolicy
+
+    policy = SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit)
     from research.universe_modes import MODES, select_universe
 
     if universe_mode not in MODES:
@@ -169,8 +178,12 @@ def run_service(
             "execution_enabled": False,
             "scan": None,
             "blockers": [],
+            "ignore_simulation_circuit": policy.ignore_loss_limits,
         }
         store.begin(owner, payload)
+        from execution.simulation_policy import record_policy
+
+        record_policy(store, policy, now())
         engine = None
 
         def publish(progress=None):
@@ -207,7 +220,16 @@ def run_service(
                 if account != {"account_mode": "2", "position_mode": "net_mode"}:
                     payload["blockers"].append("ACCOUNT_MODE_NOT_SUPPORTED")
                 elif engine is None and research and not once:
-                    engine = LiveDemoEngine(client, scanner, store, investment, leverage)
+                    engine = LiveDemoEngine(
+                        client,
+                        scanner,
+                        store,
+                        investment,
+                        leverage,
+                        **(
+                            {"ignore_simulation_circuit": True} if policy.ignore_loss_limits else {}
+                        ),
+                    )
                 payload["execution_enabled"] = engine is not None
                 if engine is not None and store.history.snapshot()[0] in {
                     "OPEN",
@@ -335,7 +357,13 @@ def run_service(
 
 
 def spawn_service(
-    env_path: Path, investment: Decimal, leverage: int, *, max_positions=1, universe_mode="NORMAL"
+    env_path: Path,
+    investment: Decimal,
+    leverage: int,
+    *,
+    max_positions=1,
+    universe_mode="NORMAL",
+    ignore_simulation_circuit=False,
 ) -> int:
     validate_settings(investment, leverage)
     if type(max_positions) is not int or not 1 <= max_positions <= 5:
@@ -354,6 +382,10 @@ def spawn_service(
         "--universe-mode",
         universe_mode,
     ]
+    from risk.simulation_circuit import SimulationCircuitPolicy
+
+    if SimulationCircuitPolicy("LOCAL_PAPER", ignore_simulation_circuit).ignore_loss_limits:
+        args.extend(["--ignore-simulation-circuit", "true"])
     from execution.background import spawn_public_worker
 
     return spawn_public_worker(args, kind="paper")
@@ -395,7 +427,12 @@ def spawn_detached(args):
 
 
 def spawn_okx_service(
-    env_path: Path, investment: Decimal, leverage: int, *, universe_mode="NORMAL"
+    env_path: Path,
+    investment: Decimal,
+    leverage: int,
+    *,
+    universe_mode="NORMAL",
+    ignore_simulation_circuit=False,
 ) -> int:
     validate_settings(investment, leverage)
     args = [
@@ -414,4 +451,8 @@ def spawn_okx_service(
         "--universe-mode",
         universe_mode,
     ]
+    from risk.simulation_circuit import SimulationCircuitPolicy
+
+    if SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit).ignore_loss_limits:
+        args.extend(["--ignore-simulation-circuit", "true"])
     return spawn_detached(args)

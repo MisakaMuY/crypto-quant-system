@@ -27,6 +27,7 @@ class ContractEngine(PaperEngine):
             portfolio.investment,
             portfolio.leverage,
             initial_equity=Decimal(1000) if legacy else ZERO,
+            ignore_simulation_circuit=portfolio.simulation_policy.ignore_loss_limits,
         )
 
     def circuit_snapshot(self):
@@ -77,26 +78,39 @@ class ContractEngine(PaperEngine):
         # more than the intent that was already journalled by the controller.
         from risk.pretrade import assess_pretrade
 
-        decision = assess_pretrade(result)
+        decision = assess_pretrade(result, simulation_policy=self.simulation_policy)
         if (
             not decision.allowed
             or allocation.investment < result.available_margin
             or allocation.entry_risk_cap < decision.estimated_loss
             or allocation.occupied_stop_risk > result.occupied_stop_risk
-            or self.portfolio.circuit_snapshot().latched
+            or self.simulation_policy.blocks(self.portfolio.circuit_snapshot())
         ):
             raise ValueError("PORTFOLIO_RESERVATION_CHANGED")
         return result
 
 
 class PaperPortfolio:
-    def __init__(self, client, scanner, store, investment, leverage, max_positions=5):
+    def __init__(
+        self,
+        client,
+        scanner,
+        store,
+        investment,
+        leverage,
+        max_positions=5,
+        *,
+        ignore_simulation_circuit=False,
+    ):
         if type(max_positions) is not int or not 1 <= max_positions <= 5:
             raise ValueError("Portfolio position limit must be 1..5")
         self.client, self.scanner, self.store = client, scanner, store
         self.clock = scanner.clock
         self.investment, self.leverage, self.max_positions = investment, leverage, max_positions
         self.engines = {}
+        from risk.simulation_circuit import SimulationCircuitPolicy
+
+        self.simulation_policy = SimulationCircuitPolicy("LOCAL_PAPER", ignore_simulation_circuit)
         self.circuit = CircuitLedger(store.path)
         self.legacy = ContractEngine(self, store, legacy=True)
         for path in sorted((store.path.parent / "contracts").glob("*/history.sqlite3")):
@@ -216,9 +230,8 @@ class PaperPortfolio:
         control = self.store.snapshot()
         if control and (control["pause_requested"] or control["stop_requested"]):
             return
-        if (
-            len(self.account()["positions"]) >= self.max_positions
-            or self.circuit_snapshot().latched
+        if len(self.account()["positions"]) >= self.max_positions or self.simulation_policy.blocks(
+            self.circuit_snapshot()
         ):
             return
         for engine in self.engines.values():
@@ -240,7 +253,7 @@ class PaperPortfolio:
                 if control and (control["pause_requested"] or control["stop_requested"]):
                     break
                 account = self.account()
-                if self.circuit_snapshot().latched:
+                if self.simulation_policy.blocks(self.circuit_snapshot()):
                     break
                 if len(account["positions"]) >= self.max_positions:
                     row.update(reason="PORTFOLIO_POSITION_LIMIT", decision="NO_TRADE")
@@ -256,7 +269,7 @@ class PaperPortfolio:
             self.manage()
             # Pending conditional plans do not pre-reserve cash. Their triggered
             # submissions must pass the same fresh shared risk/capital gate.
-            if new_entries and not self.circuit_snapshot().latched:
+            if new_entries and not self.simulation_policy.blocks(self.circuit_snapshot()):
                 self._check_armed()
         return "PORTFOLIO_RUNNING"
 
@@ -264,10 +277,19 @@ class PaperPortfolio:
         with exclusive_file(self.store.path.with_suffix(".portfolio.lock")):
             if self.account()["positions"]:
                 raise ValueError("Paper portfolio still has exposure")
-            self.circuit_snapshot()
-            self.circuit.manual_resume(
-                self.clock(), confirmed_flat=True, data_complete=True, note=note
-            )
+            state = self.circuit_snapshot()
+            if self.simulation_policy.ignore_loss_limits:
+                if state.daily_loss_fraction is None:
+                    raise ValueError("Fresh verified daily baseline required")
+                self.legacy.record(
+                    "SIMULATION_CIRCUIT_TEST_RESUME",
+                    "LOSS_LIMITS_IGNORED_FOR_TEST",
+                    evidence={"simulation_policy": self.simulation_policy},
+                )
+            else:
+                self.circuit.manual_resume(
+                    self.clock(), confirmed_flat=True, data_complete=True, note=note
+                )
         return "PORTFOLIO_READY"
 
     def summary(self):
@@ -295,6 +317,9 @@ def portfolio_feedback(store):
     settlements = [s for r in reports for s in r["local_settlements"]]
     return {
         "kind": "LOCAL_PAPER_PORTFOLIO_FEEDBACK_V1",
+        "simulation_circuit_test_only": any(
+            r.get("simulation_circuit_test_only") is True for r in reports
+        ),
         "venue": "LOCAL_PAPER",
         "formal_admission": False,
         "historical_validation_result": False,

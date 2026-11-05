@@ -17,6 +17,7 @@ from execution.settlement import closed_position_settlement
 from risk.circuit import DAY, CircuitLedger
 from risk.okx_snapshot import build_okx_risk, number
 from risk.pretrade import assess_pretrade
+from risk.simulation_circuit import SimulationCircuitPolicy
 from validation_core.contracts import canonical, digest
 from validation_core.plugins import verify_plugin_archive
 from validation_core.signal_plan import SignalPlan, exit_signal_met
@@ -75,13 +76,19 @@ def research_venue_allowed(venue):
 
 
 class LiveDemoEngine:
-    def __init__(self, client, scanner, store, investment, leverage):
+    def __init__(
+        self, client, scanner, store, investment, leverage, *, ignore_simulation_circuit=False
+    ):
         self.clock = lambda: time.time_ns() // 1_000_000
         self.scanner, self.store = scanner, store
         self.investment, self.leverage = investment, leverage
         self.permits = {}
+        self.simulation_policy = SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit)
         self.broker = OkxDemoBroker(
-            client, risk_snapshot=self._risk_permit, entry_quote_check=self._fresh_quote
+            client,
+            risk_snapshot=self._risk_permit,
+            entry_quote_check=self._fresh_quote,
+            simulation_policy=self.simulation_policy,
         )
         self.circuit = CircuitLedger(store.path)
         self.controller = DemoController(
@@ -314,16 +321,20 @@ class LiveDemoEngine:
             balances = self._rows(self.broker.client.privateGetAccountBalance, {"ccy": "USDT"})
             bills = self._bills(self.clock())
             account_state = self._account_circuit(balances, bills, self.clock())
-            if (
+            if not self.simulation_policy.ignore_loss_limits and (
                 account_state.daily_loss_fraction is not None
                 and account_state.daily_loss_fraction >= Decimal(".03")
             ):
                 from execution.resume_diagnostics import DailyLossLimit
 
                 raise DailyLossLimit(account_state.daily_loss_fraction)
-            self.circuit.manual_resume(
-                self.clock(), confirmed_flat=True, data_complete=True, note=note
-            )
+            if self.simulation_policy.ignore_loss_limits:
+                if account_state.daily_loss_fraction is None:
+                    raise ValueError("Fresh verified daily baseline required")
+            else:
+                self.circuit.manual_resume(
+                    self.clock(), confirmed_flat=True, data_complete=True, note=note
+                )
             state, _ = self.store.history.snapshot()
             self.store.history.append(
                 AuditEvent(
@@ -334,7 +345,13 @@ class LiveDemoEngine:
                     "READY",
                     "ACCOUNT_AND_COSTS_RECHECKED",
                     "FLAT",
-                    evidence_json=canonical({"note": note, "formal_admission": False}),
+                    evidence_json=canonical(
+                        {
+                            "note": note,
+                            "formal_admission": False,
+                            "simulation_policy": self.simulation_policy,
+                        }
+                    ),
                 )
             )
             return "READY"
@@ -417,7 +434,7 @@ class LiveDemoEngine:
         if control and (control["pause_requested"] or control["stop_requested"]):
             return "USER_PAUSED_NEW_ENTRIES"
         risk, observed, quoted = self.prepare_risk(plan, instrument)
-        decision = assess_pretrade(risk)
+        decision = assess_pretrade(risk, simulation_policy=self.simulation_policy)
         if not decision.allowed:
             self.record("LIVE_RESEARCH_RISK_REJECTED", decision.reason, symbol=instrument["instId"])
             return decision.reason

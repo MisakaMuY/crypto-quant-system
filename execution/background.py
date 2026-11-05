@@ -32,7 +32,13 @@ def validate_worker(args: list[str], kind: str) -> tuple[str, list[str]]:
     tail = args[4:]
     if kind == "collector" and tail:
         raise ValueError("Collector background arguments are unsupported")
-    allowed = {"--investment", "--leverage", "--max-positions", "--universe-mode"}
+    allowed = {
+        "--investment",
+        "--leverage",
+        "--max-positions",
+        "--universe-mode",
+        "--ignore-simulation-circuit",
+    }
     if len(tail) % 2:
         raise ValueError("Worker settings must be explicit option/value pairs")
     values = {}
@@ -50,6 +56,8 @@ def validate_worker(args: list[str], kind: str) -> tuple[str, list[str]]:
             raise ValueError("Invalid position limit")
         if values.get("--universe-mode", "NORMAL") not in {"NORMAL", "MAINSTREAM"}:
             raise ValueError("Unknown universe research mode")
+        if values.get("--ignore-simulation-circuit", "false") not in {"true", "false"}:
+            raise ValueError("Explicit simulation circuit boolean required")
     return modules[kind], ["run", *tail]
 
 
