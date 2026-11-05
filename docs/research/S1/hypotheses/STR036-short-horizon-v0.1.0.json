@@ -1,0 +1,38 @@
+{
+  "id": "STR036_SHORT_HORIZON_5M_RESEARCH",
+  "version": "0.1.0",
+  "status": "FROZEN_BEFORE_REGRESSION_RESULTS",
+  "source_cards": [
+    "STR-001",
+    "STR-002",
+    "STR-036"
+  ],
+  "parameters": {
+    "fast_ema": 6,
+    "slow_ema": 20,
+    "momentum_bars": 3,
+    "atr_period": 14,
+    "ema_weight": "0.5",
+    "momentum_weight": "0.5",
+    "score_min": "0.35",
+    "volume_ratio_min": "0.5",
+    "atr_fraction_min": "0.0005",
+    "atr_fraction_max": "0.02",
+    "stop_atr": "1",
+    "entry_buffer_atr": "0.2",
+    "target_r": "1.5",
+    "holding_bars": 3,
+    "stagnation_bars": 2,
+    "stagnation_min_r": "0.25",
+    "minimum_cost_multiple": "3",
+    "assumed_taker_fee": "0.0005",
+    "assumed_slippage_bps": "2"
+  },
+  "scope": "LOCAL_PAPER_RESEARCH_ONLY",
+  "native_execution_eligible": false,
+  "research_generation": 1,
+  "selection": "known TREND/RANGE/TRANSITION only; UNKNOWN excluded",
+  "expected_outcome": "unknown; no profit or entry-frequency promise",
+  "research_test": "existing TRAIN random windows reused explicitly as REGRESSION, no VALIDATION/FORWARD tuning, SEALED excluded",
+  "formal_admission": false
+}
