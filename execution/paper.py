@@ -441,7 +441,11 @@ class PaperEngine(LiveDemoEngine):
         *,
         initial_equity=Decimal("1000"),
         ignore_simulation_circuit=False,
+        experimental_candidates=False,
     ):
+        if type(experimental_candidates) is not bool:
+            raise ValueError("Explicit experimental candidate selection required")
+        self.experimental_candidates = experimental_candidates
         self.clock = scanner.clock
         self.scanner, self.store = scanner, store
         self.investment, self.leverage = investment, leverage
@@ -513,6 +517,14 @@ class PaperEngine(LiveDemoEngine):
             raise ValueError("Funding model source unknown")
         state = self.circuit_snapshot()
         now = state.known_at_ms
+        from risk.funding_schedule import settlement_budget
+
+        self.record(
+            "FUNDING_RESERVE_ASSESSED",
+            "FUNDING_SCHEDULE_OBSERVED",
+            symbol=instrument["instId"],
+            evidence=settlement_budget(funding[0], now, plan.hold_ms),
+        )
         equity, available, investment, occupied, entry_cap = self.risk_capital()
         tick = number(instrument["tickSz"], positive=True)
         from decimal import ROUND_CEILING, ROUND_FLOOR
@@ -576,7 +588,7 @@ class PaperEngine(LiveDemoEngine):
             data = json.loads(reservation["evidence_json"])["intent"]
             exit_signal = False
             try:
-                from validation_core.plugins import verify_plugin_archive
+                from execution.live_source import verify_live_archive as verify_plugin_archive
 
                 location = self.store.cached("live-plan:" + data["plan_hash"])
                 manifest, plan = verify_plugin_archive(Path(location["path"]))

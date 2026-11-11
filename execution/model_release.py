@@ -140,10 +140,17 @@ def native_demo_release_ready(*, pointer=DEPLOYMENT):
 
 
 def model_status(plugins):
+    names = {
+        "P01_DUAL_5M": "双向趋势突破（5分钟）",
+        "STR011_RANGE_5M_RESEARCH": "震荡均值回归（5分钟）",
+        "STR017_FALSE_BREAK_15M_RESEARCH": "假突破反转（15分钟）",
+        "STR036_SHORT_HORIZON_5M_RESEARCH": "短线多因子候选A（研究）",
+    }
     return {
         name: {
             "version": factory.spec.strategy_version,
             "parameter_set_id": digest(dict(parameters)),
+            "display_name": names.get(name, name),
         }
         for name, (factory, parameters, _regime) in plugins.items()
     }

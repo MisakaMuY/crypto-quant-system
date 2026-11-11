@@ -20,6 +20,7 @@ class SignalPlan(FrozenPlan):
         if self.rule_schema_version != "0.4.0" or self.signal_exit not in {
             None,
             "ADX30_BB20_OUTSIDE",
+            "MULTIFACTOR_DIRECTION_FLIP",
         }:
             raise ValueError("Unknown signal plan extension")
         for name in (
@@ -59,6 +60,14 @@ def bands(history: tuple[Bar, ...]) -> tuple[Decimal, Decimal, Decimal]:
 def exit_signal_met(plan: SignalPlan, history: tuple[Bar, ...]) -> bool:
     if plan.signal_exit is None:
         return False
+    if plan.signal_exit == "MULTIFACTOR_DIRECTION_FLIP":
+        from validation_strategies.multifactor import factor_observations
+
+        factors = factor_observations(history)
+        if factors is None:
+            raise ValueError("Multifactor exit inputs unavailable")
+        direction = 1 if plan.decision == "LONG" else -1
+        return direction * factors["score"] <= 0
     from validation_strategies.p01 import atr_adx
 
     _, adx = atr_adx(history)

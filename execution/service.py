@@ -214,7 +214,9 @@ def run_service(
                 research = research_versions()
                 payload["admitted_strategies"] = versions
                 payload["research_strategies"] = research
-                payload["model_deployment"] = model_status(deployed_plugins())
+                payload["model_deployment"] = model_status(
+                    {s: deployed_plugins()[s] for s, _ in research}
+                )
                 payload["blockers"] = (
                     ["NO_ADMITTED_STRATEGY"] if not versions and not research else []
                 )
@@ -258,7 +260,7 @@ def run_service(
                     universe, admitted=tuple(s + ":" + v for s, v in (*versions, *research))
                 )
                 payload["scan"] = scan
-                bindings = deployed_plugins()
+                bindings = {s: deployed_plugins()[s] for s, _ in research}
 
                 def analysis_publish(scan=scan, bindings=bindings):
                     annotate_analysis(scan, bindings)

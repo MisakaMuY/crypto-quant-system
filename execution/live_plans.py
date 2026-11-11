@@ -13,6 +13,8 @@ from validation_core.plugins import generate_frozen_plan
 
 def annotate_analysis(scan, bindings, *, final=False):
     """Classify display metadata without constructing a strategy or permitting an order."""
+    from execution.live_engine import regime_matches
+
     completed = 0
     for row in scan["rows"]:
         reason = row.get("reason", "")
@@ -20,7 +22,7 @@ def annotate_analysis(scan, bindings, *, final=False):
             intervals = [
                 factory.spec.execution_interval_ms
                 for factory, _params, regime in bindings.values()
-                if regime == row.get("regime")
+                if regime_matches(row.get("regime"), regime)
             ]
             due = [step for step in intervals if scan["decision_at_ms"] % step == 0]
             if not intervals:
@@ -81,6 +83,10 @@ def freeze_candidate(
         "leverage": leverage,
         "market_data_source": market_source,
     }
+    diagnostic = getattr(plugin, "diagnostics", None)
+    factors = diagnostic(history) if diagnostic else None
+    if diagnostic:
+        binding["factor_observations"] = factors
     source_hash = digest((plugin.spec, dict(parameters), code_hash, market_source))
     run_id = (
         "live-v2-"
@@ -139,6 +145,7 @@ def freeze_candidate(
         formally_admitted=False,
         actual_observed_at_ms=scanner.clock(),
         market_data_source=market_source,
+        signal_diagnostics=factors,
     )
     with exclusive_file(store.path.with_suffix(".lock")):
         if store.history.find_event("live-plan:" + digest(plan)) is not None:
@@ -163,6 +170,7 @@ def freeze_candidate(
                         "actual_observed_at_ms": row["actual_observed_at_ms"],
                         "formal_admission": False,
                         "market_data_source": market_source,
+                        "signal_diagnostics": factors,
                     }
                 ),
             )
@@ -173,15 +181,18 @@ def freeze_candidate(
 def plan_observation(
     scanner, store, scan, investment, leverage, *, venue="LIVE_DEMO", progress=lambda: None
 ):
-    from execution.live_engine import deployed_plugins, research_versions
+    from execution.live_engine import deployed_plugins, regime_matches, research_versions
 
     scan["analysis_progress"] = {"completed": 0, "total": len(scan["rows"])}
     for index, row in enumerate(scan["rows"]):
         matched = False
-        for strategy, _version in research_versions():
+        versions = (
+            research_versions("LOCAL_PAPER") if venue == "LOCAL_PAPER" else research_versions()
+        )
+        for strategy, _version in versions:
             factory, parameters, regime = deployed_plugins()[strategy]
             plugin = factory()
-            if row["regime"] != regime:
+            if not regime_matches(row["regime"], regime):
                 continue
             matched = True
             interval = plugin.spec.execution_interval_ms

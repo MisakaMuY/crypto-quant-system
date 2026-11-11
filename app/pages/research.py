@@ -21,7 +21,8 @@ from PySide6.QtWidgets import (
 )
 
 from research.baseline import ROOT, load_baseline, strategy_rows
-from research.collector import Collector, observations, spawn_collector
+from research.collector import Collector, spawn_collector
+from research.collector import collect_all_observations as observations
 
 
 class ResearchPage(QWidget):
@@ -250,7 +251,9 @@ class ResearchPage(QWidget):
             self.summary.setText(
                 f"量策 {baseline['baseline_id']} · 工程版 {baseline['version']} · 研究体系第"
                 f"{baseline['research_generation']}代。知识卡片90张（加密80/未来股票10）；"
-                f"已登记本地研究运行插件{len(baseline['research_plugins'])}个。所有来源摘要核验通过。"
+                f"已实现插件{len(baseline['research_plugins'])}个，其中专用实验候选"
+                f"{sum(bool(p.get('experimental')) for p in baseline['research_plugins'])}个。"
+                "具体资格和关联方法见“查看已整合清单”；有代码不代表已通过收益验证。"
             )
             self.table.setRowCount(len(rows))
             self._strategy_rows = rows

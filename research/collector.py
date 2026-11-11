@@ -362,6 +362,12 @@ def spawn_collector() -> int:
     )
 
 
+def collect_all_observations(runs: Path = RUNS, paper_path: Path | None = None):
+    from research.model_evidence import observations as model_observations
+
+    return observations(runs, paper_path) + model_observations()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command", choices=["run", "status", "health", "ack"])
@@ -387,7 +393,7 @@ def main():
     with exclusive_file(collector.path.with_suffix(".lock")):
         while collector.settings()["enabled"]:
             try:
-                collector.tick(observations(paper_path=latest_history_path()))
+                collector.tick(collect_all_observations(paper_path=latest_history_path()))
                 from execution.runtime_store import RuntimeStore
 
                 path = latest_history_path()

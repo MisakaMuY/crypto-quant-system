@@ -116,7 +116,13 @@ def test_ui_projects_legacy_active_rows_without_writing_ledger(qapp, tmp_path, m
         {
             "status": "LOCAL_PAPER_RUNNING",
             "heartbeat_ms": time.time_ns() // 1000000,
-            "model_deployment": model_status(deployed_plugins()),
+            "model_deployment": model_status(
+                {
+                    name: binding
+                    for name, binding in deployed_plugins().items()
+                    if name != "STR036_SHORT_HORIZON_5M_RESEARCH"
+                }
+            ),
             "scan": {
                 "decision_at_ms": 1200000,
                 "rows": [

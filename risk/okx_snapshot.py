@@ -86,8 +86,10 @@ def build_okx_risk(
         if side == "LONG"
         else max(Decimal(0), -number(funding.get("minFundingRate"), signed=True))
     )
-    # Reserve a settlement at either endpoint and a possible hourly schedule.
-    funding_reserve = max(entry, stop) * contract * cap * (holding_ms // 3_600_000 + 2)
+    from risk.funding_schedule import settlement_budget
+
+    settlements = settlement_budget(funding, now_ms, holding_ms)
+    funding_reserve = max(entry, stop) * contract * cap * settlements["count"]
     nominal = investment * min(3, leverage)
     maximum_contracts = nominal / (entry * contract)
     relevant = sorted(

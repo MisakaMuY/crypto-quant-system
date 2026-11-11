@@ -23,6 +23,8 @@ from validation_core.contracts import canonical, digest
 from validation_core.signal_plan import SignalPlan, exit_signal_met
 from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
 from validation_strategies.false_break import FalseBreakPlugin
+from validation_strategies.multifactor import PARAMETERS as MULTIFACTOR_PARAMETERS
+from validation_strategies.multifactor import ShortHorizonMultifactorPlugin
 from validation_strategies.p01_dual import DUAL_PARAMETERS, P01DualPlugin
 from validation_strategies.range_reversion import PARAMETERS as RANGE_PARAMETERS
 from validation_strategies.range_reversion import RangeReversionPlugin
@@ -33,6 +35,11 @@ PLUGINS = MappingProxyType(
         "P01_DUAL_5M": (P01DualPlugin, DUAL_PARAMETERS, "TREND"),
         "STR011_RANGE_5M_RESEARCH": (RangeReversionPlugin, RANGE_PARAMETERS, "RANGE"),
         "STR017_FALSE_BREAK_15M_RESEARCH": (FalseBreakPlugin, FALSE_PARAMETERS, "TRANSITION"),
+        "STR036_SHORT_HORIZON_5M_RESEARCH": (
+            ShortHorizonMultifactorPlugin,
+            MULTIFACTOR_PARAMETERS,
+            "ANY_KNOWN",
+        ),
     }
 )
 
@@ -48,7 +55,9 @@ def deployed_plugins():
     return released_plugins(PLUGINS)
 
 
-def research_versions():
+def research_versions(venue="OKX_DEMO", *, include_experimental=False):
+    if include_experimental and venue != "LOCAL_PAPER":
+        raise ValueError("Experimental candidates are local research only")
     policy = json.loads(RESEARCH_PATH.read_text(encoding="utf-8"))
     if (
         policy.get("schema_version") != "1.0"
@@ -59,10 +68,20 @@ def research_versions():
     if policy.get("enabled") is not True:
         return ()
     versions = tuple(tuple(row) for row in policy["strategies"])
+    if venue == "LOCAL_PAPER":
+        versions += tuple(tuple(row) for row in policy.get("local_paper_candidates", []))
+        if include_experimental:
+            versions += tuple(tuple(row) for row in policy.get("experimental_local_candidates", []))
     if any(s not in PLUGINS or PLUGINS[s][0].spec.strategy_version != v for s, v in versions):
         raise ValueError("Unregistered research strategy")
     bindings = deployed_plugins()
     return tuple((s, bindings[s][0].spec.strategy_version) for s, _v in versions)
+
+
+def regime_matches(actual, expected):
+    return (
+        actual == expected or expected == "ANY_KNOWN" and actual in {"TREND", "RANGE", "TRANSITION"}
+    )
 
 
 def research_venue_allowed(venue):
@@ -103,7 +122,15 @@ class LiveDemoEngine:
         return research_venue_allowed(intent.risk.execution_venue) and bool(
             permit
             and permit[0] == intent
-            and (intent.strategy_id, intent.strategy_version) in research_versions()
+            and (intent.strategy_id, intent.strategy_version)
+            in (
+                research_versions(
+                    "LOCAL_PAPER",
+                    include_experimental=getattr(self, "experimental_candidates", False),
+                )
+                if intent.risk.execution_venue == "LOCAL_PAPER"
+                else research_versions()
+            )
         )
 
     def _risk_permit(self, intent):
@@ -209,6 +236,14 @@ class LiveDemoEngine:
         now = self.clock()
         if len(balances) != 1 or len(fees) != 1 or len(funding) != 1:
             raise ValueError("Risk inputs incomplete")
+        from risk.funding_schedule import settlement_budget
+
+        self.record(
+            "FUNDING_RESERVE_ASSESSED",
+            "FUNDING_SCHEDULE_OBSERVED",
+            symbol=instrument["instId"],
+            evidence=settlement_budget(funding[0], now, plan.hold_ms),
+        )
         state = self._account_circuit(balances, bills, now)
         tick = number(instrument["tickSz"], positive=True)
         entry = (plan.entry_limit / tick).to_integral_value(
@@ -376,11 +411,21 @@ class LiveDemoEngine:
         }
         for row in scan["rows"]:
             publish()
-            for strategy, _version in research_versions():
+            row["strategy_checks"] = []
+            blocked, armed_display = None, None
+            versions = (
+                research_versions(
+                    "LOCAL_PAPER",
+                    include_experimental=getattr(self, "experimental_candidates", False),
+                )
+                if getattr(self, "execution_venue", "OKX_DEMO") == "LOCAL_PAPER"
+                else research_versions()
+            )
+            for strategy, _version in versions:
                 factory, parameters, regime = deployed_plugins()[strategy]
                 plugin = factory()
                 if (
-                    row["regime"] != regime
+                    not regime_matches(row["regime"], regime)
                     or scan["decision_at_ms"] % plugin.spec.execution_interval_ms
                 ):
                     continue
@@ -397,6 +442,13 @@ class LiveDemoEngine:
                         self.leverage,
                         venue=getattr(self, "execution_venue", "LIVE_DEMO"),
                     )
+                    check = {
+                        "strategy_id": strategy,
+                        "version": _version,
+                        "decision": plan.decision,
+                        "signal_reasons": plan.reason_codes,
+                    }
+                    row["strategy_checks"].append(check)
                     if plan.decision == "NO_TRADE" or self.clock() >= plan.valid_until_ms:
                         continue
                     if plan.mode == "CONDITIONAL":
@@ -405,6 +457,13 @@ class LiveDemoEngine:
                             digest(plan), {"path": str(archive), "state": "ARMED"}
                         )
                         self.store.rolling_cache("live-armed", armed)
+                        armed_display = {
+                            "selected_strategy": strategy,
+                            "strategy_version": _version,
+                            "signal_decision": plan.decision,
+                            "decision": "WAIT_TRIGGER",
+                            "reason": "FROZEN_CONDITIONAL_PLAN_ARMED",
+                        }
                         self.record(
                             "LIVE_RESEARCH_WAITING_TRIGGER",
                             "FROZEN_CONDITIONAL_PLAN_ARMED",
@@ -412,10 +471,29 @@ class LiveDemoEngine:
                         )
                         continue
                     result = self.submit_plan(plan, instruments[row["instrument"]])
+                    check["execution_result"] = result
+                    row["execution_result"] = result
                     if result in {"OPEN", "RECONCILE", "HALTED_WITH_EXPOSURE", "HALTED"}:
                         return result
+                    blocked = {
+                        "selected_strategy": strategy,
+                        "strategy_version": _version,
+                        "signal_decision": plan.decision,
+                        "decision": "NO_TRADE",
+                        "reason": "EXECUTION_BLOCKED:"
+                        + ("ENTRY_NOT_FILLED" if result == "READY" else result),
+                        "analysis_status": "EXECUTION_BLOCKED",
+                    }
                 except Exception as error:
                     category, reason = failure_reason(error)
+                    row["strategy_checks"].append(
+                        {
+                            "strategy_id": strategy,
+                            "version": _version,
+                            "status": "INPUT_OR_EXECUTION_ERROR",
+                            "reason": reason,
+                        }
+                    )
                     self.record(
                         "LIVE_RESEARCH_CANDIDATE_SKIPPED",
                         category + ":" + reason,
@@ -427,6 +505,8 @@ class LiveDemoEngine:
                             "category": category,
                         },
                     )
+            if armed_display or blocked:
+                row.update(armed_display or blocked)
         return self.store.history.snapshot()[0]
 
     def submit_plan(self, plan, instrument, *, expires_at_ms=None):
@@ -438,6 +518,12 @@ class LiveDemoEngine:
         if not decision.allowed:
             self.record("LIVE_RESEARCH_RISK_REJECTED", decision.reason, symbol=instrument["instId"])
             return decision.reason
+        from risk.signal_reward import reward_rejection
+
+        reward_reason = reward_rejection(plan, risk)
+        if reward_reason:
+            self.record("LIVE_RESEARCH_RISK_REJECTED", reward_reason, symbol=instrument["instId"])
+            return reward_reason
         identifier = digest(("research-demo", plan.case_id, digest(plan)))[:32]
         symbol = instrument["instId"].replace("-USDT-SWAP", "/USDT:USDT")
         intent = EntryIntent(

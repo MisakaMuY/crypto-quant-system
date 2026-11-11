@@ -490,7 +490,7 @@ def replay(
             if bar.available_at_ms is None or bar.available_at_ms > bar.end_ms:
                 return result("INCOMPLETE_DATA", "RULE_DATA_UNAVAILABLE")
             if exit_signal_met(plan, tuple(closed_history)):
-                pending_exit_reason = "EXIT_RULE_MET:ADX30_BB20_OUTSIDE"
+                pending_exit_reason = "EXIT_RULE_MET:" + plan.signal_exit
                 continue
         favorable = bar.high - entry if direction > ZERO else entry - bar.low
         maximum_favorable_r = max(maximum_favorable_r, favorable / abs(entry - plan.stop_price))

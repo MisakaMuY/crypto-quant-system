@@ -234,8 +234,10 @@ def run_paper_service(
                     or control["stop_requested"]
                     or policy.blocks(circuit)
                 )
-                payload["research_strategies"] = research_versions()
-                payload["model_deployment"] = model_status(deployed_plugins())
+                payload["research_strategies"] = research_versions("LOCAL_PAPER")
+                payload["model_deployment"] = model_status(
+                    {s: deployed_plugins()[s] for s, _ in payload["research_strategies"]}
+                )
                 payload["circuit"] = {
                     "latched": circuit.latched,
                     "daily_loss_fraction": str(circuit.daily_loss_fraction)
@@ -251,10 +253,11 @@ def run_paper_service(
                     )
                     payload["universe"] = universe
                     scan = scanner.scan(
-                        universe, admitted=tuple(s + ":" + v for s, v in research_versions())
+                        universe,
+                        admitted=tuple(s + ":" + v for s, v in research_versions("LOCAL_PAPER")),
                     )
                     payload["scan"] = scan
-                    bindings = deployed_plugins()
+                    bindings = {s: deployed_plugins()[s] for s, _ in payload["research_strategies"]}
 
                     def analysis_publish(scan=scan, bindings=bindings):
                         annotate_analysis(scan, bindings)

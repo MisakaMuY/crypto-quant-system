@@ -449,7 +449,10 @@ class AutoTradingPage(QWidget):
             if models:
                 self.model_label.setText(
                     "新开仓模型："
-                    + "；".join(name + " / " + entry["version"] for name, entry in models.items())
+                    + "；".join(
+                        entry.get("display_name", name) + " / " + entry["version"]
+                        for name, entry in models.items()
+                    )
                     + "。已有仓位沿用开仓时冻结版本。"
                 )
             status = snapshot["status"]
@@ -458,8 +461,12 @@ class AutoTradingPage(QWidget):
                 from execution.live_engine import deployed_plugins
                 from execution.live_plans import annotate_analysis
 
-                bindings = deployed_plugins()
-                if all(
+                bindings = {
+                    name: binding
+                    for name, binding in deployed_plugins().items()
+                    if name in snapshot["model_deployment"]
+                }
+                if bindings and all(
                     snapshot["model_deployment"].get(name, {}).get("version")
                     == factory.spec.strategy_version
                     for name, (factory, _parameters, _regime) in bindings.items()
@@ -633,6 +640,7 @@ class AutoTradingPage(QWidget):
                 "CLOSED_HISTORY_UNKNOWN": "已收盘行情不完整，保持空仓",
                 "PORTFOLIO_POSITION_LIMIT": "已达持仓上限，等待已有仓位退出",
                 "ALREADY_HOLDING_CONTRACT": "已有该合约持仓，不重复开仓",
+                "FROZEN_CONDITIONAL_PLAN_ARMED": "条件计划已准备，等待价格触发",
             }
             self.runtime_status.setText(
                 (
@@ -708,12 +716,18 @@ class AutoTradingPage(QWidget):
                     reason_text = "行情状态无法确认，保持空仓"
                 elif reason.startswith("DATA:"):
                     reason_text = "策略所需历史数据不完整，保持空仓"
+                elif reason.startswith("EXECUTION_BLOCKED:"):
+                    from app.validation.results import CODE_NOTES
+
+                    code = reason.split(":", 1)[1]
+                    reason_text = "已有方向信号，本次未开仓：" + CODE_NOTES.get(code, code)
                 else:
                     reason_text = reasons.get(reason, "数据或策略条件不满足")
                 decision_text = {
                     "LONG": "研究做多信号",
                     "SHORT": "研究做空信号",
                     "NO_TRADE": "空仓观察",
+                    "WAIT_TRIGGER": "等待触发",
                 }.get(row.get("decision"), "等待条件")
                 if (
                     reason == "PLAN_EVALUATION_REQUIRED"
@@ -743,7 +757,16 @@ class AutoTradingPage(QWidget):
                 )
                 for column, value in enumerate(values):
                     item = QTableWidgetItem(value)
-                    item.setToolTip(reason if column == 4 else value)
+                    diagnostics = row.get("signal_diagnostics")
+                    item.setToolTip(
+                        reason + "\n因子观察：" + str(diagnostics)
+                        if column == 4 and diagnostics
+                        else reason
+                        if column == 4
+                        else value
+                    )
+                    if column == 2 and row.get("strategy_checks"):
+                        item.setToolTip("本轮已核对模型：" + str(row["strategy_checks"]))
                     self.candidates.setItem(index, column, item)
             self.mode_changed.emit(
                 getattr(self, "venue_label", "本地研究模拟 · 无交易接口")
