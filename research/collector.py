@@ -38,6 +38,8 @@ class Collector:
                 "CREATE TABLE IF NOT EXISTS requests "
                 "(id TEXT PRIMARY KEY, payload TEXT, status TEXT)"
             )
+            if db.execute("SELECT 1 FROM settings WHERE id=1").fetchone():
+                return  # Opening existing observations must not require write access.
             db.execute(
                 "INSERT OR IGNORE INTO settings VALUES (1,?)",
                 (

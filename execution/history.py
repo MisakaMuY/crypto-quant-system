@@ -75,6 +75,8 @@ class DemoHistory:
                 "CREATE TABLE IF NOT EXISTS runtime (id INTEGER PRIMARY KEY "
                 "CHECK(id=1), state TEXT NOT NULL, known_at_ms INTEGER NOT NULL)"
             )
+            if connection.execute("SELECT 1 FROM runtime WHERE id=1").fetchone() and version == 1:
+                return  # Do not rewrite runtime or schema version just to display history.
             connection.execute("INSERT OR IGNORE INTO runtime VALUES (1, 'DISABLED', 0)")
             connection.execute("PRAGMA user_version=1")
 
