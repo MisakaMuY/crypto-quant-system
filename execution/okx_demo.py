@@ -318,22 +318,20 @@ class OkxDemoBroker:
                 intent.symbol,
                 {"marginMode": "isolated", "posSide": "net"},
             )
+            if not self._leverage_matches(result, market["id"], actual.leverage):
+                raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
         except Exception:
-            raise DemoTransportError("LEVERAGE_WRITE_UNKNOWN") from None
-        rows = self._rows(result)
-        if (
-            len(rows) != 1
-            or any(
-                rows[0].get(key) != value
-                for key, value in {
-                    "instId": market["id"],
-                    "mgnMode": "isolated",
-                    "posSide": "net",
-                }.items()
-            )
-            or _decimal(rows[0].get("lever")) != actual.leverage
-        ):
-            raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
+            # A write acknowledgement is not the state. Never resend the write;
+            # a fresh, exact readback can independently confirm the target state.
+            try:
+                result = self._read(
+                    self.client.privateGetAccountLeverageInfo,
+                    {"instId": market["id"], "mgnMode": "isolated"},
+                )
+                if not self._leverage_matches(result, market["id"], actual.leverage):
+                    raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
+            except Exception:
+                raise DemoTransportError("LEVERAGE_WRITE_UNKNOWN") from None
         quote_known_at = intent.quote_observed_at_ms
         if self.entry_quote_check is not None:
             quote = self.entry_quote_check(intent)
@@ -412,9 +410,29 @@ class OkxDemoBroker:
             raise DemoTransportError("ORDER_SUBMISSION_UNKNOWN_QUERY_CLIENT_ID") from None
         return self.reconcile_order(intent.client_id)
 
+    def _leverage_matches(self, response, instrument, leverage):
+        rows = self._rows(response)
+        return (
+            len(rows) == 1
+            and rows[0].get("instId") == instrument
+            and rows[0].get("mgnMode") == "isolated"
+            and rows[0].get("posSide") == "net"
+            and _decimal(rows[0].get("lever")) == leverage
+        )
+
     def reconcile_order(self, client_id: str) -> OrderObservation:
         try:
             event = self._tracked(client_id)
+            if (
+                event["event"] == "ENTRY_INTENT_RESERVED"
+                and self.history.find_event("transport:SET_LEVERAGE:" + client_id) is not None
+                and self.history.find_event("transport:CREATE_ENTRY:" + client_id) is None
+            ):
+                # Modern broker writes CREATE_ENTRY durably before any send.
+                # Controller reconciliation holds the same execution lock as
+                # submission. A leverage-only attempt cannot be a missing order.
+                # Legacy intents without this phase journal remain unknown.
+                return OrderObservation(True, "NOT_SUBMITTED", ZERO, ZERO)
             self._configuration()
             market = self._market(event["symbol"])
             rows = self._rows(

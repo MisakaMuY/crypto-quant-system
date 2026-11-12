@@ -15,6 +15,16 @@ from execution.history import AuditEvent, DemoHistory
 from risk.pretrade import PretradeRequest, assess_pretrade
 from validation_core.contracts import canonical, digest
 
+# Export only known internal protocol codes, never exchange exception bodies.
+SUBMISSION_FAILURE_CODES = {
+    "LEVERAGE_WRITE_UNKNOWN",
+    "LEVERAGE_NOT_CONFIRMED",
+    "FRESH_QUOTE_OUTSIDE_LIMIT_OR_STOP",
+    "INTENT_STALE_AFTER_PREFLIGHT",
+    "ACCOUNT_NOT_CONFIRMED_FLAT",
+    "ORDER_SUBMISSION_UNKNOWN_QUERY_CLIENT_ID",
+}
+
 
 @dataclass(frozen=True)
 class EntryIntent:
@@ -194,7 +204,8 @@ class DemoController:
                         order = self.broker.reconcile_order(client_id)
                         if (
                             order.known is not True
-                            or order.status not in {"FILLED", "CANCELLED", "REJECTED"}
+                            or order.status
+                            not in {"FILLED", "CANCELLED", "REJECTED", "NOT_SUBMITTED"}
                             or order.remaining != 0
                         ):
                             raise ValueError("Tracked order is not terminal")
@@ -487,7 +498,7 @@ class DemoController:
         )
         try:
             observation = self.broker.submit_protected_entry(intent, risk.quantity)
-        except Exception:
+        except Exception as error:
             self._record(
                 event_id + ":unknown",
                 "ORDER_UNKNOWN",
@@ -497,6 +508,11 @@ class DemoController:
                 "UNKNOWN",
                 intent,
                 (intent.client_id,),
+                evidence={
+                    "failure_code": str(error)
+                    if str(error) in SUBMISSION_FAILURE_CODES
+                    else "SUBMISSION_PROTOCOL_FAILURE",
+                },
             )
             return "RECONCILE"
         try:
