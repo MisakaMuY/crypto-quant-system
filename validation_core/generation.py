@@ -30,12 +30,14 @@ from validation_strategies.p01 import DEFAULT_PARAMETERS
 from validation_strategies.p01_confirm import P01ConfirmPlugin
 from validation_strategies.p01_dual import DUAL_PARAMETERS, validate_parameters
 from validation_strategies.range_reversion import PARAMETERS as RANGE_PARAMETERS
+from validation_strategies.trend_pullback import PARAMETERS as TREND_PULLBACK_PARAMETERS
 
 DUAL_STRATEGIES = ("P01_DUAL_5M", "P01_DUAL_CONFIRM_5M")
 # Research strategies the backtest batch may sample; frozen parameters, IMMEDIATE-only.
 RESEARCH_STRATEGIES = {
     "P01_DUAL_5M": DUAL_PARAMETERS,
     "P01_DUAL_CONFIRM_5M": DUAL_PARAMETERS,
+    "STR004_TREND_PULLBACK_5M_RESEARCH": TREND_PULLBACK_PARAMETERS,
     "STR011_RANGE_5M_RESEARCH": RANGE_PARAMETERS,
     "STR017_FALSE_BREAK_15M_RESEARCH": FALSE_PARAMETERS,
     "STR023_NR7_BREAKOUT_5M_RESEARCH": NR7_PARAMETERS,
