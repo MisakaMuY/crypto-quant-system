@@ -93,7 +93,7 @@ def test_factor_diagnostics_have_label_boundaries_and_no_admission():
 def test_s1_inventory_preserves_ideas_and_does_not_admit_runtime_plugins(tmp_path):
     baseline = load_baseline()
     rows = strategy_rows()
-    assert len(rows) == 94 and len(baseline["research_plugins"]) == 4
+    assert len(rows) == 95 and len(baseline["research_plugins"]) == 5
     assert all(r["trade_enabled"] is False for r in rows)
     assert baseline["historical_validation_success"] is False
     references = [BASELINE, *(s["path"] for s in baseline["sources"])]
@@ -220,7 +220,7 @@ def test_research_page_shows_s1_and_separate_runtime_research_plugins(qapp):
 
     page = ResearchPage()
     assert "90" in page.summary.text() and "S1" in page.summary.text()
-    assert page.table.rowCount() == 94
+    assert page.table.rowCount() == 95
     assert "专用实验候选1个" in page.summary.text()
     assert "尚未实现" in page.workflow.text()
     assert "工程版" in page.summary.text() and "第1代" in page.summary.text()

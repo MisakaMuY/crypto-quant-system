@@ -25,6 +25,8 @@ from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
 from validation_strategies.false_break import FalseBreakPlugin
 from validation_strategies.multifactor import PARAMETERS as MULTIFACTOR_PARAMETERS
 from validation_strategies.multifactor import ShortHorizonMultifactorPlugin
+from validation_strategies.nr7 import PARAMETERS as NR7_PARAMETERS
+from validation_strategies.nr7 import Nr7BreakoutPlugin
 from validation_strategies.p01_dual import DUAL_PARAMETERS, P01DualPlugin
 from validation_strategies.range_reversion import PARAMETERS as RANGE_PARAMETERS
 from validation_strategies.range_reversion import RangeReversionPlugin
@@ -35,6 +37,7 @@ PLUGINS = MappingProxyType(
         "P01_DUAL_5M": (P01DualPlugin, DUAL_PARAMETERS, "TREND"),
         "STR011_RANGE_5M_RESEARCH": (RangeReversionPlugin, RANGE_PARAMETERS, "RANGE"),
         "STR017_FALSE_BREAK_15M_RESEARCH": (FalseBreakPlugin, FALSE_PARAMETERS, "TRANSITION"),
+        "STR023_NR7_BREAKOUT_5M_RESEARCH": (Nr7BreakoutPlugin, NR7_PARAMETERS, "TRANSITION"),
         "STR036_SHORT_HORIZON_5M_RESEARCH": (
             ShortHorizonMultifactorPlugin,
             MULTIFACTOR_PARAMETERS,
