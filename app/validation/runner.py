@@ -5,6 +5,7 @@
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNS_DIR = REPO_ROOT / "research-runs"
+RUNS_DIR = Path(os.environ.get("CRYPTOQUANT_RUNS_DIR", REPO_ROOT / "research-runs"))
 EXAMPLES = REPO_ROOT / "docs" / "validation" / "examples"
 # 以下都是研究假设（费率、数量规则、维持保证金率未核实），界面上如实标注
 CONFIG_TEMPLATE = EXAMPLES / "leveraged-research-config.json"  # 逐仓、按风险定仓

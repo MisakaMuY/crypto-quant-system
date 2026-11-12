@@ -1,0 +1,115 @@
+"""Windows executable entry, including existing subprocess module contracts."""
+
+import json
+import os
+import runpy
+import sys
+from pathlib import Path
+
+MODULES = {
+    "app",
+    "data",
+    "execution",
+    "execution.background",
+    "validation_core",
+    "research.collector",
+    "research.multifactor_paper",
+    "research.multifactor_regression",
+}
+
+
+def restore_stdio():
+    """Windowed bootloader leaves stdio None even for a QProcess pipe."""
+    if os.name != "nt":
+        return
+    import ctypes
+    import msvcrt
+
+    kernel = ctypes.windll.kernel32
+    kernel.GetStdHandle.restype = ctypes.c_void_p
+    for name, number in (("stdout", -11), ("stderr", -12)):
+        if getattr(sys, name) is None:
+            handle = kernel.GetStdHandle(number)
+            if handle and handle != ctypes.c_void_p(-1).value:
+                fd = msvcrt.open_osfhandle(handle, os.O_WRONLY)
+                stream = os.fdopen(fd, "w", encoding="utf-8", errors="replace", buffering=1)
+            else:
+                stream = open(os.devnull, "w", encoding="utf-8")
+            setattr(sys, name, stream)
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    restore_stdio()
+    install_settings = {}
+    if getattr(sys, "frozen", False):
+        settings = Path(sys.executable).parent / "Settings" / "desktop.json"
+        if settings.is_file():
+            install_settings = json.loads(settings.read_bytes())
+            for key, variable in (
+                ("history_file", "CRYPTOQUANT_LOCAL_HISTORY"),
+                ("research_runs", "CRYPTOQUANT_RUNS_DIR"),
+                ("data_store", "CRYPTOQUANT_DATA_STORE"),
+            ):
+                if install_settings.get(key):
+                    os.environ[variable] = install_settings[key]
+    if args[:1] == ["-m"]:
+        if len(args) < 2 or args[1] not in MODULES:
+            raise ValueError("Unsupported application worker module")
+        sys.argv = [args[1], *args[2:]]
+        runpy.run_module(args[1], run_name="__main__")
+        return 0
+    if args[:1] == ["--verify-install"]:
+        if len(args) != 2:
+            raise ValueError("Installation report path required")
+        import ccxt
+        import pandas
+        import pyarrow
+        from PySide6.QtWidgets import QApplication
+
+        from app.branding import app_icon
+        from app.main_window import MainWindow
+        from research.baseline import load_baseline
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow(start_page="todos")
+        report = {
+            "frozen": bool(getattr(sys, "frozen", False)),
+            "baseline": load_baseline()["version"],
+            "pages": window.stack.count(),
+            "icon_loaded": not app_icon().isNull(),
+            "ccxt": ccxt.__version__,
+            "pandas": pandas.__version__,
+            "pyarrow": pyarrow.__version__,
+            "credentials_read": False,
+            "exchange_orders": 0,
+        }
+        Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        app.processEvents()
+        window.close()
+        return 0
+    if "--env-file" not in args and install_settings.get("env_file"):
+        args.extend(["--env-file", install_settings["env_file"]])
+    sys.argv = [sys.argv[0], *args]
+    from app.__main__ import main as gui_main
+
+    return gui_main()
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception:
+        import traceback
+
+        folder = Path(sys.executable).parent / "Logs"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "startup-error.log").write_text(traceback.format_exc(), encoding="utf-8")
+        if "-m" not in sys.argv:
+            from PySide6.QtWidgets import QApplication, QMessageBox
+
+            app = QApplication.instance() or QApplication([])
+            QMessageBox.critical(
+                None, "应用启动失败", f"请查看错误记录：{folder / 'startup-error.log'}"
+            )
+        raise

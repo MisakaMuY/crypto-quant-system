@@ -20,7 +20,9 @@ from validation_core.generation import load_previous
 DEFAULT_DIR = (
     Path(os.environ.get("LOCALAPPDATA", Path.home())) / "CryptoQuantSystem" / "research-collection"
 )
-RUNS = Path(__file__).resolve().parents[1] / "research-runs"
+RUNS = Path(
+    os.environ.get("CRYPTOQUANT_RUNS_DIR", Path(__file__).resolve().parents[1] / "research-runs")
+)
 
 
 class Collector:

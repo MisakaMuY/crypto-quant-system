@@ -33,3 +33,6 @@ Desktop.ini
 
 # Frozen research artifacts
 research-runs/
+
+# Packaging build logs (root-level artifacts)
+packaging-build*.log

@@ -1,6 +1,7 @@
 """Local paper trading controls and persisted audit view; no exchange orders."""
 
 import json
+import os
 import sqlite3
 import sys
 import time
@@ -37,7 +38,12 @@ from execution.service import latest_history_path, spawn_service
 from risk.margin_mode import require_supported_margin
 from validation_core.contracts import canonical
 
-DEFAULT_HISTORY = Path(__file__).resolve().parents[2] / "config" / "demo_history.local.sqlite3"
+DEFAULT_HISTORY = Path(
+    os.environ.get(
+        "CRYPTOQUANT_LOCAL_HISTORY",
+        Path(__file__).resolve().parents[2] / "config" / "demo_history.local.sqlite3",
+    )
+)
 
 
 class AutoTradingPage(QWidget):
