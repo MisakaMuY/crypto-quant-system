@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$PackageRoot,
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'Programs\CryptoQuantSystem'),
     [string]$Version = '1.0.25',

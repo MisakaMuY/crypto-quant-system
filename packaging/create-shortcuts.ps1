@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$InstallFolder)
+﻿param([Parameter(Mandatory=$true)][string]$InstallFolder)
 $ErrorActionPreference = 'Stop'
 $taskRoot = (Resolve-Path -LiteralPath $InstallFolder).Path
 $taskExe = Join-Path $taskRoot 'CryptoQuantSystem.exe'
@@ -9,7 +9,7 @@ $taskMenu = Join-Path ([Environment]::GetFolderPath('Programs')) '量化交易�
 $taskBackup = Join-Path $taskRoot 'Settings\shortcut-backup'
 New-Item -ItemType Directory -Force -Path $taskMenu,$taskBackup | Out-Null
 foreach ($taskItem in @(
-    @('量化交易系统（新版模拟盘）.lnk','--page todos'),
+    @('自动化交易.lnk','--page todos'),
     @('量化系统.lnk',''),
     @('转达板.lnk','--page relay')
 )) {

@@ -10,12 +10,12 @@ DeepSeek 接续验证：dist-r2 的 EXE 直接执行 `-m data --help`、`-m vali
 
 已知环境问题（非本分支引入，干净 HEAD 同样复现）：工作区目录过深时 5 项 live-plan 测试因 Windows MAX_PATH（260 字符，实测 261）失败，用短 `--basetemp`（如 D:\Claude-Codex-Deepseek\cq-full）后全部通过。建议开启系统 LongPathsEnabled 或固定使用短 basetemp 跑全套。
 
-桌面现状：量化系统、转达板、自动化交易（--page todos）三个快捷方式均已指向安装版 1.0.25 EXE；最终版 create-shortcuts.ps1 在安装之后才写好、尚未执行，会新增「量化交易系统（新版模拟盘）」名称。安装版的 Settings\desktop.json 指向 codex-104 工作区的历史账本与研究运行目录、主克隆的 .env、crypto-quant-data 数据目录。无定时、无下单、无密钥进仓库。
+桌面现状：Misaka 定名「自动化交易」。create-shortcuts.ps1 已按此名更新并对安装版 1.0.25 实际执行：桌面 自动化交易（--page todos）/ 量化系统 / 转达板 三个入口、开始菜单 量化交易系统 / 打开应用文件夹 均已指向安装版 EXE，旧入口已备份到 Settings\shortcut-backup。注意：两个 PowerShell 脚本必须保存为 UTF-8 带 BOM，否则 Windows PowerShell 5.1 按 ANSI 误读，中文名乱码并导致 CreateShortcut 报「pathname must end with .lnk」；本次已补 BOM，并重写安装版中因此乱码的 使用说明.txt。安装版的 Settings\desktop.json 指向 codex-104 工作区的历史账本与研究运行目录、主克隆的 .env、crypto-quant-data 数据目录。无定时、无下单、无密钥进仓库。
 
 分支已推送并开 PR #107（Draft，Closes #106）：https://github.com/MisakaMuY/crypto-quant-system/pull/107
 
 ### 接下来该谁动
-- → Codex：复核 PR #107 并合并（已有合并授权）；合并后按 Misaka 决定的名称执行 install.ps1 / create-shortcuts.ps1 完成交付。
+- → Codex：复核 PR #107 并合并（已有合并授权）；交付脚本与快捷方式已就绪。
 - → DeepSeek：无需动作
 - → Claude：无需动作
-- → Misaka：决定桌面快捷方式是否改用新名「量化交易系统（新版模拟盘）」；决定是否开启 Windows LongPathsEnabled 或接受短 basetemp 跑测试。
+- → Misaka：决定是否开启 Windows LongPathsEnabled 或接受短 basetemp 跑测试。
