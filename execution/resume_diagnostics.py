@@ -200,7 +200,7 @@ def resume_message(report: dict) -> str:
         ),
     )
     types = report.get("unclassified_bill_types", {})
-    labels = {"5": "强平类账单", "10": "透支追偿账单"}
+    labels = {"1": "资金划转账单", "5": "强平类账单", "10": "透支追偿账单"}
     details = (
         "；".join(
             f"{labels[code]} {count} 条"

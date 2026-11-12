@@ -1,6 +1,6 @@
 """Flat-account risk accounting, separate from strategy-position attribution.
 
-Only complete USDT SWAP days without external flows or overnight exposure are
+Only complete USDT SWAP days with verified transfers and no overnight exposure are
 accepted. Wallet and position cash movements must reconcile to closed-position
 P&L including fees, funding and liquidation penalties. No baseline is reset.
 """
@@ -83,7 +83,7 @@ def reconcile_flat_account(balances, bills, history, now, *, epoch_start=0):
     cash = amount(detail, "cashBal")
     if abs(cash - equity) > TOLERANCE:
         raise ValueError("Account balance incomplete")
-    unknown = [r for r in bills if r.get("type") not in {"2", "5", "8", "10"}]
+    unknown = [r for r in bills if r.get("type") not in {"1", "2", "5", "8", "10"}]
     if unknown:
         raise UnclassifiedCashflow(unknown)
     completed = tuple(account_settlement(r, now) for r in history)
@@ -96,14 +96,14 @@ def reconcile_flat_account(balances, bills, history, now, *, epoch_start=0):
     with localcontext() as ctx:
         ctx.prec = 50
         ids = set()
-        wallet, position = Decimal(0), Decimal(0)
+        wallet, position, external = Decimal(0), Decimal(0), Decimal(0)
         for row in bills:
             identifier = row.get("billId")
             if (
                 not identifier
                 or identifier in ids
                 or row.get("ccy") != "USDT"
-                or row.get("instType") != "SWAP"
+                or (row.get("type") != "1" and row.get("instType") != "SWAP")
                 or not begin <= int(row["ts"]) <= now
                 or row.get("type") == "8"
                 and row.get("subType") not in {"173", "174"}
@@ -113,9 +113,24 @@ def reconcile_flat_account(balances, bills, history, now, *, epoch_start=0):
                 raise ValueError("Account reconciliation incomplete")
             ids.add(identifier)
             wallet += amount(row, "balChg")
-            position += amount(row, "posBalChg")
+            if row.get("type") == "1":
+                change = amount(row, "balChg")
+                if (
+                    row.get("instType") not in (None, "")
+                    or row.get("subType") not in {"11", "12"}
+                    or (row["subType"] == "11" and change <= 0)
+                    or (row["subType"] == "12" and change >= 0)
+                    or any(
+                        row.get(k) not in (None, "") and amount(row, k) != 0
+                        for k in ("posBalChg", "pnl", "fee")
+                    )
+                ):
+                    raise ValueError("External transfer fields inconsistent")
+                external += change
+            else:
+                position += amount(row, "posBalChg")
         day_net = sum((item[2] for item in completed if item[1] >= begin), Decimal(0))
-        if abs(position) > TOLERANCE or abs(wallet + position - day_net) > TOLERANCE:
+        if abs(position) > TOLERANCE or abs(wallet + position - external - day_net) > TOLERANCE:
             raise ValueError("Account cashflow settlement mismatch")
         if bills:
             newest = max(bills, key=lambda r: (int(r["ts"]), int(r["billId"])))
@@ -128,6 +143,7 @@ def reconcile_flat_account(balances, bills, history, now, *, epoch_start=0):
                 raise ValueError("Account cashflow settlement mismatch")
         else:
             start = cash
-        if start <= 0:
+        adjusted_start = start + external
+        if start < 0 or adjusted_start <= 0:
             raise ValueError("Account reconciliation incomplete")
-    return AccountReconciliation(equity, start, day_net, completed)
+    return AccountReconciliation(equity, adjusted_start, day_net, completed)
