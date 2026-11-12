@@ -115,7 +115,7 @@ class LiveDemoEngine:
     def __init__(
         self, client, scanner, store, investment, leverage, *, ignore_simulation_circuit=False
     ):
-        self.clock = lambda: time.time_ns() // 1_000_000
+        self.clock = getattr(scanner, "exchange_clock", lambda: time.time_ns() // 1_000_000)
         self.scanner, self.store = scanner, store
         self.investment, self.leverage = investment, leverage
         self.permits = {}
@@ -125,10 +125,14 @@ class LiveDemoEngine:
             risk_snapshot=self._risk_permit,
             entry_quote_check=self._fresh_quote,
             simulation_policy=self.simulation_policy,
+            clock=self.clock,
         )
         self.circuit = CircuitLedger(store.path)
         self.controller = DemoController(
-            store.history, self.broker, research_authorization=self._research_permit
+            store.history,
+            self.broker,
+            research_authorization=self._research_permit,
+            clock=self.clock,
         )
 
     def _research_permit(self, intent):

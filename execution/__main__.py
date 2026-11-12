@@ -48,6 +48,7 @@ def main(argv=None) -> int:
             "okx-account",
             "okx-run",
             "okx-resume",
+            "okx-stop",
             "feedback-review",
         ],
     )
@@ -66,6 +67,20 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "okx-stop":
+        if args.mode != "demo":
+            print(json.dumps({"ok": False, "reason": "LIVE_TRADING_FORBIDDEN"}))
+            return 1
+        from execution.runtime_store import RuntimeStore
+        from execution.service import okx_history_path
+
+        path = okx_history_path()
+        if path is None:
+            print(json.dumps({"ok": False, "reason": "DEMO_SESSION_MISSING"}))
+            return 1
+        RuntimeStore(path).control(stop=True)
+        print(json.dumps({"ok": True, "reason": "STOP_AFTER_FLAT_REQUESTED"}))
+        return 0
     if args.ignore_simulation_circuit is not None and (
         args.mode == "live"
         or args.command not in {"run", "okx-run"}
