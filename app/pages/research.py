@@ -56,7 +56,7 @@ class ResearchPage(QWidget):
         super().__init__()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(48, 32, 48, 32)
-        title = QLabel("量策 S1")
+        title = QLabel("量策策略与技术库")
         title.setObjectName("PageTitle")
         layout.addWidget(title)
         self.summary = QLabel()
