@@ -75,8 +75,13 @@ class RuntimeStore:
             row = db.execute("SELECT payload,pause,stop FROM service WHERE id=1").fetchone()
         if not row:
             return None
+        payload = json.loads(row[0])
+        # Control columns are current; a long-running scan's published payload
+        # may still describe the pause that was just successfully cleared.
+        if not row[1] and "blockers" in payload:
+            payload["blockers"] = [b for b in payload["blockers"] if b != "USER_PAUSED_NEW_ENTRIES"]
         return {
-            **json.loads(row[0]),
+            **payload,
             "pause_requested": bool(row[1]),
             "stop_requested": bool(row[2]),
         }

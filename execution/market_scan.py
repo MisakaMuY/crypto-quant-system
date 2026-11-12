@@ -85,7 +85,14 @@ class PublicScanner:
     def history(
         self, instrument: str, interval_ms: int, count: int, cutoff: int
     ) -> tuple[Bar, ...]:
-        if interval_ms not in {STEP, 900_000} or cutoff % interval_ms or not 70 <= count <= 6500:
+        # Strategy warmup belongs to each plugin; regime classification's 70-bar
+        # requirement must not reject valid 30/40/60-bar signal requests.
+        if (
+            interval_ms not in {STEP, 900_000}
+            or cutoff % interval_ms
+            or type(count) is not int
+            or not 1 <= count <= 6500
+        ):
             raise ValueError("Unsupported live history request")
         key = f"market:{self.source['id']}:rolling-history:{instrument}:{interval_ms}"
         saved = self.store.cached(key) or {"rows": []}

@@ -5,13 +5,14 @@ from app.pages.validation import ValidationPage
 from app.theme import apply_theme
 
 
-def test_hidden_exchange_page_does_not_replace_current_paper_runtime_status(qapp):
-    window = MainWindow(start_page="auto_trading")
-    paper = window.stack.currentWidget()
-    exchange = window.stack.widget(window.stack.count() - 1)
-    paper.mode_changed.emit("本地研究模拟运行中")
-    exchange.mode_changed.emit("欧易服务未运行")
-    assert window.mode_label.text() == "本地研究模拟运行中"
+def test_hidden_exchange_page_does_not_replace_current_runtime_status(qapp):
+    window = MainWindow(start_page="okx_trading")
+    exchange = window.stack.currentWidget()
+    exchange.mode_changed.emit("欧易研究模拟运行中")
+    assert window.mode_label.text() == "欧易研究模拟运行中"
+    window.nav.setCurrentRow(0)
+    exchange.mode_changed.emit("旧后台状态")
+    assert window.mode_label.text() == "欧易研究模拟运行中"
 
 
 def test_main_window_lists_registered_pages(qapp):
@@ -21,17 +22,24 @@ def test_main_window_lists_registered_pages(qapp):
     titles = [window.nav.item(i).text() for i in range(window.nav.count())]
     assert titles == [spec.title for spec in PAGES]
     assert titles[0] == "历史回溯"  # 系统自己挑币和时间的清单放在第一页
-    assert "转达板" in titles
+    assert not {"转达板", "单点调试", "模拟自动交易"}.intersection(titles)
     assert window.stack.count() == len(PAGES)
     assert isinstance(window.stack.currentWidget(), BatchPage)
 
 
 def test_start_page_option(qapp):
-    from app.pages.relay import RelayPage
+    from app.pages.okx_trading import OkxTradingPage
 
-    assert isinstance(MainWindow(start_page="relay").stack.currentWidget(), RelayPage)
-    assert isinstance(MainWindow(start_page="nope").stack.currentWidget(), BatchPage)
-    assert isinstance(MainWindow(start_page="validation").stack.currentWidget(), ValidationPage)
+    assert isinstance(MainWindow(start_page="okx_trading").stack.currentWidget(), OkxTradingPage)
+    for legacy in ("relay", "validation", "auto_trading", "nope"):
+        assert isinstance(MainWindow(start_page=legacy).stack.currentWidget(), BatchPage)
+
+
+def test_account_read_controls_are_above_overview(qapp):
+    from app.pages.okx_trading import OkxTradingPage
+    page = OkxTradingPage()
+    assert page.content_layout.itemAt(2).layout() is page.reads
+    assert page.content_layout.indexOf(page.overview) > 2
 
 
 def test_status_bar_shows_paper_mode(qapp):

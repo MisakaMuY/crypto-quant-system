@@ -50,7 +50,17 @@ class TradeOverview(QFrame):
         elif snapshot.get("pause_requested"):
             state, reason = "开仓已暂停", "已有仓位继续管理；需先通过恢复检查。"
         elif snapshot.get("blockers"):
-            state, reason = "存在开仓阻塞", "、".join(snapshot["blockers"])
+            state, reason = (
+                "存在开仓阻塞",
+                "、".join(
+                    {
+                        "USER_PAUSED_NEW_ENTRIES": "新开仓暂停",
+                        "ACCOUNT_MODE_NOT_SUPPORTED": "账户模式不兼容",
+                        "NO_ADMITTED_STRATEGY": "没有已接入的策略",
+                    }.get(code, code)
+                    for code in snapshot["blockers"]
+                ),
+            )
         else:
             state, reason = "运行中", "正在分析行情；是否开仓以信号和执行检查为准。"
         if active and snapshot.get("pause_requested") and "尚未分类" in resume:

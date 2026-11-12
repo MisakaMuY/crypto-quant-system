@@ -40,6 +40,8 @@ class OkxTradingPage(AutoTradingPage):
                 "欧易模拟盘使用交易所虚拟资金，可以单独启动研究模拟服务。实盘目前只读取资金，不提供自动下单入口。两种模式使用独立凭证，不会混用本地虚拟盘记录。",
             ),
         )
+        self.content_layout.removeItem(self.reads)
+        self.content_layout.insertLayout(2, self.reads)
         self.balance_label.setText("尚未读取所选模式的账户。只在点击“读取所选账户资金”后查询。")
         self.balance_label.setWordWrap(True)
         self.pnl_label.setText("账户未实现盈亏：未读取；程序已平净收益尚未核验。")

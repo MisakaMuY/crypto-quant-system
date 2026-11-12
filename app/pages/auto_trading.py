@@ -285,10 +285,10 @@ class AutoTradingPage(QWidget):
             )
         )
         layout.addWidget(self.candidates)
-        reads = QHBoxLayout()
-        reads.addWidget(self.check_button)
-        reads.addWidget(self.refresh_button)
-        layout.addLayout(reads)
+        self.reads = QHBoxLayout()
+        self.reads.addWidget(self.check_button)
+        self.reads.addWidget(self.refresh_button)
+        layout.addLayout(self.reads)
         layout.addLayout(
             self.table_heading(
                 "history",

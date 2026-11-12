@@ -9,9 +9,8 @@ $taskMenu = Join-Path ([Environment]::GetFolderPath('Programs')) '量化交易�
 $taskBackup = Join-Path $taskRoot 'Settings\shortcut-backup'
 New-Item -ItemType Directory -Force -Path $taskMenu,$taskBackup | Out-Null
 foreach ($taskItem in @(
-    @('自动化交易.lnk','--page todos'),
-    @('量化系统.lnk',''),
-    @('转达板.lnk','--page relay')
+    @('自动化交易.lnk','--page okx_trading'),
+    @('量化系统.lnk','')
 )) {
     $taskPath = Join-Path $taskDesktop $taskItem[0]
     $taskOld = Join-Path $taskBackup $taskItem[0]
@@ -25,6 +24,12 @@ foreach ($taskItem in @(
     $taskLink.IconLocation = "$taskExe,0"
     $taskLink.Description = '量化交易系统 · 独立Windows应用'
     $taskLink.Save()
+}
+$taskObsolete = Join-Path $taskDesktop '转达板.lnk'
+if (Test-Path -LiteralPath $taskObsolete) {
+    $taskArchived = Join-Path $taskBackup '转达板.lnk'
+    if (-not (Test-Path -LiteralPath $taskArchived)) { Copy-Item -LiteralPath $taskObsolete -Destination $taskArchived }
+    Remove-Item -LiteralPath $taskObsolete
 }
 $taskLink = $taskShell.CreateShortcut((Join-Path $taskMenu '量化交易系统.lnk'))
 $taskLink.TargetPath = $taskExe
