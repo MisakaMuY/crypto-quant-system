@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from app import APP_NAME, APP_SUBTITLE
+from app.branding import app_icon
 from app.pages import PAGES
 
 # 对应 AGENTS.md 第 3 节第 7 条：默认模拟盘。接入实盘前这里必须改为醒目警告。
@@ -30,6 +31,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · {APP_SUBTITLE}")
         self.setMinimumSize(1100, 700)
+        self.resize(1440, 920)
+        self.setWindowIcon(app_icon())
 
         self.nav = QListWidget()
         self.nav.setObjectName("Nav")
@@ -107,7 +110,7 @@ class MainWindow(QMainWindow):
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(232)
+        sidebar.setFixedWidth(216)
 
         brand = QLabel(APP_NAME)
         brand.setObjectName("Brand")
@@ -117,6 +120,10 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(20, 28, 20, 20)
         layout.setSpacing(4)
+        logo = QLabel()
+        logo.setPixmap(app_icon().pixmap(46, 46))
+        layout.addWidget(logo)
+        layout.addSpacing(10)
         layout.addWidget(brand)
         layout.addWidget(subtitle)
         layout.addSpacing(28)

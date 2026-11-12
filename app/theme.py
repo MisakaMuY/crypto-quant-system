@@ -1,17 +1,19 @@
-"""黑白主题：所有颜色集中在这里，页面代码只用 objectName。"""
+"""Consistent dark trading workspace with readable controls and tables."""
 
 from PySide6.QtGui import QColor, QFont, QPalette
 from PySide6.QtWidgets import QApplication
 
+from app.branding import ASSETS
+
 COLORS = {
-    "bg": "#0a0a0a",
-    "sidebar": "#111111",
-    "card": "#141414",
-    "border": "#2a2a2a",
-    "text": "#f2f2f2",
-    "muted": "#8c8c8c",
-    "accent": "#f2f2f2",
-    "accent_soft": "rgba(255, 255, 255, 0.08)",
+    "bg": "#0c111b",
+    "sidebar": "#101722",
+    "card": "#141e2c",
+    "border": "#2c394b",
+    "text": "#e8edf5",
+    "muted": "#a2aec1",
+    "accent": "#45d6b8",
+    "accent_soft": "rgba(69, 214, 184, 0.13)",
 }
 
 STYLESHEET = """
@@ -183,10 +185,89 @@ QStatusBar::item {{
     color: {muted};
     padding: 2px 10px;
 }}
-""".format(**COLORS)
+
+QLabel {{ background: transparent; }}
+QToolTip {{ background: #202d40; color: {text}; border: 1px solid {border}; padding: 7px; }}
+#Nav::item {{ min-height: 28px; padding: 8px 12px; margin: 3px 0; }}
+#Nav::item:selected {{ border-left: 3px solid {accent}; font-weight: 600; }}
+QPushButton {{
+    background: #1a2739; border: 1px solid #34465f; border-radius: 7px;
+    padding: 7px 14px; min-height: 23px; color: {text};
+}}
+QPushButton:hover {{ background: #23344b; border-color: #6b819e; }}
+QPushButton:pressed {{ background: #101c2c; }}
+QPushButton:focus {{ border-color: {accent}; }}
+QPushButton:disabled {{ color: #738198; background: #141d2b; border-color: #253145; }}
+#PrimaryButton {{ color: #071917; font-weight: 600; }}
+#PrimaryButton:hover {{ background: #72e4cb; }}
+#SecondaryButton {{ background: #182334; }}
+#SecondaryButton:hover {{ background: #23344b; }}
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateTimeEdit,
+#Card QLineEdit, #Card QComboBox, #Card QSpinBox, #Card QDoubleSpinBox, #Card QDateTimeEdit {{
+    background: #0f1724; border: 1px solid #384b65; border-radius: 6px;
+    min-height: 26px; padding: 5px 30px 5px 10px; selection-background-color: #245d60;
+}}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateTimeEdit:focus,
+#Card QLineEdit:focus, #Card QComboBox:focus, #Card QSpinBox:focus,
+#Card QDoubleSpinBox:focus, #Card QDateTimeEdit:focus {{ border-color: {accent}; }}
+QComboBox::drop-down {{ width: 26px; border: none; }}
+QComboBox::down-arrow {{ image: url("{down}"); width: 14px; height: 14px; }}
+QComboBox QAbstractItemView {{ background: #182438;
+    border: 1px solid #425776;
+    padding: 5px;
+    selection-background-color: #275057;
+    }}
+QAbstractSpinBox::up-button {{ subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 26px;
+    border-left: 1px solid #2c394b;
+    border-top-right-radius: 6px;
+    background: #1b293c;
+    }}
+QAbstractSpinBox::down-button {{ subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 26px;
+    border-left: 1px solid #2c394b;
+    border-bottom-right-radius: 6px;
+    background: #1b293c;
+    }}
+QAbstractSpinBox::up-arrow {{ image: url("{up}"); width: 12px; height: 12px; }}
+QAbstractSpinBox::down-arrow {{ image: url("{down}"); width: 12px; height: 12px; }}
+QPlainTextEdit, QTextEdit {{ background: #0f1724;
+    border: 1px solid {border};
+    border-radius: 7px;
+    padding: 8px;
+    selection-background-color: #245d60;
+    }}
+QCheckBox {{ spacing: 8px; background: transparent; }}
+QCheckBox::indicator {{ width: 17px; height: 17px; background: #111c2a; border-color: #71839b; }}
+QCheckBox::indicator:checked {{ background: {accent};
+    border-color: {accent};
+    image: url("{check}");
+    }}
+QTableWidget {{ alternate-background-color: #182334;
+    selection-background-color: #22424a;
+    gridline-color: #253246;
+    }}
+QTableWidget::item {{ padding: 7px 9px; border-bottom: 1px solid #253246; }}
+QHeaderView::section {{ color: #c4cfdf; font-weight: 600; padding: 10px 9px; background: #192537; }}
+QTableCornerButton::section {{ background: #192537; border: none; }}
+QScrollBar:horizontal {{ height: 10px; background: #111b28; }}
+QScrollBar::handle:horizontal {{ min-width: 30px; background: #4a5c74; border-radius: 4px; }}
+QScrollBar::handle:vertical {{ background: #4a5c74; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QGroupBox {{ border: 1px solid {border}; border-radius: 8px; margin-top: 16px; padding-top: 14px; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 5px; color: #c4cfdf; }}
+""".format(
+    **COLORS,
+    down=(ASSETS / "chevron-down.svg").as_posix(),
+    up=(ASSETS / "chevron-up.svg").as_posix(),
+    check=(ASSETS / "check.svg").as_posix(),
+)
 
 
 def apply_theme(app: QApplication) -> None:
+    app.setStyle("Fusion")
     font = QFont("Microsoft YaHei UI", 10)
     app.setFont(font)
     # 富文本链接的颜色 QSS 管不到，只能走调色板；保持黑白
