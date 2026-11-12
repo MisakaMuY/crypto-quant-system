@@ -18,6 +18,7 @@ from validation_core.costs import VenueCostProfile
 from validation_core.local_data import (
     AVAILABILITY_MODEL,
     LocalCaseRequest,
+    TimeframeCaseRequest,
     plan_local_p01,
     prepare_local_case,
     run_local_case,
@@ -318,7 +319,12 @@ def first_signal(job, config, store_dir=None, data_api=None):
 
 
 def request(spec, job):
-    return LocalCaseRequest(
+    factory = (
+        TimeframeCaseRequest
+        if job["strategy"] == "STR017_FALSE_BREAK_15M_RESEARCH"
+        else LocalCaseRequest
+    )
+    return factory(
         job["run_id"],
         spec["generation"],
         spec["seed"],
@@ -779,6 +785,14 @@ def sample_generation(
     for item in candidates:
         if not isinstance(item, dict) or set(item) != WINDOW_KEYS:
             raise ValueError("Candidate fields must be explicit symbol/window/split records")
+        if "STR017_FALSE_BREAK_15M_RESEARCH" in strategies:
+            # Use only original eligible slots already aligned to the common grid.
+            # Never shift a previously screened window into an excluded interval.
+            if any(
+                item[key] % 900_000
+                for key in ("front_start_ms", "decision_at_ms", "evaluation_end_ms")
+            ):
+                continue
         by_symbol[item["symbol"]].append(item)
     if not 0 < count <= len(by_symbol):
         raise ValueError("Not enough distinct eligible symbols; do not silently repeat coins")
