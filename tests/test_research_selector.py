@@ -46,3 +46,44 @@ def test_no_eligible_opportunity_and_duplicate_versions_do_not_select():
     assert select_research_plan(snapshot, ()).reason == "NO_ELIGIBLE_PLAN"
     with pytest.raises(ValueError, match="Duplicate"):
         select_research_plan(snapshot, (p, p))
+
+
+def test_priority_picks_first_registered_when_multiple_are_eligible():
+    base = plan()
+    snapshot = RegimeSnapshot(900_000, 300000, "TRANSITION", None, ("TRANSITION_RESEARCH_HYPOTHESIS",))
+    p17 = replace(
+        base,
+        strategy_id="STR017_FALSE_BREAK_15M_RESEARCH",
+        strategy_version="0.1.0",
+        known_at_ms=900_000,
+        valid_until_ms=1_200_000,
+    )
+    p23 = replace(
+        base,
+        strategy_id="STR023_NR7_BREAKOUT_5M_RESEARCH",
+        strategy_version="0.1.0",
+        known_at_ms=900_000,
+        valid_until_ms=1_200_000,
+    )
+    result = select_research_plan(snapshot, (p23, p17))
+    assert result.selected_strategy == "STR017_FALSE_BREAK_15M_RESEARCH"
+    assert ("STR023_NR7_BREAKOUT_5M_RESEARCH", "LOWER_PRIORITY") in result.excluded
+
+
+def test_any_known_candidate_is_eligible_in_every_known_regime():
+    base = plan()
+    for state in ("TREND", "RANGE", "TRANSITION"):
+        snapshot = RegimeSnapshot(
+            900_000, 300000, state, "LONG" if state == "TREND" else None, ("GATE",)
+        )
+        p36 = replace(
+            base,
+            strategy_id="STR036_SHORT_HORIZON_5M_RESEARCH",
+            strategy_version="0.1.0",
+            known_at_ms=900_000,
+            valid_until_ms=1_200_000,
+            decision="LONG",
+        )
+        result = select_research_plan(snapshot, (p36,))
+        assert result.selected_strategy == "STR036_SHORT_HORIZON_5M_RESEARCH", state
+

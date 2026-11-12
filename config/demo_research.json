@@ -12,11 +12,23 @@
       "1.0.0"
     ],
     [
+      "STR004_TREND_PULLBACK_5M_RESEARCH",
+      "0.1.0"
+    ],
+    [
+      "STR005_BREAKOUT_PULLBACK_5M_RESEARCH",
+      "0.1.0"
+    ],
+    [
       "STR011_RANGE_5M_RESEARCH",
       "0.1.0"
     ],
     [
       "STR017_FALSE_BREAK_15M_RESEARCH",
+      "0.1.0"
+    ],
+    [
+      "STR023_NR7_BREAKOUT_5M_RESEARCH",
       "0.1.0"
     ]
   ],

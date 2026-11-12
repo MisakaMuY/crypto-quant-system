@@ -120,7 +120,11 @@ def test_ui_projects_legacy_active_rows_without_writing_ledger(qapp, tmp_path, m
                 {
                     name: binding
                     for name, binding in deployed_plugins().items()
-                    if name != "STR036_SHORT_HORIZON_5M_RESEARCH"
+                    if name
+                    not in {
+                        "STR036_SHORT_HORIZON_5M_RESEARCH",
+                        "STR023_NR7_BREAKOUT_5M_RESEARCH",
+                    }
                 }
             ),
             "scan": {

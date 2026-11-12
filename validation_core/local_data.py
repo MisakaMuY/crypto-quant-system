@@ -383,11 +383,15 @@ def plan_local_p01(
     last_exit_at_ms: int | None = None,
     strategy: str = "G1_P01_5M_LONG",
 ) -> dict:
+    from validation_strategies.breakout_pullback import BreakoutPullbackPlugin
     from validation_strategies.false_break import FalseBreakPlugin
+    from validation_strategies.multifactor import ShortHorizonMultifactorPlugin
+    from validation_strategies.nr7 import Nr7BreakoutPlugin
     from validation_strategies.p01 import P01Plugin
     from validation_strategies.p01_confirm import P01ConfirmPlugin
     from validation_strategies.p01_dual import P01DualPlugin
     from validation_strategies.range_reversion import RangeReversionPlugin
+    from validation_strategies.trend_pullback import TrendPullbackPlugin
 
     plugins = {
         "G1_P01_5M_LONG": P01Plugin,
@@ -395,6 +399,10 @@ def plan_local_p01(
         "STR011_RANGE_5M_RESEARCH": RangeReversionPlugin,
         "STR017_FALSE_BREAK_15M_RESEARCH": FalseBreakPlugin,
         "P01_DUAL_CONFIRM_5M": P01ConfirmPlugin,
+        "STR004_TREND_PULLBACK_5M_RESEARCH": TrendPullbackPlugin,
+        "STR005_BREAKOUT_PULLBACK_5M_RESEARCH": BreakoutPullbackPlugin,
+        "STR023_NR7_BREAKOUT_5M_RESEARCH": Nr7BreakoutPlugin,
+        "STR036_SHORT_HORIZON_5M_RESEARCH": ShortHorizonMultifactorPlugin,
     }
     if strategy not in plugins:
         raise ValueError("Unknown registered local strategy")

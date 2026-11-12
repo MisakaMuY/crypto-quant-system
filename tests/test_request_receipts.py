@@ -83,10 +83,13 @@ def test_desktop_receipt_uses_real_database_state_and_explains_the_schedule(
     r = c.status()["pending_requests"][0]
     assert r["id"] in page.request_receipt.text()
     assert "每小时" in page.contact_note.text() and "不是即时" in page.contact_note.text()
-    assert page.request_table.item(0, 3).text() == "待Codex处理"
+    assert page.request_table.item(0, 0).text() == "量策复盘 · 待处理 1 条 / 共 1 条"
+    assert page.request_table.item(1, 3).text() == "待Codex处理"
     c.acknowledge(r["id"])
     page.refresh_collection()
-    assert page.request_table.item(0, 3).text() == "已处理（不代表已升级）"
+    assert page.request_table.item(0, 0).text() == "量策复盘 · 待处理 0 条 / 共 1 条"
+    assert page.request_table.item(1, 3).text() == "已处理（不代表已升级）"
     page.request_upgrade()
     assert len(c.request_rows()) == 2
-    assert page.request_table.item(0, 3).text() == "待Codex处理"
+    assert page.request_table.item(0, 0).text() == "量策复盘 · 待处理 1 条 / 共 2 条"
+    assert page.request_table.item(1, 3).text() == "待Codex处理"

@@ -53,9 +53,11 @@ def test_steps_call_the_cli_in_order_with_frozen_settings(tmp_path):
     assert [s.key for s in steps] == ["candidates", "sample", "run", "feedback"]
     assert steps[0].args[2] == "pool-candidates" and "29" in steps[0].args
     sample = steps[1].args
-    assert sample[sample.index("--modes") + 1 : sample.index("--scan-hours")] == (
+    assert sample[sample.index("--modes") + 1 : sample.index("--strategies")] == (
         "IMMEDIATE", "CONDITIONAL", "SCAN",
     )  # fmt: skip
+    strat_slice = sample[sample.index("--strategies") + 1 : sample.index("--scan-hours")]
+    assert set(strat_slice) == set(batch.STRATEGIES)
     assert sample[sample.index("--count") + 1] == "12" and str(config) in sample
     assert steps[2].args[2] == "run-generation"
     no_scan = batch.plan_steps(_input(tmp_path, modes=("IMMEDIATE",)), tmp_path / "x", config, "a")

@@ -124,6 +124,13 @@ class BatchPage(QWidget):
             box.setChecked(True)
             self.mode_boxes[key] = box
             modes_row.addWidget(box)
+        self.strategy_boxes = {}
+        strategies_row = QHBoxLayout()
+        for key, name in batch.STRATEGIES.items():
+            box = QCheckBox(name)
+            box.setChecked(True)
+            self.strategy_boxes[key] = box
+            strategies_row.addWidget(box)
         self.scan_hours = QSpinBox()
         self.scan_hours.setRange(1, 168)
         self.scan_hours.setValue(24)
@@ -196,6 +203,7 @@ class BatchPage(QWidget):
         )
         form.addRow("每币窗口数", self.windows)
         form.addRow("模式", modes_row)
+        form.addRow("研究策略", strategies_row)
         form.addRow("盯盘时长", self.scan_hours)
         form.addRow("每笔风险（占权益）", self.risk_pct)
         form.addRow("杠杆上限（逐仓）", self.leverage)
@@ -301,6 +309,7 @@ class BatchPage(QWidget):
             count=self.count.value(),
             windows_per_symbol=self.windows.value(),
             modes=tuple(k for k, box in self.mode_boxes.items() if box.isChecked()),
+            strategies=tuple(k for k, box in self.strategy_boxes.items() if box.isChecked()),
             scan_hours=self.scan_hours.value(),
             risk_pct=Decimal(f"{self.risk_pct.value():.1f}"),
             leverage=self.leverage.value(),
