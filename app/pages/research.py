@@ -4,7 +4,7 @@ import sqlite3
 import time
 from datetime import UTC, datetime
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -23,6 +23,32 @@ from PySide6.QtWidgets import (
 from research.baseline import ROOT, load_baseline, strategy_rows
 from research.collector import Collector, spawn_collector
 from research.collector import collect_all_observations as observations
+
+REQUEST_GROUPS = ("ITERATION_REVIEW", "ENGINEERING_HELP")
+REQUEST_GROUP_LABELS = {"ITERATION_REVIEW": "量策复盘", "ENGINEERING_HELP": "工程排查"}
+
+
+def request_group_key(row: dict) -> str:
+    """Unknown categories stay visible instead of being dropped from the list."""
+    category = row.get("category")
+    return category if category in REQUEST_GROUPS else "ENGINEERING_HELP"
+
+
+def request_groups(rows: list[dict]) -> list[dict]:
+    """Group the request list by 用途; newest-first order inside a group is preserved."""
+    groups = []
+    for category in REQUEST_GROUPS:
+        members = [row for row in rows if request_group_key(row) == category]
+        if members:
+            groups.append(
+                {
+                    "category": category,
+                    "label": REQUEST_GROUP_LABELS[category],
+                    "pending": sum(1 for row in members if row.get("state") == "PENDING"),
+                    "rows": members,
+                }
+            )
+    return groups
 
 
 class ResearchPage(QWidget):
@@ -213,37 +239,53 @@ class ResearchPage(QWidget):
             )
         )
         rows = self.collector.request_rows()
-        self.request_table.setRowCount(len(rows))
+        groups = request_groups(rows)
+        self.request_table.clearSpans()
+        self.request_table.setRowCount(sum(len(group["rows"]) + 1 for group in groups))
         labels = {"PENDING": "待Codex处理", "REVIEWED": "已处理（不代表已升级）"}
-        for index, row in enumerate(rows):
-            reason = row.get("reason", "")
-            problem = (
-                "用户提交的量策升级复盘"
-                if reason == "USER_REQUESTED_ITERATION_REVIEW"
-                else "用户提交的问题排查"
-                if reason == "USER_REQUESTED_ENGINEERING_REVIEW"
-                else "新增证据达到复盘门槛"
-                if reason == "NEW_EVIDENCE_THRESHOLD_REACHED"
-                else "收集服务心跳异常"
-                if reason.startswith("COLLECTOR_HEARTBEAT_STALE:")
-                else "模拟服务心跳异常"
-                if reason.startswith("PAPER_HEARTBEAT_STALE:")
-                else "其他工程或研究请求"
+        index = 0
+        for group in groups:
+            header = QTableWidgetItem(
+                f"{group['label']} · 待处理 {group['pending']} 条 / 共 {len(group['rows'])} 条"
             )
-            values = (
-                datetime.fromtimestamp(row["requested_at_ms"] / 1000, UTC).strftime(
-                    "%m-%d %H:%M:%S"
-                ),
-                "工程排查" if row["category"] == "ENGINEERING_HELP" else "量策复盘",
-                problem,
-                labels.get(row["state"], "状态待核验"),
-                row["id"][:12],
-            )
-            for column, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                if column == 4:
-                    item.setToolTip(row["id"])
-                self.request_table.setItem(index, column, item)
+            header.setFlags(Qt.ItemFlag.NoItemFlags)
+            header.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            font = header.font()
+            font.setBold(True)
+            header.setFont(font)
+            self.request_table.setItem(index, 0, header)
+            self.request_table.setSpan(index, 0, 1, 5)
+            index += 1
+            for row in group["rows"]:
+                reason = row.get("reason", "")
+                problem = (
+                    "用户提交的量策升级复盘"
+                    if reason == "USER_REQUESTED_ITERATION_REVIEW"
+                    else "用户提交的问题排查"
+                    if reason == "USER_REQUESTED_ENGINEERING_REVIEW"
+                    else "新增证据达到复盘门槛"
+                    if reason == "NEW_EVIDENCE_THRESHOLD_REACHED"
+                    else "收集服务心跳异常"
+                    if reason.startswith("COLLECTOR_HEARTBEAT_STALE:")
+                    else "模拟服务心跳异常"
+                    if reason.startswith("PAPER_HEARTBEAT_STALE:")
+                    else "其他工程或研究请求"
+                )
+                values = (
+                    datetime.fromtimestamp(row["requested_at_ms"] / 1000, UTC).strftime(
+                        "%m-%d %H:%M:%S"
+                    ),
+                    REQUEST_GROUP_LABELS[request_group_key(row)],
+                    problem,
+                    labels.get(row["state"], "状态待核验"),
+                    row["id"][:12],
+                )
+                for column, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    if column == 4:
+                        item.setToolTip(row["id"])
+                    self.request_table.setItem(index, column, item)
+                index += 1
 
     def reload(self):
         try:
