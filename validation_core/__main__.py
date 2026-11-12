@@ -274,7 +274,14 @@ def main() -> int:
         "--strategies",
         nargs="+",
         default=["P01_DUAL_5M"],
-        choices=["P01_DUAL_5M", "P01_DUAL_CONFIRM_5M"],
+        choices=[
+            "P01_DUAL_5M",
+            "P01_DUAL_CONFIRM_5M",
+            "STR011_RANGE_5M_RESEARCH",
+            "STR017_FALSE_BREAK_15M_RESEARCH",
+            "STR023_NR7_BREAKOUT_5M_RESEARCH",
+            "STR036_SHORT_HORIZON_5M_RESEARCH",
+        ],
     )
     sample_generation.add_argument(
         "--modes", nargs="+", default=["IMMEDIATE", "CONDITIONAL"],

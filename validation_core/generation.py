@@ -23,11 +23,24 @@ from validation_core.local_data import (
     run_local_case,
 )
 from validation_core.replay import SimulationConfig
+from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
+from validation_strategies.multifactor import PARAMETERS as MULTIFACTOR_PARAMETERS
+from validation_strategies.nr7 import PARAMETERS as NR7_PARAMETERS
 from validation_strategies.p01 import DEFAULT_PARAMETERS
 from validation_strategies.p01_confirm import P01ConfirmPlugin
 from validation_strategies.p01_dual import DUAL_PARAMETERS, validate_parameters
+from validation_strategies.range_reversion import PARAMETERS as RANGE_PARAMETERS
 
 DUAL_STRATEGIES = ("P01_DUAL_5M", "P01_DUAL_CONFIRM_5M")
+# Research strategies the backtest batch may sample; frozen parameters, IMMEDIATE-only.
+RESEARCH_STRATEGIES = {
+    "P01_DUAL_5M": DUAL_PARAMETERS,
+    "P01_DUAL_CONFIRM_5M": DUAL_PARAMETERS,
+    "STR011_RANGE_5M_RESEARCH": RANGE_PARAMETERS,
+    "STR017_FALSE_BREAK_15M_RESEARCH": FALSE_PARAMETERS,
+    "STR023_NR7_BREAKOUT_5M_RESEARCH": NR7_PARAMETERS,
+    "STR036_SHORT_HORIZON_5M_RESEARCH": MULTIFACTOR_PARAMETERS,
+}
 
 VERSION = "0.1.0"
 SPEC_KEYS = {
@@ -148,6 +161,9 @@ def validate_spec(spec, previous=None):
                 raise ValueError("SCAN window must cover the watch period plus entry and holding")
         elif job["strategy"] in DUAL_STRATEGIES:
             validate_parameters(job["parameters"])
+        elif job["strategy"] in RESEARCH_STRATEGIES:
+            if set(job["parameters"]) != set(RESEARCH_STRATEGIES[job["strategy"]]):
+                raise ValueError("Freeze the exact research strategy parameters")
         elif job["strategy"] != "G1_P01_5M_LONG" or set(job["parameters"]) != set(
             DEFAULT_PARAMETERS
         ):
@@ -744,9 +760,9 @@ def sample_generation(
     if (
         not strategies
         or len(set(strategies)) != len(strategies)
-        or not set(strategies) <= set(DUAL_STRATEGIES)
+        or not set(strategies) <= set(RESEARCH_STRATEGIES)
     ):
-        raise ValueError("Select distinct registered dual strategies")
+        raise ValueError("Select distinct registered research strategies")
     if (
         not windows_per_symbol
         or not modes
@@ -783,13 +799,18 @@ def sample_generation(
             chosen.sort(key=lambda c: c["decision_at_ms"])
         for number, selected in enumerate(chosen):
             for mode in modes:
-                parameters = {**frozen_parameters, "mode": mode}
-                if mode == "SCAN":
-                    parameters["scan_ms"] = scan_ms
                 suffix = (
                     f"{index}_{mode}" if windows_per_symbol == 1 else f"{index}_{number}_{mode}"
                 )
                 for strategy in strategies:
+                    if strategy in DUAL_STRATEGIES:
+                        parameters = {**frozen_parameters, "mode": mode}
+                        if mode == "SCAN":
+                            parameters["scan_ms"] = scan_ms
+                    else:
+                        if mode != "IMMEDIATE":
+                            continue
+                        parameters = dict(RESEARCH_STRATEGIES[strategy])
                     start = selected["front_start_ms"] - (
                         STEP_MS if strategy == "P01_DUAL_CONFIRM_5M" else 0
                     )

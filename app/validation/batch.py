@@ -14,6 +14,14 @@ from pathlib import Path
 from app.validation import runner
 
 MODES = {"IMMEDIATE": "即时", "CONDITIONAL": "条件", "SCAN": "盯盘"}
+STRATEGIES = {
+    "P01_DUAL_5M": "P01 趋势突破",
+    "P01_DUAL_CONFIRM_5M": "P01 回踩确认",
+    "STR011_RANGE_5M_RESEARCH": "STR011 区间回归",
+    "STR017_FALSE_BREAK_15M_RESEARCH": "STR017 假突破",
+    "STR023_NR7_BREAKOUT_5M_RESEARCH": "STR023 NR7突破",
+    "STR036_SHORT_HORIZON_5M_RESEARCH": "STR036 多因子",
+}
 # 决策 0011：训练 / 验证各自只能用自己的时间段；最终考试（2026-01 至 09）不从这里跑。
 # REGRESSION 是在训练期里重测旧窗口。
 SPLIT_PERIODS = {
@@ -40,6 +48,7 @@ class BatchInput:
     leverage: int = runner.LEVERAGE_DEFAULT
     seed: int = 7
     generation: int = 1
+    strategies: tuple[str, ...] = tuple(STRATEGIES)
 
     @property
     def eval_hours(self) -> int:
@@ -80,6 +89,8 @@ def validate(b: BatchInput, now: datetime | None = None) -> list[str]:
         errors.append("币数 1–500，每币窗口 1–5")
     if not b.modes or not set(b.modes) <= set(MODES):
         errors.append("至少选一种模式")
+    if not b.strategies or not set(b.strategies) <= set(STRATEGIES):
+        errors.append("至少选一个研究策略，且必须是已登记的研究策略")
     if "SCAN" in b.modes and not 1 <= b.scan_hours <= 168:
         errors.append("盯盘时长 1–168 小时")
     if not runner.RISK_PCT_MIN <= Decimal(b.risk_pct) <= runner.RISK_PCT_MAX:
@@ -133,7 +144,8 @@ def plan_steps(
                      "--universe-source", b.pool.stem, "--config", str(config),
                      "--cost-profile", str(runner.COST_PROFILE),
                      "--windows-per-symbol", str(b.windows_per_symbol),
-                     "--modes", *b.modes, *scan, *isolation, "--output", str(spec))),
+                     "--modes", *b.modes, "--strategies", *b.strategies,
+                     *scan, *isolation, "--output", str(spec))),
         runner.Step("run", "批量回放",
                     (*core, "run-generation", "--spec", str(spec),
                      "--output", str(batch_dir / "run"))),
