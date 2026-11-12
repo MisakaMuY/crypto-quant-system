@@ -21,6 +21,8 @@ from risk.pretrade import assess_pretrade
 from risk.simulation_circuit import SimulationCircuitPolicy
 from validation_core.contracts import canonical, digest
 from validation_core.signal_plan import SignalPlan, exit_signal_met
+from validation_strategies.breakout_pullback import PARAMETERS as BREAKOUT_PULLBACK_PARAMETERS
+from validation_strategies.breakout_pullback import BreakoutPullbackPlugin
 from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
 from validation_strategies.false_break import FalseBreakPlugin
 from validation_strategies.multifactor import PARAMETERS as MULTIFACTOR_PARAMETERS
@@ -42,6 +44,11 @@ PLUGINS = MappingProxyType(
         "STR004_TREND_PULLBACK_5M_RESEARCH": (
             TrendPullbackPlugin,
             TREND_PULLBACK_PARAMETERS,
+            "TREND",
+        ),
+        "STR005_BREAKOUT_PULLBACK_5M_RESEARCH": (
+            BreakoutPullbackPlugin,
+            BREAKOUT_PULLBACK_PARAMETERS,
             "TREND",
         ),
         "STR023_NR7_BREAKOUT_5M_RESEARCH": (Nr7BreakoutPlugin, NR7_PARAMETERS, "TRANSITION"),

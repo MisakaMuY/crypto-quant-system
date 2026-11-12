@@ -23,6 +23,7 @@ from validation_core.local_data import (
     run_local_case,
 )
 from validation_core.replay import SimulationConfig
+from validation_strategies.breakout_pullback import PARAMETERS as BREAKOUT_PULLBACK_PARAMETERS
 from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
 from validation_strategies.multifactor import PARAMETERS as MULTIFACTOR_PARAMETERS
 from validation_strategies.nr7 import PARAMETERS as NR7_PARAMETERS
@@ -38,6 +39,7 @@ RESEARCH_STRATEGIES = {
     "P01_DUAL_5M": DUAL_PARAMETERS,
     "P01_DUAL_CONFIRM_5M": DUAL_PARAMETERS,
     "STR004_TREND_PULLBACK_5M_RESEARCH": TREND_PULLBACK_PARAMETERS,
+    "STR005_BREAKOUT_PULLBACK_5M_RESEARCH": BREAKOUT_PULLBACK_PARAMETERS,
     "STR011_RANGE_5M_RESEARCH": RANGE_PARAMETERS,
     "STR017_FALSE_BREAK_15M_RESEARCH": FALSE_PARAMETERS,
     "STR023_NR7_BREAKOUT_5M_RESEARCH": NR7_PARAMETERS,

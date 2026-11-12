@@ -278,6 +278,7 @@ def main() -> int:
             "P01_DUAL_5M",
             "P01_DUAL_CONFIRM_5M",
             "STR004_TREND_PULLBACK_5M_RESEARCH",
+            "STR005_BREAKOUT_PULLBACK_5M_RESEARCH",
             "STR011_RANGE_5M_RESEARCH",
             "STR017_FALSE_BREAK_15M_RESEARCH",
             "STR023_NR7_BREAKOUT_5M_RESEARCH",
