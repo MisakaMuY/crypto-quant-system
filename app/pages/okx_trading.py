@@ -45,7 +45,7 @@ class OkxTradingPage(AutoTradingPage):
         self.balance_label.setText("尚未读取所选模式的账户。只在点击“读取所选账户资金”后查询。")
         self.balance_label.setWordWrap(True)
         self.pnl_label.setText("账户未实现盈亏：未读取；程序已平净收益尚未核验。")
-        self.status.setText("欧易模拟盘订单与本地模型分开记录；实盘当前只读，不能启动自动下单。")
+        self.status.setText("模拟研究观察：可收集收益不足成本的信号；费用、单笔风险与止损照常检查。实盘仅查询。")
         self._syncing_settings = True
         self.allocation_mode.clear()
         self.allocation_mode.addItem("欧易执行初版 · 最多1仓", 1)

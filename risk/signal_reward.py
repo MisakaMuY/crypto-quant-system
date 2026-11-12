@@ -3,6 +3,16 @@
 from decimal import Decimal
 
 
+def cost_observation_allowed(reason, venue, config):
+    """Explicit research policy; never waive loss sizing or missing cost data."""
+    return (
+        reason == "FROZEN_TARGET_BELOW_COST_RESERVE"
+        and venue in {"OKX_DEMO", "LOCAL_PAPER"}
+        and config.get("enabled") is True
+        and venue in config.get("venues", [])
+    )
+
+
 def reward_rejection(plan, risk):
     multiple = getattr(plan, "minimum_cost_multiple", None)
     if multiple is None:

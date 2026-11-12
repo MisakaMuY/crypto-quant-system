@@ -539,12 +539,22 @@ class LiveDemoEngine:
         if not decision.allowed:
             self.record("LIVE_RESEARCH_RISK_REJECTED", decision.reason, symbol=instrument["instId"])
             return decision.reason
-        from risk.signal_reward import reward_rejection
+        from risk.signal_reward import cost_observation_allowed, reward_rejection
 
         reward_reason = reward_rejection(plan, risk)
         if reward_reason:
-            self.record("LIVE_RESEARCH_RISK_REJECTED", reward_reason, symbol=instrument["instId"])
-            return reward_reason
+            policy = json.loads(RESEARCH_PATH.read_text(encoding="utf-8"))
+            observe = cost_observation_allowed(
+                reward_reason, risk.execution_venue, policy.get("cost_observation", {})
+            )
+            self.record(
+                "SIMULATION_COST_OBSERVATION" if observe else "LIVE_RESEARCH_RISK_REJECTED",
+                reward_reason,
+                symbol=instrument["instId"],
+                evidence={"plan_hash": digest(plan), "costs_still_in_risk_budget": True},
+            )
+            if not observe:
+                return reward_reason
         identifier = digest(("research-demo", plan.case_id, digest(plan)))[:32]
         symbol = instrument["instId"].replace("-USDT-SWAP", "/USDT:USDT")
         intent = EntryIntent(
