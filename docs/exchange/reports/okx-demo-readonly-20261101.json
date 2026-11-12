@@ -1,0 +1,27 @@
+{
+  "evidence_kind": "ACTUAL_DEMO_READ_ONLY_ACCOUNT_CONFIGURATION",
+  "observed_at_utc": "2026-11-01T10:24:53.731534+00:00",
+  "computer": "DESKTOP-3RHS07S",
+  "ccxt_version": "4.5.91",
+  "demo_header_verified": true,
+  "sandbox_option_verified": true,
+  "account_configuration_read": true,
+  "account_mode": "1",
+  "position_mode": "net_mode",
+  "permissions": [
+    "read_only",
+    "trade"
+  ],
+  "perpetual_execution_accepted": false,
+  "reason": "ACCOUNT_MODE_NOT_SUPPORTED",
+  "position_order_reconciliation_performed": false,
+  "account_configuration_changes": 0,
+  "order_writes": 0,
+  "live_access": false,
+  "strategy_admitted": false,
+  "limitations": [
+    "CONFIGURATION_READ_ONLY_NOT_DEMO_ORDER_ACCEPTANCE",
+    "NO_ADMITTED_STRATEGY",
+    "NO_FULL_ACCOUNT_RECONCILIATION"
+  ]
+}

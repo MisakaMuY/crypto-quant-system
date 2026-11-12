@@ -50,7 +50,7 @@ def test_steps_call_the_cli_in_order_with_frozen_settings(tmp_path):
     payload = json.loads(config.read_text(encoding="utf-8"))
     assert payload["risk_fraction"] == "0.005" and payload["exchange_leverage"] == "10"
     steps = batch.plan_steps(b, tmp_path / "b1", config, "abc")
-    assert [s.key for s in steps] == ["candidates", "sample", "run"]
+    assert [s.key for s in steps] == ["candidates", "sample", "run", "feedback"]
     assert steps[0].args[2] == "pool-candidates" and "29" in steps[0].args
     sample = steps[1].args
     assert sample[sample.index("--modes") + 1 : sample.index("--scan-hours")] == (
@@ -65,6 +65,45 @@ def test_steps_call_the_cli_in_order_with_frozen_settings(tmp_path):
 def test_progress_lines_are_parsed():
     assert batch.parse_progress("x\nPROGRESS 3/10\nPROGRESS 4/10\n") == (4, 10)
     assert batch.parse_progress("no progress here") is None
+
+
+def test_failed_and_interrupted_attempts_remain_in_history(qapp, tmp_path, monkeypatch):
+    from app.pages.batch import BatchPage
+
+    failed = tmp_path / "failed"
+    failed.mkdir()
+    (failed / "config.json").write_text("{}")
+    (failed / "run.log").write_text("not enough eligible symbols")
+    monkeypatch.setattr(batch, "default_pool", lambda: None)
+    assert batch.list_batches(tmp_path) == []
+    assert batch.list_attempts(tmp_path) == [failed]
+    page = BatchPage(tmp_path)
+    assert page.batches.count() == 1 and "未生成完整报告" in page.summary.text()
+    assert page.generation.maximum() > 999
+    assert "S1" in page.baseline_label.text()
+
+
+def test_too_many_symbols_is_explained_before_launching_sampler(qapp, tmp_path, monkeypatch):
+    from app.pages.batch import BatchPage
+    from app.validation.runner import Step
+
+    monkeypatch.setattr(batch, "default_pool", lambda: None)
+    folder = tmp_path / "batch"
+    folder.mkdir()
+    (folder / "candidates.json").write_text(
+        json.dumps([{"symbol": str(i % 155)} for i in range(600)])
+    )
+    page = BatchPage(tmp_path)
+    page._batch_dir = folder
+    page._running_input = _input(tmp_path, count=200)
+    page._steps = [Step("sample", "抽样", ())]
+    page._step_index = -1
+    page.progress.setRange(0, 276)
+    page.progress.setValue(276)
+    page._next_step()
+    assert "155" in page.form_error.text() and "200" in page.form_error.text()
+    assert page.progress.value() == 0 and page._proc is None
+    assert "155" in (folder / "run.log").read_text(encoding="utf-8")
 
 
 def _report(tmp_path: Path) -> Path:
@@ -135,15 +174,21 @@ def test_summary_is_per_mode_and_clusters_by_coin(tmp_path):
     assert "CONDITIONAL" not in by_mode
 
 
-def test_batch_page_lists_reports_without_running(qapp, tmp_path):
+def test_batch_page_lists_reports_without_running(qapp, tmp_path, monkeypatch):
     from app.pages.batch import BatchPage
 
+    pool = tmp_path / "pool.csv"
+    pool.write_text("symbol,month\nBTCUSDT,2024-01\n", encoding="utf-8")
+    monkeypatch.setattr(batch, "default_pool", lambda: pool)
     _report(tmp_path)
     (tmp_path / "unfinished" / "run").mkdir(parents=True)  # 没有报告的批次不列出
     page = BatchPage(runs_dir=tmp_path)
     assert page.batches.count() == 1 and page.report["generation"] == 1
     assert page.start_button.isEnabled() and not page.cancel_button.isEnabled()
     assert page.leverage.maximum() == batch.runner.LEVERAGE_MAX and page.leverage.value() == 3
+    assert page.auto_seed.isChecked() and not page.seed.isEnabled()
+    page.auto_seed.setChecked(False)
+    assert page.seed.isEnabled()
     assert page.table.rowCount() == 6 and "共检验 6 次" in page.summary.text()
     page.split.setCurrentText("VALIDATION")  # 换切分时月份自动跟着换（决策 0011）
     assert (page.first_month.text(), page.last_month.text()) == ("2025-01", "2025-12")

@@ -60,9 +60,20 @@ def run_files(
 ) -> dict:
     # The frozen decision is read/validated BEFORE any evaluation market file.
     manifest, plan = load_frozen(frozen)
+    if manifest.split in {"LIVE_DEMO", "LOCAL_PAPER"}:
+        raise ValueError("Live demo signal archives are not historical evaluation cases")
     if (frozen.parent / "PluginReceipt.json").exists():
         if verify_plugin_archive(frozen.parent) != (manifest, plan):
             raise ValueError("Plugin archive does not match this frozen input")
+    from validation_core.signal_plan import SignalPlan
+
+    history = ()
+    if isinstance(plan, SignalPlan) and plan.signal_exit and plan.decision != "NO_TRADE":
+        if not (frozen.parent / "PluginReceipt.json").is_file():
+            raise ValueError("Signal plans require receipt-verified history")
+        history = tuple(
+            Bar(**b) for b in json.loads((frozen.parent / "HistoryPrefix.json").read_bytes())
+        )
     data = json.loads(config_path.read_text(encoding="utf-8"))
     checked_keys(SimulationConfig, data)
     config = SimulationConfig(**data)
@@ -75,7 +86,7 @@ def run_files(
     bars = tuple(Bar(**b) for b in read_source(trade, "TRADE_OHLCV", manifest))
     marks = tuple(Bar(**b) for b in read_source(mark, "MARK_OHLC", manifest))
     funding = tuple(FundingEvent(**f) for f in read_source(funding_path, "FUNDING", manifest))
-    result = replay(manifest, plan, config, bars, marks, funding)
+    result = replay(manifest, plan, config, bars, marks, funding, history=history)
     stress = decimal(stress_bps)
     if stress <= 0:
         raise ValueError("Stress must be positive")
@@ -90,7 +101,9 @@ def run_files(
         scenario_config = replace(config, slippage_bps=bps)
         scenario_manifest = replace(manifest, simulation_config_hash=digest(scenario_config))
         scenario_plan = replace(plan, manifest_hash=digest(scenario_manifest))
-        scenario = replay(scenario_manifest, scenario_plan, scenario_config, bars, marks, funding)
+        scenario = replay(
+            scenario_manifest, scenario_plan, scenario_config, bars, marks, funding, history=history
+        )
         scenarios.append(
             {
                 "slippage_bps": str(bps),
@@ -121,6 +134,11 @@ def run_files(
         ("GenerationReport", report),
     ):
         (output / f"{name}.json").write_text(canonical(payload) + "\n", encoding="utf-8")
+    from validation_core.stop_audit import stop_cost_audit
+
+    (output / "StopCostAudit.json").write_text(
+        canonical(stop_cost_audit(plan, config, result)) + "\n", encoding="utf-8"
+    )
     return {
         "status": result.status,
         "output": str(output),
@@ -214,18 +232,36 @@ def main() -> int:
     local_prepare.add_argument("--store-dir", type=Path)
     local_prepare.add_argument("--cost-profile", type=Path)
     local_prepare.add_argument("--funding-events", type=Path)
-    local_plan = commands.add_parser("plan-local-p01", help="Freeze P01 from local history only")
+    local_prepare.add_argument("--okx-archive", type=Path)
+    local_plan = commands.add_parser(
+        "plan-local-p01", aliases=["plan-local-strategy"], help="Freeze a registered local strategy"
+    )
     for name in ("case", "parameters", "output"):
         local_plan.add_argument(f"--{name}", type=Path, required=True)
     local_plan.add_argument("--last-exit-at-ms", type=int)
     local_plan.add_argument(
-        "--strategy", choices=("G1_P01_5M_LONG", "P01_DUAL_5M"), default="G1_P01_5M_LONG"
+        "--strategy",
+        choices=(
+            "G1_P01_5M_LONG",
+            "P01_DUAL_5M",
+            "P01_DUAL_CONFIRM_5M",
+            "STR011_RANGE_5M_RESEARCH",
+            "STR017_FALSE_BREAK_15M_RESEARCH",
+        ),
+        default="G1_P01_5M_LONG",
     )
     generation = commands.add_parser("run-generation", help="Run a frozen local research batch")
     for name in ("spec", "output"):
         generation.add_argument(f"--{name}", type=Path, required=True)
     generation.add_argument("--store-dir", type=Path)
+    generation.add_argument("--recovery-manifest", type=Path)
     generation.add_argument("--previous", type=Path)
+    review = commands.add_parser(
+        "review-batch", help="Summarize receipt-verified failures without modifying old runs"
+    )
+    review.add_argument("--previous", type=Path, required=True)
+    review.add_argument("--output", type=Path, required=True)
+    review.add_argument("--paper-feedback", type=Path)
     sample_generation = commands.add_parser("sample-generation", help="Seeded paired-mode jobs")
     for name in ("candidates", "config", "cost-profile", "output"):
         sample_generation.add_argument(f"--{name}", type=Path, required=True)
@@ -235,10 +271,41 @@ def main() -> int:
     sample_generation.add_argument("--universe-source", required=True)
     sample_generation.add_argument("--windows-per-symbol", type=int, default=1)
     sample_generation.add_argument(
+        "--strategies",
+        nargs="+",
+        default=["P01_DUAL_5M"],
+        choices=["P01_DUAL_5M", "P01_DUAL_CONFIRM_5M"],
+    )
+    sample_generation.add_argument(
         "--modes", nargs="+", default=["IMMEDIATE", "CONDITIONAL"],
         choices=["IMMEDIATE", "CONDITIONAL", "SCAN"],
     )  # fmt: skip
     sample_generation.add_argument("--scan-hours", type=int, help="SCAN watch length (frozen)")
+    sample_generation.add_argument("--observed-sources", type=Path)
+    h1 = commands.add_parser(
+        "prepare-h1-iteration", help="Freeze the next paired H1 TRAIN generation"
+    )
+    for name in ("previous", "candidates", "output"):
+        h1.add_argument(f"--{name}", type=Path, required=True)
+    h1.add_argument(
+        "--observed-archive",
+        type=Path,
+        action="append",
+        required=True,
+        help="Receipt-verified observed batch directory; repeat for all independent batches",
+    )
+    h1.add_argument(
+        "--observed-case",
+        type=Path,
+        action="append",
+        default=[],
+        help="Receipt-verified standalone case input directory; repeat for all observed cases",
+    )
+    h1.add_argument("--count", type=int, default=200)
+    h1.add_argument("--seed", type=int, required=True)
+    h1.add_argument("--code-version", required=True)
+    h1.add_argument("--windows-per-symbol", type=int, default=3)
+    h1.add_argument("--scan-hours", type=int, default=24)
     from_pool = commands.add_parser(
         "pool-candidates", help="Point-in-time candidate windows from the monthly coin pool"
     )
@@ -269,15 +336,28 @@ def main() -> int:
     try:
         if args.command == "demo":
             result = demo(args.output)
+        elif args.command == "review-batch":
+            from validation_core.failure_review import write_failure_review
+
+            result = write_failure_review(args.previous, args.output, args.paper_feedback)
         elif args.command == "prepare-local":
-            from validation_core.costs import DEFAULT_COST_PROFILE, VenueCostProfile
-            from validation_core.local_data import LocalCaseRequest, prepare_local_case
+            from validation_core.costs import (
+                DEFAULT_COST_PROFILE,
+                OKX_COST_PROFILE,
+                VenueCostProfile,
+            )
+            from validation_core.local_data import case_request_from_dict, prepare_local_case
 
             values = json.loads(args.request.read_text(encoding="utf-8"))
-            checked_keys(LocalCaseRequest, values)
             config_values = json.loads(args.config.read_text(encoding="utf-8"))
             checked_keys(SimulationConfig, config_values)
             profile = DEFAULT_COST_PROFILE
+            data_api = None
+            if args.okx_archive is not None:
+                from data.okx_history import ArchiveReader
+
+                data_api = ArchiveReader(args.okx_archive)
+                profile = OKX_COST_PROFILE
             if args.cost_profile is not None:
                 profile_values = json.loads(args.cost_profile.read_text(encoding="utf-8"))
                 checked_keys(VenueCostProfile, profile_values)
@@ -291,14 +371,15 @@ def main() -> int:
                     checked_keys(FundingEvent, event)
                 funding_events = tuple(FundingEvent(**x) for x in event_values)
             result = prepare_local_case(
-                LocalCaseRequest(**values),
+                case_request_from_dict(values),
                 SimulationConfig(**config_values),
                 args.output,
                 args.store_dir,
+                data_api=data_api,
                 cost_profile=profile,
                 funding_events=funding_events,
             )
-        elif args.command == "plan-local-p01":
+        elif args.command in {"plan-local-p01", "plan-local-strategy"}:
             from validation_core.local_data import plan_local_p01
 
             result = plan_local_p01(
@@ -311,20 +392,65 @@ def main() -> int:
         elif args.command == "run-generation":
             from validation_core.generation import run_generation
 
+            data_api = None
+            if args.recovery_manifest is not None:
+                from validation_core.recovery import SupplementedData
+
+                if args.store_dir is None:
+                    raise ValueError("Recovery requires an explicit --store-dir")
+                data_api = SupplementedData(args.store_dir, args.recovery_manifest)
+                recovery_tag = f"RECOVERY_MANIFEST_SHA256={data_api.manifest_sha256}"
+                if recovery_tag not in json.loads(args.spec.read_bytes())["changes"]:
+                    raise ValueError("Frozen spec must identify the recovery manifest checksum")
             result = run_generation(
                 args.spec,
                 args.output,
                 args.store_dir,
                 args.previous,
+                data_api=data_api,
                 progress=lambda done, total: print(
                     f"PROGRESS {done}/{total}", file=sys.stderr, flush=True
                 ),
             )
-        elif args.command == "sample-generation":
-            from validation_core.generation import read_json, sample_generation
+        elif args.command == "prepare-h1-iteration":
+            from validation_core.generation import read_json
+            from validation_core.iteration import prepare_h1_iteration
 
-            spec = sample_generation(
+            spec = prepare_h1_iteration(
+                args.previous,
                 read_json(args.candidates),
+                args.count,
+                args.seed,
+                args.code_version,
+                args.windows_per_symbol,
+                args.scan_hours * 3_600_000,
+                observed_archives=args.observed_archive,
+                observed_cases=args.observed_case,
+            )
+            with args.output.open("x", encoding="utf-8") as target:
+                target.write(canonical(spec) + "\n")
+            result = {
+                "output": str(args.output),
+                "spec_hash": digest(spec),
+                "generation": spec["generation"],
+                "state": "FROZEN_NOT_RUN",
+                "jobs": len(spec["jobs"]),
+            }
+        elif args.command == "sample-generation":
+            from validation_core.generation import read_json, sample_generation, sampling_audit
+
+            candidates = read_json(args.candidates)
+            isolation = None
+            if args.output.exists():
+                raise ValueError("Frozen specification already exists")
+            if args.observed_sources is not None:
+                from research.evidence import isolate_candidates
+
+                candidates, isolation = isolate_candidates(
+                    candidates, read_json(args.observed_sources)
+                )
+            spec = sample_generation(
+                candidates,
                 args.count,
                 args.seed,
                 args.generation,
@@ -335,7 +461,18 @@ def main() -> int:
                 args.windows_per_symbol,
                 tuple(args.modes),
                 args.scan_hours * 3_600_000 if args.scan_hours is not None else None,
+                tuple(args.strategies),
             )
+            if isolation is not None:
+                spec["changes"].append("Observed sample exclusion receipt: " + digest(isolation))
+                with (args.output.parent / "SamplingIsolation.json").open(
+                    "x", encoding="utf-8"
+                ) as stream:
+                    stream.write(canonical(isolation) + "\n")
+            audit = sampling_audit(candidates, spec)
+            spec["changes"].append("Frozen random sampling audit: " + digest(audit))
+            with (args.output.parent / "SamplingAudit.json").open("x", encoding="utf-8") as stream:
+                stream.write(canonical(audit) + "\n")
             with args.output.open("x", encoding="utf-8") as target:
                 target.write(canonical(spec) + "\n")
             result = {

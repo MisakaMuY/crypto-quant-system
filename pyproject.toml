@@ -21,11 +21,13 @@ dev = [
     "ruff>=0.6",
 ]
 
+build = ["pyinstaller>=6.22,<7"]
+
 [project.gui-scripts]
 crypto-quant = "app.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["app*", "data*", "exchange*", "relay*", "validation_core*", "validation_strategies*"]
+include = ["app*", "data*", "exchange*", "execution*", "relay*", "research*", "risk*", "validation_core*", "validation_strategies*"]
 
 [tool.ruff]
 line-length = 100

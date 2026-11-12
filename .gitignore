@@ -18,6 +18,7 @@ htmlcov/
 data_store/
 config/*.local.yaml
 config/*.local.json
+config/*.local.lock
 *.parquet
 *.sqlite
 *.sqlite3
@@ -32,3 +33,6 @@ Desktop.ini
 
 # Frozen research artifacts
 research-runs/
+
+# Packaging build logs (root-level artifacts)
+packaging-build*.log

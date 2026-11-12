@@ -11,6 +11,8 @@ from typing import Any
 
 from validation_core import SCHEMA_VERSION
 
+FORWARD_RESEARCH_START_MS = 1_790_812_800_000  # 2026-10-01T00:00:00Z
+
 
 def decimal(value: str | Decimal | int) -> Decimal:
     if isinstance(value, (float, bool)):
@@ -118,8 +120,18 @@ class RunManifest:
             or self.evaluation_end_ms % self.execution_interval_ms
         ):
             raise ValueError("Decision/evaluation boundaries must align with execution bars")
-        if self.split not in {"TRAIN", "VALIDATION", "SEALED_OOS", "REGRESSION"}:
+        if self.split not in {
+            "TRAIN",
+            "VALIDATION",
+            "SEALED_OOS",
+            "REGRESSION",
+            "LIVE_DEMO",
+            "LOCAL_PAPER",
+            "FORWARD_RESEARCH",
+        }:
             raise ValueError("Unknown split")
+        if self.split == "FORWARD_RESEARCH" and self.front_start_ms < FORWARD_RESEARCH_START_MS:
+            raise ValueError("Forward research history must not enter the sealed Jan–Sep 2026 set")
         object.__setattr__(self, "initial_equity", decimal(self.initial_equity))
         if self.initial_equity <= 0 or self.schema_version != SCHEMA_VERSION:
             raise ValueError("Invalid equity or schema version")
@@ -319,7 +331,12 @@ def load_frozen(path: Path) -> tuple[RunManifest, FrozenPlan]:
     if set(data) != {"manifest", "plan", "plan_hash"}:
         raise ValueError("Invalid frozen envelope")
     manifest = RunManifest.from_dict(data["manifest"])
-    plan = FrozenPlan.from_dict(data["plan"])
+    if "rule_schema_version" in data["plan"]:
+        from validation_core.signal_plan import SignalPlan
+
+        plan = SignalPlan.from_dict(data["plan"])
+    else:
+        plan = FrozenPlan.from_dict(data["plan"])
     if digest(plan) != data["plan_hash"] or digest(manifest) != plan.manifest_hash:
         raise ValueError("Frozen input hash mismatch")
     if plan.known_at_ms != manifest.decision_at_ms:

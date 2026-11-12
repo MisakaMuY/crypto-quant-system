@@ -1,5 +1,6 @@
 """读取 config/data.yaml，并用 config/data.local.yaml 覆盖本机专用项。"""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ def load_config(config_dir: Path = CONFIG_DIR) -> DataConfig:
     raw = _read_yaml(config_dir / "data.yaml")
     raw.update(_read_yaml(config_dir / "data.local.yaml"))
 
-    store_dir = Path(raw["store_dir"])
+    store_dir = Path(os.environ.get("CRYPTOQUANT_DATA_STORE", raw["store_dir"]))
     if not store_dir.is_absolute():
         store_dir = REPO_ROOT / store_dir
 

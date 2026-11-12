@@ -6,7 +6,7 @@
 import json
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -53,7 +53,7 @@ def default_pool() -> Path | None:
     from data.config import load_config
 
     folder = load_config().store_dir / "binance_um" / "universe"
-    pools = sorted(folder.glob("pool_top*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
+    pools = sorted(folder.rglob("pool_top*.csv"), key=lambda p: p.stat().st_mtime, reverse=True)
     return pools[0] if pools else None
 
 
@@ -72,6 +72,8 @@ def validate(b: BatchInput, now: datetime | None = None) -> list[str]:
         low, high = SPLIT_PERIODS[b.split]
         if not low <= b.first_month <= b.last_month <= high:
             errors.append(f"{b.split} 只能用 {low} 至 {high} 的数据（决策 0011）")
+    elif b.split == "FORWARD_RESEARCH" and b.first_month < "2026-10":
+        errors.append("FORWARD_RESEARCH 只能从2026-10开始，不解封1–9月")
     if b.split not in runner.SPLITS:
         errors.append(f"数据切分只能是 {' / '.join(runner.SPLITS)}")
     if not 1 <= b.count <= 500 or not 1 <= b.windows_per_symbol <= 5:
@@ -102,6 +104,9 @@ def write_config(b: BatchInput, batch_dir: Path) -> Path:
     path = batch_dir / "config.json"
     path.write_text(json.dumps(runner.config_payload(case), sort_keys=True, indent=2) + "\n",
                     encoding="utf-8")  # fmt: skip
+    (batch_dir / "BatchInput.json").write_text(
+        json.dumps(asdict(b), default=str, indent=2), encoding="utf-8"
+    )
     return path
 
 
@@ -111,6 +116,9 @@ def plan_steps(
     core = ("-m", "validation_core")
     candidates, spec = batch_dir / "candidates.json", batch_dir / "spec.json"
     scan = ("--scan-hours", str(b.scan_hours)) if "SCAN" in b.modes else ()
+    from research.evidence import REGISTRY
+
+    isolation = ("--observed-sources", str(REGISTRY)) if REGISTRY.is_file() else ()
     return [
         runner.Step("candidates", "生成候选窗口（按时点币池）",
                     (*core, "pool-candidates", "--pool", str(b.pool),
@@ -125,10 +133,13 @@ def plan_steps(
                      "--universe-source", b.pool.stem, "--config", str(config),
                      "--cost-profile", str(runner.COST_PROFILE),
                      "--windows-per-symbol", str(b.windows_per_symbol),
-                     "--modes", *b.modes, *scan, "--output", str(spec))),
+                     "--modes", *b.modes, *scan, *isolation, "--output", str(spec))),
         runner.Step("run", "批量回放",
                     (*core, "run-generation", "--spec", str(spec),
                      "--output", str(batch_dir / "run"))),
+        runner.Step("feedback", "汇总失败并登记下一轮待办",
+                    ("-m","execution","feedback-review","--batch",str(batch_dir/"run"),
+                     "--output",str(batch_dir/"feedback"))),
     ]  # fmt: skip
 
 
@@ -144,6 +155,30 @@ def list_batches(root: Path) -> list[Path]:
     done = [p for p in root.iterdir() if (p / "run" / "BatchReport.json").exists()]
     return sorted(done, key=lambda p: (p / "run" / "BatchReport.json").stat().st_mtime,
                   reverse=True)  # fmt: skip
+
+
+def list_attempts(root: Path) -> list[Path]:
+    """Preserve visibility of rejected, interrupted and completed attempts alike."""
+    if not root.is_dir():
+        return []
+    paths = [
+        p
+        for p in root.iterdir()
+        if p.is_dir()
+        and any(
+            (p / name).is_file()
+            for name in ("BatchInput.json", "config.json", "run/BatchReport.json")
+        )
+    ]
+    return sorted(paths, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def attempt_status(root: Path) -> str:
+    path = root / "AttemptState.json"
+    try:
+        return json.loads(path.read_bytes())["status"]
+    except (OSError, ValueError, KeyError):
+        return "COMPLETE" if (root / "run/BatchReport.json").is_file() else "INCOMPLETE"
 
 
 @dataclass
@@ -188,6 +223,48 @@ def summarize(rows: list[dict]) -> list[ModeSummary]:
 
 def load_report(batch_dir: Path) -> dict:
     return json.loads((batch_dir / "run" / "BatchReport.json").read_text(encoding="utf-8"))
+
+
+def sampling_capacity(batch_dir: Path, requested: int) -> str | None:
+    rows = json.loads((batch_dir / "candidates.json").read_bytes())
+    available = len({row["symbol"] for row in rows})
+    if requested > available:
+        return (
+            f"要求抽{requested}个不同币，但当前时段只有{available}个合格币。"
+            "请降低抽币数后重试；程序不会重复币种来凑数。"
+        )
+    return None
+
+
+def review_lines(batch_dir: Path) -> list[str]:
+    from hashlib import sha256
+
+    directories = [batch_dir / "feedback" / "review", batch_dir / "run" / "analysis"]
+    index = runner.REPO_ROOT / "config" / "failure_reviews.local.json"
+    batch_receipt = batch_dir / "run" / "BatchReceipt.json"
+    if index.is_file() and batch_receipt.is_file():
+        registered = json.loads(index.read_bytes()).get(
+            sha256(batch_receipt.read_bytes()).hexdigest()
+        )
+        if registered:
+            directories.append(Path(registered))
+    for directory in directories:
+        path = directory / "FailureReview.json"
+        receipt = directory / "ReviewReceipt.json"
+        if path.is_file() and receipt.is_file():
+            reference = json.loads(receipt.read_bytes())
+            if sha256(path.read_bytes()).hexdigest() != reference["files"][path.name]:
+                return ["失败复盘摘要校验未通过，请核对原档。"]
+            report = json.loads(path.read_bytes())
+            return [
+                "失败与下一轮待办已自动整理：",
+                *[
+                    "· " + task["reason"] + "（" + task["state"] + "）"
+                    for task in report["iteration_tasks"]
+                ],
+                "代次标签不等于策略升级；没有自动改参数或授予交易准入。",
+            ]
+    return ["这份旧批次尚无自动失败复盘；新批次结束后会自动生成分类与迭代待办。"]
 
 
 DECISIONS = {"LONG": "做多", "SHORT": "做空", "NO_TRADE": "不交易"}
@@ -237,7 +314,16 @@ def _note(row: dict) -> str:
     if row["status"] == "CLOSED":
         exits = [c for c in EXIT_CODES if c in row["reason_codes"]]
         return plain(exits[0]) if exits else ""
+    if row["status"] == "INCOMPLETE_DATA":
+        causes = (row.get("scan") or {}).get("relative_volume_unknown_causes", {})
+        if causes.get("NONPOSITIVE_BASELINE"):
+            return "成交量基准为0，放量比未定义；未生成交易或盈亏结论"
     if row["status"] == "NO_TRADE":
+        scan = row.get("scan") or {}
+        counts = scan.get("first_failed_gate_counts")
+        if counts:
+            detail = "；".join(f"{plain(code)} {n}根" for code, n in sorted(counts.items()))
+            return f"检查{scan.get('bars_watched', 0)}根，无信号；首个未通过条件：{detail}"
         reasons = row.get("signal_reasons") or row["reason_codes"]
         return plain(reasons[0]) if reasons else ""
     meaningful = [c for c in row["reason_codes"] if c != "OHLC_MODEL_NOT_LIVE_EXECUTION"]

@@ -5,6 +5,15 @@ from app.pages.validation import ValidationPage
 from app.theme import apply_theme
 
 
+def test_hidden_exchange_page_does_not_replace_current_paper_runtime_status(qapp):
+    window = MainWindow(start_page="auto_trading")
+    paper = window.stack.currentWidget()
+    exchange = window.stack.widget(window.stack.count() - 1)
+    paper.mode_changed.emit("本地研究模拟运行中")
+    exchange.mode_changed.emit("欧易服务未运行")
+    assert window.mode_label.text() == "本地研究模拟运行中"
+
+
 def test_main_window_lists_registered_pages(qapp):
     apply_theme(qapp)
     window = MainWindow()

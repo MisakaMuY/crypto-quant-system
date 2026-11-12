@@ -164,6 +164,69 @@ def _cmd_check(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m data", description="币安 USDT 永续历史数据")
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser(
+        "research-update", help="追加公开历史数据和可核验收据，不覆盖旧币库或解封测试集"
+    )
+    p.add_argument("--symbols", nargs="+", required=True)
+    p.add_argument("--month", default=download.last_complete_month())
+    p.add_argument("--output", required=True)
+
+    def research_update(args):
+        from collections import Counter
+        from pathlib import Path
+
+        from data.research_update import update_archive
+
+        cfg = load_config()
+        listing = source.HttpFetcher(cfg.listing_use_proxy, cfg.timeout_seconds, cfg.retries)
+        files = source.HttpFetcher(cfg.file_use_proxy, cfg.timeout_seconds, cfg.retries)
+        report = update_archive(
+            cfg.store_dir,
+            Path(args.output),
+            [s.upper() for s in args.symbols],
+            args.month,
+            listing.get,
+            files.get,
+            workers=cfg.workers,
+        )
+        counts = Counter(item["status"] for item in report["datasets"])
+        print(f"{args.output}: catalog={report['catalog_symbols']}, datasets={dict(counts)}")
+        return int(any(s not in {"DOWNLOADED", "EXISTING_UNCHANGED"} for s in counts))
+
+    p.set_defaults(func=research_update)
+    p = sub.add_parser("okx-history", help="从欧易公开接口保存独立、可核验的历史归档")
+    p.add_argument("--instruments", nargs="+", required=True)
+    p.add_argument("--start", required=True)
+    p.add_argument("--end", required=True)
+    p.add_argument("--interval", choices=["1m", "5m", "15m", "1Dutc"], default="5m")
+    p.add_argument("--output", required=True)
+
+    def collect_okx(args):
+        import json
+
+        from data.okx_history import Collector, public_client, utc_ms
+
+        def progress(value):
+            if value.get("requests", 0) % 100 == 0 or value.get("status") == "INCOMPLETE":
+                print(json.dumps(value), flush=True)
+
+        report = Collector(public_client(), args.output, progress).collect(
+            args.instruments, args.interval, utc_ms(args.start), utc_ms(args.end)
+        )
+        print(
+            json.dumps(
+                {
+                    "output": args.output,
+                    "datasets": len(report["datasets"]),
+                    "errors": report["errors"],
+                    "requests": report["requests"],
+                    "private_api_calls": 0,
+                }
+            )
+        )
+        return 1 if report["errors"] else 0
+
+    p.set_defaults(func=collect_okx)
 
     p = sub.add_parser("download", help="下载月度数据文件到本地")
     what = p.add_mutually_exclusive_group(required=True)

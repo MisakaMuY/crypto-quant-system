@@ -1,0 +1,62 @@
+{
+  "artifact_kind": "OBSERVED_REGRESSION_SUMMARY_NOT_BATCH_RECEIPT",
+  "generation": 1,
+  "split": "REGRESSION",
+  "code_version": "0be984768fece8eaf4f0d97c4070fb23c3b35f13",
+  "spec_hash": "10c8df9daf6c8e082973c064ecceebcad808414e8223e58d2e8574f9f0c2e905",
+  "batch_receipt_file_sha256": "33b6c121ba26bc3a4926a6d67859cdbdc523cbd5b14197490c0e8be5bdd9647e",
+  "symbols": 200,
+  "windows": 501,
+  "status": "COMPLETE",
+  "summary": {
+    "case_count": 1503,
+    "closed_trade_win_rate": null,
+    "closed_trades": 429,
+    "closed_trades_with_known_net": 0,
+    "mean_case_net_return": null,
+    "modeled_r": {
+      "average_loss_r": "-0.9073175729518857935834229171",
+      "average_win_r": "1.695085662627853120389998172",
+      "basis": "MODELED_CASHFLOW_FUNDING_MAY_BE_UNPRICED",
+      "best_r": "1.962507477302102791673342192",
+      "effective_sample_size": 189,
+      "effective_sample_unit": "SYMBOL",
+      "liquidations": 0,
+      "longest_losing_streak_in_job_order": 20,
+      "max_effective_leverage": "2.9999961347492",
+      "mean_of_symbol_mean_r": "-0.2874640368585272411964467366",
+      "mean_r": "-0.2946305641091034385453913795",
+      "median_of_symbol_mean_r": "-0.5789025535587182276239278821",
+      "median_r": "-0.7018899687309745545261255558",
+      "payoff_ratio": "1.868238545312228770636360688",
+      "profit_factor_r": "0.5752807715748021519337574070",
+      "symbols_with_positive_mean_r": 63,
+      "trades": 429,
+      "win_rate": "0.2354312354312354312354312354",
+      "worst_r": "-2.804046053710455738404853525"
+    },
+    "ranking_allowed": false,
+    "status_counts": {
+      "CANCELLED": 13,
+      "CLOSED": 429,
+      "NO_TRADE": 1048,
+      "REJECTED": 13
+    },
+    "unknown_net_cases": 429
+  },
+  "changes": [
+    "REGRESSION replay of observed first-generation windows; not a new blind sample",
+    "ORIGINAL_SPEC_HASH=2f6053ef3f1514efec1329ac6f93111bd9d0bfd1ff1a447855b1546ffc4093a1",
+    "RECOVERY_MANIFEST_SHA256=6510f45809f23a9ebd501677593e0fc068e7ca188aa78e76ae678d41b24ceaad",
+    "Current replay model: actual fill notional recheck; mark liquidation path uncertainty; incomplete liquidation costs retained"
+  ],
+  "scan_rows_with_reported_gaps": 0,
+  "strategy_admitted": false,
+  "limitations": [
+    "OBSERVED_WINDOWS_NOT_NEW_H1_VALIDATION",
+    "FUNDING_UNPRICED_NET_UNKNOWN",
+    "HISTORICAL_DATA_BINANCE_TARGET_OKX",
+    "OHLC_MODEL_NOT_LIVE_EXECUTION",
+    "NO_PORTFOLIO_DRAWDOWN_SHARPE_OR_ADMISSION_INFERRED"
+  ]
+}

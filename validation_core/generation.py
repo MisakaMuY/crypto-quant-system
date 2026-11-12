@@ -24,7 +24,10 @@ from validation_core.local_data import (
 )
 from validation_core.replay import SimulationConfig
 from validation_strategies.p01 import DEFAULT_PARAMETERS
+from validation_strategies.p01_confirm import P01ConfirmPlugin
 from validation_strategies.p01_dual import DUAL_PARAMETERS, validate_parameters
+
+DUAL_STRATEGIES = ("P01_DUAL_5M", "P01_DUAL_CONFIRM_5M")
 
 VERSION = "0.1.0"
 SPEC_KEYS = {
@@ -66,6 +69,11 @@ def read_json(path: Path):
 
 def window(job):
     return {key: job[key] for key in sorted(WINDOW_KEYS)}
+
+
+def paired_window(job):
+    """Same decision/evaluation, allowing version-specific indicator warmup."""
+    return {key: job[key] for key in sorted(WINDOW_KEYS - {"front_start_ms"})}
 
 
 def overlaps(current, prior):
@@ -126,12 +134,19 @@ def validate_spec(spec, previous=None):
         if job["run_id"] in seen:
             raise ValueError("Duplicate run_id")
         seen.add(job["run_id"])
-        if job["strategy"] == "P01_DUAL_5M" and job["parameters"].get("mode") == "SCAN":
+        if job["strategy"] == "P01_DUAL_CONFIRM_5M":
+            if job["parameters"].get("mode") not in {"SCAN", "IMMEDIATE"}:
+                raise ValueError("H1 supports only IMMEDIATE and SCAN")
+            if job["decision_at_ms"] - job["front_start_ms"] < (
+                P01ConfirmPlugin.spec.minimum_history_bars * STEP_MS
+            ):
+                raise ValueError("H1 needs 21 days plus one confirmation bar; use 22 days")
+        if job["strategy"] in DUAL_STRATEGIES and job["parameters"].get("mode") == "SCAN":
             base, scan_ms = scan_parameters(job["parameters"])
             watch_end = job["decision_at_ms"] + scan_ms
             if job["evaluation_end_ms"] < watch_end + base["entry_deadline_ms"] + base["hold_ms"]:
                 raise ValueError("SCAN window must cover the watch period plus entry and holding")
-        elif job["strategy"] == "P01_DUAL_5M":
+        elif job["strategy"] in DUAL_STRATEGIES:
             validate_parameters(job["parameters"])
         elif job["strategy"] != "G1_P01_5M_LONG" or set(job["parameters"]) != set(
             DEFAULT_PARAMETERS
@@ -158,7 +173,7 @@ def validate_spec(spec, previous=None):
             if left["split"] != right["split"] and overlaps(left, right):
                 raise ValueError("History/label overlap across batch splits")
             if (
-                window(left) != window(right)
+                paired_window(left) != paired_window(right)
                 and left["symbol"] == right["symbol"]
                 and left["decision_at_ms"] < right["evaluation_end_ms"]
                 and right["decision_at_ms"] < left["evaluation_end_ms"]
@@ -208,33 +223,78 @@ def first_signal(job, config, store_dir=None, data_api=None):
     bars = bars_from_frame(frame, start, stop, "trade")
     index = {bar.start_ms: i for i, bar in enumerate(bars)}
     by_start = {bar.start_ms: bar for bar in bars}
-    plugin, minimum = P01DualPlugin(), Decimal(base["rvol_min"])
+    confirm = job["strategy"] == "P01_DUAL_CONFIRM_5M"
+    plugin = P01ConfirmPlugin() if confirm else P01DualPlugin()
+    minimum = Decimal(base["rvol_min"])
     parameters = readonly(clean_parameters(base))
     deadline_hold = base["entry_deadline_ms"] + base["hold_ms"]
     stats = Counter()
+    reasons = Counter()
+    volume_unknown_causes = Counter()
+
+    def audit():
+        return {
+            **dict(stats),
+            "first_failed_gate_counts": dict(sorted(reasons.items())),
+            "relative_volume_unknown_causes": dict(sorted(volume_unknown_causes.items())),
+            "reason_basis": "FIRST_FAILED_GATE_PER_WATCHED_BAR_NOT_ALL_FAILED_CONDITIONS",
+            "analysis_complete": not any(
+                stats[k] for k in ("missing_bars", "history_gaps", "unknown_relative_volume")
+            ),
+            "strategy_thresholds_unchanged": True,
+        }
+
     for t in range(job["decision_at_ms"], stop, STEP_MS):
         stats["bars_watched"] += 1
         current = by_start.get(t - STEP_MS)
         if current is None:
             stats["missing_bars"] += 1
             continue
-        rvol = relative_volume(by_start, current)
-        if rvol is None or rvol < minimum:
+        first = index.get(t - history_ms)
+        if first is None or index[current.start_ms] - first + 1 != history_ms // STEP_MS:
+            stats["history_gaps"] += 1
+            continue
+        volume_bar = by_start.get(current.start_ms - STEP_MS) if confirm else current
+        rvol = relative_volume(by_start, volume_bar) if volume_bar is not None else None
+        if rvol is None:
+            stats["unknown_relative_volume"] += 1
+            # Diagnostic only: retain the same unknown status, never invent RVOL=0.
+            samples = (
+                [
+                    by_start.get(volume_bar.start_ms - back * 86_400_000)
+                    for back in range(1, base["rvol_days"] + 1)
+                ]
+                if volume_bar is not None
+                else []
+            )
+            if (
+                not samples
+                or volume_bar.volume is None
+                or any(x is None or x.volume is None for x in samples)
+            ):
+                volume_unknown_causes["MISSING_SAMPLE_OR_VOLUME"] += 1
+            elif sum(x.volume for x in samples) <= 0:
+                volume_unknown_causes["NONPOSITIVE_BASELINE"] += 1
+            else:
+                volume_unknown_causes["UNCLASSIFIED"] += 1
+            continue
+        if rvol < minimum:
+            stats["volume_prefilter_rejected"] += 1
+            reasons["RELATIVE_VOLUME_NOT_CONFIRMED"] += 1
             continue
         stats["volume_prefilter_passed"] += 1
-        first = index.get(t - history_ms)
-        history = bars[first : index[current.start_ms] + 1] if first is not None else ()
-        if len(history) != history_ms // STEP_MS:
-            stats["history_gaps"] += 1  # the single-case pipeline would reject this prefix
-            continue
+        history = bars[first : index[current.start_ms] + 1]
         manifest = LocalCaseRequest(
             job["run_id"], 0, 0, job["symbol"], t - history_ms, t, t + deadline_hold,
             job["split"], "scan", AVAILABILITY_MODEL,
         ).manifest(config, (SourceRef("TRADE_OHLCV", "scan://trade", "0" * 64),))  # fmt: skip
         plan = plugin.analyze(history, StrategyContext(manifest, parameters, "scan", ()))
+        stats["plugin_evaluations"] += 1
         if plan.decision != "NO_TRADE":
-            return t, dict(stats)
-    return None, dict(stats)
+            stats["signals_found"] += 1
+            return t, audit()
+        reasons.update(plan.reason_codes)
+    return None, audit()
 
 
 def request(spec, job):
@@ -386,6 +446,18 @@ def run_generation(
                     "signal_at_ms": signal_at,
                     **watched,
                 }
+                if any(
+                    watched.get(key, 0)
+                    for key in ("missing_bars", "history_gaps", "unknown_relative_volume")
+                ):
+                    row.update(
+                        status="INCOMPLETE_DATA",
+                        cost_complete=False,
+                        stage="COMPLETE",
+                        reason_codes=["SCAN_DATA_UNKNOWN"],
+                    )
+                    rows.append(row)
+                    continue
                 if signal_at is None:
                     # Watched the whole frozen period without a signal: a known zero, no position.
                     row.update(
@@ -518,6 +590,9 @@ def run_generation(
         "next_step": "Review on TRAIN, freeze parameter changes, retest old windows as REGRESSION; "
         "evaluate new non-overlapping VALIDATION windows. No automatic promotion.",
     }
+    from validation_core.iteration import iteration_summary
+
+    review["structured_summary"] = iteration_summary(spec, report)
     for name, value in (("BatchReport.json", report), ("IterationReview.json", review)):
         (output / name).write_text(canonical(value) + "\n", encoding="utf-8")
     names = ("GenerationSpec.json", "BatchReport.json", "IterationReview.json")
@@ -526,6 +601,9 @@ def run_generation(
         "files": {name: hashlib.sha256((output / name).read_bytes()).hexdigest() for name in names},
     }
     (output / "BatchReceipt.json").write_text(canonical(receipt) + "\n", encoding="utf-8")
+    from validation_core.failure_review import write_failure_review
+
+    write_failure_review(output, output / "analysis")
     return {
         "output": str(output),
         "spec_hash": digest(spec),
@@ -565,7 +643,7 @@ def pool_candidates(
     integer(per_symbol_month, "per_symbol_month")
     if not per_symbol_month or history_ms > MAX_POOL_HISTORY_MS:
         raise ValueError("Need >=1 window per symbol-month and history within the prior month")
-    if split not in {"TRAIN", "VALIDATION", "REGRESSION"}:
+    if split not in {"TRAIN", "VALIDATION", "REGRESSION", "FORWARD_RESEARCH"}:
         raise ValueError("Pool candidates are research splits; SEALED_OOS uses the release flow")
     with pool_csv.open(encoding="utf-8", newline="") as stream:
         members = sorted(
@@ -583,7 +661,13 @@ def pool_candidates(
         start = _month_start_ms(month)
         year, number = map(int, month.split("-"))
         end = _month_start_ms(f"{year + number // 12}-{number % 12 + 1:02d}")
+        if split == "FORWARD_RESEARCH":
+            from validation_core.contracts import FORWARD_RESEARCH_START_MS
+
+            start = max(start, FORWARD_RESEARCH_START_MS + history_ms)
         slots = (end - evaluation_ms - start) // STEP_MS + 1
+        if slots <= 0:
+            continue
         for slot in sorted(rng.sample(range(slots), min(per_symbol_month, slots))):
             decision = start + slot * STEP_MS
             candidates.append(
@@ -598,6 +682,40 @@ def pool_candidates(
     return candidates
 
 
+def sampling_audit(candidates: list[dict], spec: dict) -> dict:
+    """Describe the frozen draw without reading prices or ranking realized outcomes."""
+
+    def unique(items):
+        return sorted(
+            {(x["symbol"], x["decision_at_ms"], x["evaluation_end_ms"], x["split"]) for x in items}
+        )
+
+    def distribution(items):
+        stamps = [datetime.fromtimestamp(x[1] / 1000, UTC) for x in items]
+        return {
+            "windows": len(items),
+            "distinct_symbols": len({x[0] for x in items}),
+            "by_month_utc": dict(sorted(Counter(t.strftime("%Y-%m") for t in stamps).items())),
+            "by_hour_utc": dict(sorted(Counter(f"{t.hour:02d}" for t in stamps).items())),
+            "by_weekday_utc": dict(sorted(Counter(t.strftime("%A") for t in stamps).items())),
+        }
+
+    return {
+        "kind": "FROZEN_RANDOM_SAMPLING_AUDIT_V1",
+        "seed": spec["seed"],
+        "universe_source": spec["universe_source"],
+        "candidates_after_isolation": distribution(unique(candidates)),
+        "selected": distribution(unique(spec["jobs"])),
+        "selected_windows": [
+            {"symbol": s, "decision_at_ms": t, "evaluation_end_ms": e, "split": p}
+            for s, t, e, p in unique(spec["jobs"])
+        ],
+        "selection": "UNIFORM_DISTINCT_SYMBOLS_THEN_RANDOM_ELIGIBLE_WINDOWS",
+        "uniform_calendar_months_guaranteed": False,
+        "outcomes_or_prices_used_for_sampling": False,
+    }
+
+
 def sample_generation(
     candidates,
     count: int,
@@ -610,6 +728,8 @@ def sample_generation(
     windows_per_symbol: int = 1,
     modes: tuple[str, ...] = ("IMMEDIATE", "CONDITIONAL"),
     scan_ms: int | None = None,
+    strategies: tuple[str, ...] = ("P01_DUAL_5M",),
+    base_parameters: dict | None = None,
 ):
     """Seeded sampling from an explicit eligibility list, paired across the given modes.
 
@@ -619,6 +739,14 @@ def sample_generation(
     integer(seed, "seed")
     integer(count, "count")
     integer(windows_per_symbol, "windows_per_symbol")
+    frozen_parameters = dict(DUAL_PARAMETERS) if base_parameters is None else dict(base_parameters)
+    validate_parameters(frozen_parameters)
+    if (
+        not strategies
+        or len(set(strategies)) != len(strategies)
+        or not set(strategies) <= set(DUAL_STRATEGIES)
+    ):
+        raise ValueError("Select distinct registered dual strategies")
     if (
         not windows_per_symbol
         or not modes
@@ -655,20 +783,26 @@ def sample_generation(
             chosen.sort(key=lambda c: c["decision_at_ms"])
         for number, selected in enumerate(chosen):
             for mode in modes:
-                parameters = {**DUAL_PARAMETERS, "mode": mode}
+                parameters = {**frozen_parameters, "mode": mode}
                 if mode == "SCAN":
                     parameters["scan_ms"] = scan_ms
                 suffix = (
                     f"{index}_{mode}" if windows_per_symbol == 1 else f"{index}_{number}_{mode}"
                 )
-                jobs.append(
-                    {
-                        **selected,
-                        "run_id": f"g{generation}_{suffix}",
-                        "strategy": "P01_DUAL_5M",
-                        "parameters": parameters,
-                    }
-                )
+                for strategy in strategies:
+                    start = selected["front_start_ms"] - (
+                        STEP_MS if strategy == "P01_DUAL_CONFIRM_5M" else 0
+                    )
+                    jobs.append(
+                        {
+                            **selected,
+                            "front_start_ms": start,
+                            "run_id": f"g{generation}_{suffix}"
+                            + (f"_{strategy}" if len(strategies) > 1 else ""),
+                            "strategy": strategy,
+                            "parameters": dict(parameters),
+                        }
+                    )
     spec = {
         "version": VERSION,
         "generation": generation,
