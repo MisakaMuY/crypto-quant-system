@@ -62,7 +62,7 @@ class OkxTradingPage(AutoTradingPage):
         self.content_layout.insertWidget(3, self.account_exposure_label)
         self.acceptance_label = QLabel("工程验收：尚无完整开仓、交易所止损、平仓与结算记录。")
         self.acceptance_label.setWordWrap(True)
-        self.content_layout.insertWidget(4, self.acceptance_label)
+        self.details_layout.addWidget(self.acceptance_label)
         self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
         self._account_timer = QTimer(self)
         self._account_timer.timeout.connect(self._refresh_visible_account)
@@ -268,6 +268,7 @@ class OkxTradingPage(AutoTradingPage):
             self.status.setText("账户信息已超过1分钟，请重新读取后再启动；启动时仍会独立复核风控。")
         self.resume_button.setText("人工复核后恢复" if active else "检查启动条件（只读）")
         self.resume_button.setEnabled(path is not None and self._resume_process is None)
+        self.refresh_overview()
         self.exchange_mode.setEnabled(
             not active and self._check_process is None and self._resume_process is None
         )

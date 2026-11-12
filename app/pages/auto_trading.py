@@ -30,6 +30,7 @@ from app.amount_input import AmountInput
 from app.entry_status import entry_permission_text
 from app.info import explained
 from app.table_zoom import table_zoom
+from app.trade_overview import TradeOverview
 from exchange.okx import ENV_FILE
 from execution.history import DemoHistory
 from execution.research_report import demo_research_report
@@ -240,10 +241,26 @@ class AutoTradingPage(QWidget):
         root_layout.addWidget(self.scroll_area)
         layout.setContentsMargins(48, 32, 48, 32)
         layout.addWidget(title)
+        self.overview = TradeOverview()
+        layout.addWidget(self.overview)
         layout.addWidget(self.status)
         layout.addLayout(form)
-        layout.addWidget(self.allocation_help)
-        layout.addWidget(self.model_label)
+        self.details_button = QPushButton("查看运行详情、策略版本与规则 ▾")
+        self.details_button.setCheckable(True)
+        layout.addWidget(self.details_button)
+        self.details_panel = QWidget()
+        self.details_layout = QVBoxLayout(self.details_panel)
+        self.details_layout.setContentsMargins(12, 8, 12, 8)
+        for label in (self.settings_note, self.running_settings, self.resume_result_label):
+            form.takeRow(label)
+            self.details_layout.addWidget(label)
+        for label in (self.allocation_help, self.model_label):
+            self.details_layout.addWidget(label)
+        form.setRowVisible(self.balance_label, False)
+        form.setRowVisible(self.pnl_label, False)
+        self.details_panel.hide()
+        self.details_button.toggled.connect(self.details_panel.setVisible)
+        layout.addWidget(self.details_panel)
         controls = QHBoxLayout()
         for button in (self.start_button, self.stop_button, self.resume_button, self.export_button):
             controls.addWidget(button)
@@ -451,6 +468,7 @@ class AutoTradingPage(QWidget):
                 self._show_missing_startup()
                 return
             self.history_path = path
+            self._summary_snapshot = snapshot
             models = snapshot.get("model_deployment", {})
             if models:
                 self.model_label.setText(
@@ -784,6 +802,24 @@ class AutoTradingPage(QWidget):
             self.refresh_history()
         except (OSError, ValueError, sqlite3.Error, KeyError):
             self.runtime_status.setText("本机运行状态暂时无法读取，自动下单保持停用。")
+        finally:
+            self.refresh_overview()
+
+    def refresh_overview(self):
+        if not hasattr(self, "overview"):
+            return
+        self.overview.update_view(
+            getattr(self, "_summary_snapshot", {}),
+            active=self.stop_button.isEnabled(),
+            balance=self.balance_label.text(),
+            pnl=self.pnl_label.text(),
+            resume=self.resume_result_label.text(),
+        )
+        if hasattr(self, "runtime_status"):
+            self.runtime_status.setVisible(True)
+            if self.runtime_status.parentWidget() is not self.details_panel:
+                self.content_layout.removeWidget(self.runtime_status)
+                self.details_layout.addWidget(self.runtime_status)
 
     def _show_missing_startup(self):
         if (
