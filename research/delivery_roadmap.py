@@ -10,6 +10,7 @@ def load_plan():
 
 def progress(store):
     plan = load_plan()
+    order = plan["execution_order"]
     rows = {r["id"]: r for r in store.rows() + store.rows(completed=True)}
     members = store.members()
     stages = []
@@ -20,7 +21,15 @@ def progress(store):
             for t in stage["tasks"]
         ]
         known.update(t["id"] for t in tasks)
-        stages.append(dict(stage, tasks=tasks, done=sum(t["completed"] for t in tasks)))
+        stages.append(
+            dict(
+                stage,
+                tasks=tasks,
+                done=sum(t["completed"] for t in tasks),
+                execution_rank=order.index(stage["id"]) + 1 if stage["id"] in order else None,
+            )
+        )
+    stages.sort(key=lambda s: s["execution_rank"] or len(order) + 1)
     extras = [
         dict(
             id=i,
@@ -46,7 +55,11 @@ def progress(store):
     total = sum(len(s["tasks"]) for s in stages)
     finished = {s["id"] for s in stages if s["done"] == len(s["tasks"])}
     available = [
-        s for s in stages if s["done"] < len(s["tasks"]) and set(s["depends_on"]) <= finished
+        s
+        for s in stages
+        if s["done"] < len(s["tasks"])
+        and set(s["depends_on"]) <= finished
+        and all(rows.get(i, {}).get("completed_at") for i in s.get("requires_tasks", []))
     ]
     next_task = next(
         (t for s in available for t in s["tasks"] if not t["completed"] and t["owner"] == "Codex"),
@@ -58,4 +71,5 @@ def progress(store):
         total=total,
         percent=done * 100 // total if total else 0,
         next=next_task,
+        execution_order=order,
     )

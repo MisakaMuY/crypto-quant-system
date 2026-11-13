@@ -46,14 +46,6 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             self.nav.addItem(item)
             page = self._load_page(spec, self.stack.count())
-            from PySide6.QtWidgets import QBoxLayout
-
-            from app.layout_controls import resizable_content
-
-            for pane_layout in page.findChildren(QBoxLayout):
-                resizable_content(pane_layout)
-            if hasattr(page, "content_layout"):
-                resizable_content(page.content_layout)
             self.stack.addWidget(page)
 
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QSignalBlocker, QTimer, Signal
+from PySide6.QtCore import QProcess, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -231,6 +232,7 @@ class AutoTradingPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -267,38 +269,48 @@ class AutoTradingPage(QWidget):
         layout.addLayout(controls)
         layout.addWidget(self.runtime_status)
         self._zoom_dialogs = {}
-        layout.addLayout(
-            self.table_heading(
-                "positions",
-                "程序跟踪的持仓",
-                self.positions,
-                "只显示程序账本跟踪的仓位，不代表交易所没有其他手动仓位。",
-            )
-        )
-        layout.addWidget(self.positions)
-        layout.addLayout(
-            self.table_heading(
-                "candidates",
-                "候选合约与策略判断",
-                self.candidates,
-                "当前扫描和量策检查，不是成交记录；具体未通过条件在原因列。",
-            )
-        )
-        layout.addWidget(self.candidates)
         self.reads = QHBoxLayout()
         self.reads.addWidget(self.check_button)
         self.reads.addWidget(self.refresh_button)
         layout.addLayout(self.reads)
-        layout.addLayout(
-            self.table_heading(
+        self.data_split = QSplitter(Qt.Orientation.Vertical)
+        self.data_split.setChildrenCollapsible(False)
+        self.data_split.setHandleWidth(8)
+        self.data_split.setMinimumHeight(660)
+        self.table_panels = {}
+        for key, heading, table, explanation in (
+            (
+                "positions",
+                "程序跟踪的持仓",
+                self.positions,
+                "只显示程序账本跟踪的仓位，不代表交易所没有其他手动仓位。",
+            ),
+            (
+                "candidates",
+                "候选合约与策略判断",
+                self.candidates,
+                "当前扫描和量策检查，不是成交记录；具体未通过条件在原因列。",
+            ),
+            (
                 "history",
                 "运行事件记录（含未交易的判断）",
                 self.table,
                 "LIVE_RESEARCH_PLAN是研究判断；READY是控制器状态，不表示买入。"
                 "订单列为空表示本事件无关联订单。UTC加8小时为北京时间。",
-            )
-        )
-        layout.addWidget(self.table)
+            ),
+        ):
+            panel = QWidget()
+            panel.setMinimumHeight(170)
+            panel_layout = QVBoxLayout(panel)
+            panel_layout.setContentsMargins(0, 4, 0, 4)
+            panel_layout.addLayout(self.table_heading(key, heading, table, explanation))
+            table.setMinimumHeight(110)
+            table.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+            panel_layout.addWidget(table, 1)
+            self.data_split.addWidget(panel)
+            self.table_panels[key] = panel
+        self.data_split.setSizes([180, 250, 230])
+        layout.addWidget(self.data_split)
         self.refresh_history()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.poll_service)

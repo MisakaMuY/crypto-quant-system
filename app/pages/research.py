@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -54,7 +56,16 @@ def request_groups(rows: list[dict]) -> list[dict]:
 class ResearchPage(QWidget):
     def __init__(self):
         super().__init__()
-        layout = QVBoxLayout(self)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        self.scroll_area.setWidget(content)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.scroll_area)
         layout.setContentsMargins(48, 32, 48, 32)
         title = QLabel("量策策略与技术库")
         title.setObjectName("PageTitle")
@@ -121,7 +132,7 @@ class ResearchPage(QWidget):
             ["提交时间（UTC）", "用途", "问题", "处理状态", "请求编号"]
         )
         self.request_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.request_table.setMaximumHeight(160)
+        self.request_table.setMinimumHeight(180)
         self.request_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
@@ -138,12 +149,19 @@ class ResearchPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.cellClicked.connect(self.show_strategy_details)
-        layout.addWidget(self.table, 1)
+        self.library_split = QSplitter(Qt.Orientation.Vertical)
+        self.library_split.setChildrenCollapsible(False)
+        self.library_split.setHandleWidth(8)
+        self.library_split.setMinimumHeight(460)
+        self.table.setMinimumHeight(220)
+        self.library_split.addWidget(self.table)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
-        self.details.setMaximumHeight(160)
+        self.details.setMinimumHeight(130)
         self.details.setPlaceholderText("点选上方条目，查看所需数据、失败风险和验证要求。")
-        layout.addWidget(self.details)
+        self.library_split.addWidget(self.details)
+        self.library_split.setSizes([300, 160])
+        layout.addWidget(self.library_split, 1)
         self.note = QLabel(
             "S1 是统一研究基线，不是把90种方法一起下单。实际研究运行只调用明确登记的插件；"
             "参数规则不等于训练出的预测模型。数据或费用不完整时禁止晋级，正式准入目前为空。"

@@ -70,9 +70,7 @@
     {
       "id": "B",
       "title": "策略自动成交闭环",
-      "depends_on": [
-        "A"
-      ],
+      "depends_on": [],
       "tasks": [
         {
           "id": "goal1:cost-mode",
@@ -137,6 +135,9 @@
           "owner": "Codex",
           "acceptance": "按合约/行情/策略/时段展示信号、拒绝、成交、退出及成本"
         }
+      ],
+      "requires_tasks": [
+        "goal1:runtime-baseline"
       ]
     },
     {
@@ -401,8 +402,7 @@
         "C",
         "D",
         "E",
-        "F",
-        "G"
+        "F"
       ],
       "tasks": [
         {
@@ -428,5 +428,17 @@
         }
       ]
     }
+  ],
+  "execution_order": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "H"
+  ],
+  "independent_stages": [
+    "G"
   ]
 }

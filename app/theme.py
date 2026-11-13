@@ -249,6 +249,8 @@ QTableWidget {{ alternate-background-color: #182334;
     selection-background-color: #22424a;
     gridline-color: #253246;
     }}
+QTreeWidget {{ selection-background-color: #22424a; selection-color: {text}; }}
+QTreeWidget::item:selected {{ background: #22424a; color: {text}; }}
 QTableWidget::item {{ padding: 7px 9px; border-bottom: 1px solid #253246; }}
 QHeaderView::section {{ color: #c4cfdf; font-weight: 600; padding: 10px 9px; background: #192537; }}
 QTableCornerButton::section {{ background: #192537; border: none; }}

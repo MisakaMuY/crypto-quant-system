@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -30,7 +31,16 @@ class TodoPage(QWidget):
         self.goals.ensure_seed()
         self.goals.ensure_roadmap()
         self.show_completed = False
-        layout = QVBoxLayout(self)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        self.scroll_area.setWidget(content)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.scroll_area)
         title = QLabel("项目待办与完成记录")
         title.setObjectName("PageTitle")
         layout.addWidget(title)
@@ -47,6 +57,9 @@ class TodoPage(QWidget):
         self.goal_split = QSplitter(Qt.Orientation.Horizontal)
         self.goal_split.setChildrenCollapsible(False)
         self.goal_split.setHandleWidth(8)
+        self.goal_split.setMinimumHeight(540)
+        self.goal_tree.setMinimumWidth(260)
+        self.roadmap.setMinimumWidth(280)
         self.goal_split.addWidget(self.goal_tree)
         self.goal_split.addWidget(self.roadmap)
         self.goal_split.setSizes([800, 500])
@@ -82,11 +95,14 @@ class TodoPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemChanged.connect(self.check_task)
+        self.table.setMinimumHeight(230)
+        layout.addWidget(QLabel("独立待办 / 完成记录"))
         layout.addWidget(self.table, 1)
         self.history_text = QPlainTextEdit()
         self.history_text.setReadOnly(True)
         self.history_text.setMaximumHeight(160)
         layout.addWidget(self.history_text)
+        self.history_text.hide()
         self.refresh_pending()
 
     def add_task(self):
@@ -148,6 +164,7 @@ class TodoPage(QWidget):
             self.status.setText("已保存；点击刷新更新列表，完成事项保留在记录中。")
 
     def show_history(self):
+        self.history_text.show()
         self.history_text.setPlainText(
             "\n".join(
                 f"{x['at_utc']}  {x['action']}  {x['todo_id']}  {x['payload']}"
