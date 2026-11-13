@@ -125,17 +125,20 @@ def read_rows(method, params=None):
             time.sleep(0.25 * (attempt + 1))
 
 
-def account_report(path: Path, mode: str, *, factory=account_client):
+def account_report(path: Path, mode: str, *, factory=account_client, display_only=False):
     report = {
-        "kind": "OKX_ACCOUNT_READ_ONLY_V1",
+        "kind": "OKX_DISPLAY_ONLY_V1" if display_only else "OKX_ACCOUNT_READ_ONLY_V1",
         "mode": mode,
         "connected": False,
         "execution_enabled": False,
         "live_execution_enabled": False,
+        "trade_authorization": False,
         "observed_at_ms": time.time_ns() // 1_000_000,
     }
     try:
         client = factory(path, mode)
+        if display_only:
+            client.timeout = 3000
         is_demo = (
             client.options.get("sandboxMode") is True
             and client.headers.get("x-simulated-trading") == "1"
@@ -184,7 +187,37 @@ def account_report(path: Path, mode: str, *, factory=account_client):
             trade_permission="trade" in permissions,
             withdrawal_permission=False,
         )
-        if mode == "demo":
+        if display_only:
+            positions = []
+            for row in read_rows(client.privateGetAccountPositions, {"instType": "SWAP"}):
+                if not isinstance(row.get("instId"), str):
+                    raise ValueError("Position identity missing")
+                if not row["instId"].endswith("-USDT-SWAP"):
+                    continue  # Coin-margined P&L is not a USDT amount.
+                size = amount(row.get("pos"))
+                if not size:
+                    continue
+                if not row.get("instId"):
+                    raise ValueError("Position identity missing")
+                positions.append(
+                    {
+                        "instrument": row["instId"],
+                        "signed_contracts": str(size),
+                        "position_side": row.get("posSide"),
+                        "mark_price": str(amount(row["markPx"]))
+                        if row.get("markPx") not in (None, "")
+                        else None,
+                        "unrealized_pnl_usdt": str(amount(row["upl"]))
+                        if row.get("upl") not in (None, "")
+                        else None,
+                        "return_percent": str(amount(row["uplRatio"]) * 100)
+                        if row.get("uplRatio") not in (None, "")
+                        else None,
+                        "ownership": "NOT_RECONCILED",
+                    }
+                )
+            report["positions"] = positions
+        elif mode == "demo":
             report["history_path"] = str(account_history_path(config.get("uid")))
             report["exposure"] = exposure_report(client)
         report["observed_at_ms"] = time.time_ns() // 1_000_000
@@ -192,7 +225,32 @@ def account_report(path: Path, mode: str, *, factory=account_client):
             "DEMO_READ_COMPLETE" if mode == "demo" else "LIVE_READ_ONLY_EXECUTION_LOCKED"
         )
     except Exception as error:
+        report["connected"] = False
         report["reason"] = (
             str(error) if type(error) is DemoTransportError else "ACCOUNT_READ_FAILED"
         )
+    return report
+
+
+def network_report(*, factory=None):
+    """A real public API round trip, including proxy/TLS; never Wi-Fi strength."""
+    if factory is None:
+        from execution.paper import public_client
+
+        factory = public_client
+    report = {"kind": "OKX_NETWORK_V1", "connected": False, "trade_authorization": False}
+    try:
+        client = factory()
+        if any(getattr(client, key, None) for key in ("apiKey", "secret", "password")):
+            raise ValueError("Public connection must have no credentials")
+        client.timeout = 3000
+        started = time.monotonic_ns()
+        rows = read_rows(client.publicGetPublicTime)
+        elapsed = (time.monotonic_ns() - started) // 1_000_000
+        if len(rows) != 1 or int(rows[0]["ts"]) <= 0:
+            raise ValueError("Unknown server time")
+        report.update(connected=True, latency_ms=elapsed)
+    except Exception:
+        report["reason"] = "PUBLIC_CONNECTION_FAILED"
+    report["observed_at_ms"] = time.time_ns() // 1_000_000
     return report

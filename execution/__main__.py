@@ -46,6 +46,8 @@ def main(argv=None) -> int:
             "resume",
             "report",
             "okx-account",
+            "okx-view",
+            "okx-network",
             "okx-run",
             "okx-resume",
             "okx-stop",
@@ -110,10 +112,17 @@ def main(argv=None) -> int:
         except (OSError, ValueError, KeyError) as error:
             print(json.dumps({"ok": False, "reason": type(error).__name__}))
             return 1
-    if args.command == "okx-account":
+    if args.command == "okx-network":
+        from execution.okx_account import network_report
+
+        report = network_report()
+        print(json.dumps(report))
+        return 0 if report["connected"] else 1
+    if args.command in {"okx-account", "okx-view"}:
         from execution.okx_account import account_report
 
-        report = account_report(args.env_file, args.mode)
+        options = {"display_only": True} if args.command == "okx-view" else {}
+        report = account_report(args.env_file, args.mode, **options)
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report["connected"] else 1
     if args.command in {"okx-run", "okx-resume"}:

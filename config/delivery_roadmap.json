@@ -326,6 +326,27 @@
           "category": "应用响应与性能",
           "owner": "Codex",
           "acceptance": "各页面统一缩放，普通滚轮保持滚动行为"
+        },
+        {
+          "id": "goal1:live-display",
+          "title": "实时资金、盈亏颜色、收益率与欧易连接状态",
+          "category": "应用响应与性能",
+          "owner": "Codex",
+          "acceptance": "只读显示独立于开仓核验；真值/时间/过期可见；正绿负红，收益率口径明确"
+        },
+        {
+          "id": "goal1:tray",
+          "title": "关闭到托盘、双击恢复与明确退出界面",
+          "category": "应用响应与性能",
+          "owner": "Codex",
+          "acceptance": "×隐藏到系统托盘；无托盘正常关闭；退出界面不误停独立后台"
+        },
+        {
+          "id": "goal1:release-retention",
+          "title": "清理过期安装与可重建打包文件",
+          "category": "应用响应与性能",
+          "owner": "Codex",
+          "acceptance": "核验活动引用与路径；保留运行/回退版本和设置日志；不删研究原始资料"
         }
       ]
     },

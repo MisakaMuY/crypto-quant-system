@@ -166,8 +166,9 @@ def list_batches(root: Path) -> list[Path]:
     """有完整报告的批次目录，最新的在前。"""
     from research.locations import ArchiveLocations
 
-    done = [p for p in ArchiveLocations().catalogue(root)
-            if (p / "run" / "BatchReport.json").exists()]
+    done = [
+        p for p in ArchiveLocations().catalogue(root) if (p / "run" / "BatchReport.json").exists()
+    ]
     return sorted(done, key=lambda p: (p / "run" / "BatchReport.json").stat().st_mtime,
                   reverse=True)  # fmt: skip
 
@@ -319,6 +320,7 @@ class CaseRow:
     pnl: Decimal | None  # 本金 100 USDT 的模型盈亏
     r: Decimal | None
     note: str
+    modeled_return_percent: Decimal | None = None
 
 
 def _utc(ms: int | None) -> datetime | None:
@@ -374,10 +376,15 @@ def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
         if row.get("mode") == "SCAN":
             decided = (row.get("scan") or {}).get("signal_at_ms")
         pnl = None
+        modeled_return_percent = None
         result = run / row["artifact_dir"] / "results" / "ReplayResult.json"
         if row["status"] == "CLOSED" and result.exists():
-            modeled = json.loads(result.read_text(encoding="utf-8")).get("modeled_pnl")
+            replay = json.loads(result.read_text(encoding="utf-8"))
+            modeled = replay.get("modeled_pnl")
             pnl = Decimal(modeled) if modeled is not None else None
+            if replay.get("modeled_return") is not None:
+                ratio = Decimal(replay["modeled_return"])
+                modeled_return_percent = ratio * 100 if ratio.is_finite() else None
         rows.append(
             CaseRow(
                 symbol=row.get("symbol") or job.get("symbol", "?"),
@@ -389,6 +396,7 @@ def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
                 pnl=pnl,
                 r=Decimal(row["r_multiple"]) if row.get("r_multiple") is not None else None,
                 note=_note(row),
+                modeled_return_percent=modeled_return_percent,
             )
         )
     return rows

@@ -8,9 +8,11 @@ from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QComboBox, QLabel
+from PySide6.QtWidgets import QComboBox, QLabel, QTableWidget, QTableWidgetItem
 
+from app.financial import paint_item, paint_label, signed
 from app.info import explained
+from app.observations import ReadObserver
 from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
 from app.resume_check import start_resume_check
 from exchange.okx import ENV_FILE
@@ -26,6 +28,8 @@ class OkxTradingPage(AutoTradingPage):
         self.exchange_mode.addItem("欧易模拟盘 · 交易所模拟资金", "demo")
         self.exchange_mode.addItem("欧易实盘 · 仅查询，自动下单未开放", "live")
         self.account_read = None
+        self._live_view = None
+        self._view_error = False
         self._launch_failure = None
         self.venue_label = "欧易模拟盘 · 与本地虚拟盘分开"
         super().__init__(
@@ -47,7 +51,9 @@ class OkxTradingPage(AutoTradingPage):
         self.balance_label.setText("尚未读取所选模式的账户。只在点击“读取所选账户资金”后查询。")
         self.balance_label.setWordWrap(True)
         self.pnl_label.setText("账户未实现盈亏：未读取；程序已平净收益尚未核验。")
-        self.status.setText("模拟研究观察：可收集收益不足成本的信号；费用、单笔风险与止损照常检查。实盘仅查询。")
+        self.status.setText(
+            "模拟研究观察：可收集收益不足成本的信号；费用、单笔风险与止损照常检查。实盘仅查询。"
+        )
         self._syncing_settings = True
         self.allocation_mode.clear()
         self.allocation_mode.addItem("欧易执行初版 · 最多1仓", 1)
@@ -64,18 +70,136 @@ class OkxTradingPage(AutoTradingPage):
         )
         self.account_exposure_label.setWordWrap(True)
         self.content_layout.insertWidget(3, self.account_exposure_label)
+        self.live_stamp = QLabel("实时数据：读取账户后自动刷新；不会改变交易参数。")
+        self.live_stamp.setWordWrap(True)
+        self.content_layout.insertWidget(
+            self.content_layout.indexOf(self.overview) + 1, self.live_stamp
+        )
+        self.live_positions = QTableWidget(0, 4)
+        self.live_positions.setHorizontalHeaderLabels(
+            [
+                "USDT账户持仓（含其他交易）",
+                "标记价",
+                "未实现盈亏 USDT",
+                "持仓收益率 %（交易所口径）",
+            ]
+        )
+        self.live_positions.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.live_positions.setMaximumHeight(190)
+        self.content_layout.insertWidget(
+            self.content_layout.indexOf(self.live_stamp) + 1, self.live_positions
+        )
+        self._view_observer = ReadObserver(self)
+        self._view_observer.received.connect(self._receive_live_view)
+        self._view_timer = QTimer(self)
+        self._view_timer.timeout.connect(self._refresh_live_view)
+        self._view_timer.start(5_000)
         self.acceptance_label = QLabel("工程验收：尚无完整开仓、交易所止损、平仓与结算记录。")
         self.acceptance_label.setWordWrap(True)
         self.details_layout.addWidget(self.acceptance_label)
         self.exchange_mode.currentIndexChanged.connect(self.mode_changed_selection)
         self._account_timer = QTimer(self)
         self._account_timer.timeout.connect(self._refresh_visible_account)
-        self._account_timer.start(15_000)
+        self._account_timer.start(60_000)
         self.poll_service()
 
     def _refresh_visible_account(self):
         if self.isVisible() and self.account_read and self.account_read.get("connected"):
             self.check_connection()
+
+    def _refresh_live_view(self):
+        self._paint_live_view()
+        if self.isVisible() and self.account_read and self.account_read.get("connected"):
+            self._view_observer.start(
+                [
+                    "okx-view",
+                    "--mode",
+                    self.exchange_mode.currentData(),
+                    "--env-file",
+                    str(self.env_path),
+                ]
+            )
+
+    def _receive_live_view(self, report):
+        now = time.time_ns() // 1_000_000
+        mode = self.exchange_mode.currentData()
+        valid = (
+            report.get("kind") == "OKX_DISPLAY_ONLY_V1"
+            and report.get("mode") == mode
+            and report.get("connected")
+            and report.get("trade_authorization") is False
+            and type(report.get("observed_at_ms")) is int
+            and 0 <= now - report["observed_at_ms"] <= 15_000
+        )
+        self._view_error = not valid
+        if valid:
+            self._live_view = report
+        self.refresh_overview()
+
+    def _paint_live_view(self):
+        report = self._live_view
+        if report is None:
+            if self._view_error:
+                self.live_stamp.setText("实时查询失败；未取得新数据，不代表空仓或零盈亏。")
+            return
+        age = time.time_ns() // 1_000_000 - report["observed_at_ms"]
+        stale = self._view_error or not 0 <= age <= 15_000
+        at = datetime.fromtimestamp(report["observed_at_ms"] / 1000, UTC)
+        self.live_stamp.setText(
+            ("查询中断 · 以下为最后记录 · " if stale else "● 实时更新 · ")
+            + f"{at:%H:%M:%S} UTC · 约5秒刷新 · 未实现盈亏未扣平仓费用"
+        )
+        self.overview.values[0].setText(
+            f"USDT权益 {Decimal(report['equity_usdt']):.4f}\n"
+            f"可用 {Decimal(report['available_usdt']):.4f}"
+        )
+        self.overview.values[1].setText(
+            f"账户浮动盈亏 {signed(report.get('unrealized_pnl_usdt'))} USDT"
+            + ("（最后记录）" if stale else "")
+        )
+        paint_label(self.overview.values[1], None if stale else report.get("unrealized_pnl_usdt"))
+        self.live_positions.setRowCount(len(report["positions"]))
+        for row, position in enumerate(report["positions"]):
+            values = (
+                position["instrument"],
+                position.get("mark_price") or "—",
+                signed(position.get("unrealized_pnl_usdt")),
+                signed(position.get("return_percent"), 2),
+            )
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(
+                    "交易所账户数据，包含手工交易；不用于推断程序归属。"
+                    + (
+                        "收益率=交易所uplRatio×100；不是账户收益率，未扣平仓费用。"
+                        if column == 3
+                        else ""
+                    )
+                )
+                if column in (2, 3):
+                    paint_item(
+                        item,
+                        None
+                        if stale
+                        else position.get(
+                            "unrealized_pnl_usdt" if column == 2 else "return_percent"
+                        ),
+                    )
+                self.live_positions.setItem(row, column, item)
+        self.live_positions.resizeColumnsToContents()
+        self.live_positions.setFixedHeight(
+            self.live_positions.horizontalHeader().height()
+            + sum(
+                self.live_positions.rowHeight(i)
+                for i in range(min(3, self.live_positions.rowCount()))
+            )
+            + 20
+        )
+
+    def refresh_overview(self):
+        super().refresh_overview()
+        if hasattr(self, "live_stamp"):
+            self._paint_live_view()
 
     def session_path(self):
         if hasattr(self, "exchange_mode") and self.exchange_mode.currentData() == "demo":
@@ -97,6 +221,10 @@ class OkxTradingPage(AutoTradingPage):
 
     def mode_changed_selection(self):
         self.account_read = None
+        self._live_view = None
+        self._view_error = False
+        self.live_positions.setRowCount(0)
+        self.live_stamp.setText("账户模式已切换，重新读取账户后自动刷新。")
         self.acceptance_label.setText("工程验收：仅显示所选欧易模拟账户的独立验收记录。")
         self.account_exposure_label.setText("交易所账户持仓/挂单：切换模式后需重新读取。")
         self.positions.setRowCount(0)
@@ -168,7 +296,7 @@ class OkxTradingPage(AutoTradingPage):
                     self.pnl_label.setText(
                         "账户未实现盈亏 "
                         + (f"{Decimal(upl):+.4f} USDT" if upl is not None else "未知")
-                        + "；页面打开时约15秒刷新。包含账户其他交易，不等于本程序策略收益；"
+                        + "；页面打开时约5秒轻量刷新。包含账户其他交易，不等于本程序策略收益；"
                         "程序已平净收益尚未核验。"
                     )
                     self.status.setText(
@@ -191,6 +319,7 @@ class OkxTradingPage(AutoTradingPage):
                         )
                     )
                 self.poll_service()
+                self._refresh_live_view()
             except (ValueError, UnicodeError, KeyError):
                 self.status.setText("账户查询未完成，自动下单保持停用。")
             finally:
@@ -299,7 +428,8 @@ class OkxTradingPage(AutoTradingPage):
                 elapsed = time.time_ns() // 1_000_000 - requested
                 self._launch_notice(
                     "本次启动超过1分钟仍未确认；保留等待，防止重复启动。旧运行记录不是本次结果。"
-                    if elapsed > 60_000 else "正在等待本次后台确认启动，尚未确认可以开仓。",
+                    if elapsed > 60_000
+                    else "正在等待本次后台确认启动，尚未确认可以开仓。",
                     "启动待核对" if elapsed > 60_000 else "正在启动",
                 )
                 self.exchange_mode.setEnabled(False)

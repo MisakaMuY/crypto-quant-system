@@ -582,6 +582,8 @@ class BatchPage(QWidget):
         ]  # fmt: skip
 
     def _fill_table(self) -> None:
+        from app.financial import paint_item
+
         shown = self.visible_cases()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(shown))
@@ -596,8 +598,21 @@ class BatchPage(QWidget):
                 SortItem(f"{c.pnl:+.2f}" if c.pnl is not None else "—", _num(c.pnl)),
                 SortItem(f"{c.r:+.2f}" if c.r is not None else "—", _num(c.r)),
                 SortItem(c.note, c.note),
+                SortItem(
+                    f"{c.modeled_return_percent:+.2f}%"
+                    if c.modeled_return_percent is not None
+                    else "—",
+                    _num(c.modeled_return_percent),
+                ),
             )
-            cells[-1].setToolTip(c.note)
+            cells[8].setToolTip(c.note)
+            cells[9].setToolTip(
+                "该案例模型收益率=ReplayResult.modeled_return×100；按案例冻结初始权益计算。"
+                "成本不完整时不能视为净收益；未完成交易不计算。"
+            )
+            paint_item(cells[6], c.pnl)
+            paint_item(cells[7], c.r)
+            paint_item(cells[9], c.modeled_return_percent)
             for col, item in enumerate(cells):
                 self.table.setItem(r, col, item)
         self.table.setSortingEnabled(True)
@@ -607,7 +622,7 @@ class BatchPage(QWidget):
 
 
 COLUMNS = ("币种", "系统挑的时间 T（UTC）", "方式", "策略判断时刻", "判断", "结果",
-           "盈亏（USDT）", "R", "说明")  # fmt: skip
+           "模型盈亏（USDT）", "R", "说明", "模型收益率 %")  # fmt: skip
 SHOW_FILTERS = {
     "全部": None,
     "只看成交的": lambda c: c.outcome == "已平仓",

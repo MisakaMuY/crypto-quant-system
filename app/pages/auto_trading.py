@@ -598,6 +598,9 @@ class AutoTradingPage(QWidget):
                         else "含估算平仓费和资金费。"
                     )
                 )
+                from app.financial import paint_label
+
+                paint_label(self.pnl_label, pnl.get("total_net_pnl") if pnl.get("fresh") else None)
             if active and not self._editing_settings:
                 with (
                     QSignalBlocker(self.amount),
@@ -831,6 +834,7 @@ class AutoTradingPage(QWidget):
             pnl=self.pnl_label.text(),
             resume=self.resume_result_label.text(),
         )
+        self.overview.values[1].setStyleSheet(self.pnl_label.styleSheet())
         if hasattr(self, "runtime_status"):
             self.runtime_status.setVisible(True)
             if self.runtime_status.parentWidget() is not self.details_panel:

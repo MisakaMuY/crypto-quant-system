@@ -21,7 +21,9 @@ from PySide6.QtWidgets import (
 
 from app import APP_NAME, APP_SUBTITLE
 from app.branding import app_icon
+from app.observations import ConnectionIndicator
 from app.pages import PAGES
+from app.tray import WindowTray
 
 # 对应 AGENTS.md 第 3 节第 7 条：默认模拟盘。接入实盘前这里必须改为醒目警告。
 MODE_TEXT = "模拟模式 · 未连接交易所"
@@ -75,6 +77,13 @@ class MainWindow(QMainWindow):
         for index in range(self.stack.count()):
             page = self.stack.widget(index)
             self._wire_mode(index, page)
+        self.tray = WindowTray(self)
+
+    def closeEvent(self, event):
+        if not self.tray.exiting and self.tray.hide_window():
+            event.ignore()
+            return
+        event.accept()
 
     def _wire_mode(self, index, page):
         if hasattr(page, "mode_changed"):
@@ -137,4 +146,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(subtitle)
         layout.addSpacing(28)
         layout.addWidget(self.nav, 1)
+        self.connection_indicator = ConnectionIndicator(sidebar)
+        layout.addWidget(self.connection_indicator)
         return sidebar
