@@ -2,6 +2,7 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -14,6 +15,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.goal_tree import GoalTree
+from research.master_goal import CATEGORIES, GoalStore
 from research.todos import TodoStore
 
 
@@ -21,6 +24,8 @@ class TodoPage(QWidget):
     def __init__(self):
         super().__init__()
         self.store = TodoStore()
+        self.goals = GoalStore(self.store.path)
+        self.goals.ensure_seed()
         self.show_completed = False
         layout = QVBoxLayout(self)
         title = QLabel("项目待办与完成记录")
@@ -28,10 +33,17 @@ class TodoPage(QWidget):
         layout.addWidget(title)
         note = QLabel(
             "聊天中的新要求由Codex整理登记；也可在这里直接添加。勾选完成后点击刷新，"
-            "事项移入完成记录。勾选只表示你确认完成，不会启动交易或改变策略准入。"
+            "事项移入完成记录。Codex可凭实际完成证据勾选，你也可勾选或重新打开；不会启动交易或改变策略准入。"
         )
         note.setWordWrap(True)
         layout.addWidget(note)
+        self.goal_tree = GoalTree(self.goals)
+        layout.addWidget(self.goal_tree)
+        self.category = QComboBox()
+        self.category.addItem("独立待办（不归入总体目标1）", None)
+        for name in CATEGORIES:
+            self.category.addItem("总体目标1 · " + name, name)
+        layout.addWidget(self.category)
         self.title = QLineEdit()
         self.title.setPlaceholderText("新增待办事项")
         layout.addWidget(self.title)
@@ -67,7 +79,9 @@ class TodoPage(QWidget):
 
     def add_task(self):
         try:
-            self.store.add(self.title.text(), self.detail.toPlainText())
+            identity = self.store.add(self.title.text(), self.detail.toPlainText())
+            if self.category.currentData():
+                self.goals.attach(identity, self.category.currentData())
             self.title.clear()
             self.detail.clear()
             self.refresh_pending()
@@ -83,7 +97,9 @@ class TodoPage(QWidget):
         self.reload()
 
     def reload(self):
-        rows = self.store.rows(completed=self.show_completed)
+        self.goal_tree.reload()
+        members = self.goals.members()
+        rows = [r for r in self.store.rows(completed=self.show_completed) if r["id"] not in members]
         self.table.blockSignals(True)
         self.table.setRowCount(len(rows))
         for i, row in enumerate(rows):

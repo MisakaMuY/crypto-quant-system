@@ -13,6 +13,7 @@ MODULES = {
     "execution.background",
     "validation_core",
     "research.collector",
+    "research.master_goal",
     "research.multifactor_paper",
     "research.multifactor_regression",
 }
@@ -77,6 +78,8 @@ def main(argv=None):
             "frozen": bool(getattr(sys, "frozen", False)),
             "baseline": load_baseline()["version"],
             "pages": window.stack.count(),
+            "goal_categories": window.stack.currentWidget().goal_tree.topLevelItem(0).childCount(),
+            "goal_tasks": len(window.stack.currentWidget().goals.members()),
             "icon_loaded": not app_icon().isNull(),
             "ccxt": ccxt.__version__,
             "pandas": pandas.__version__,
