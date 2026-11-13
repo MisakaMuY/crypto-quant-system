@@ -106,6 +106,11 @@ def runtime_references(local: Path) -> list[str]:
     for file in (local / "Programs/CryptoQuantSystem").glob("*/Settings/desktop.json"):
         settings = json.loads(file.read_text(encoding="utf-8-sig"))
         references.extend(value for value in settings.values() if isinstance(value, str))
+        if settings.get("research_locations"):
+            from research.locations import ArchiveLocations
+
+            locations = ArchiveLocations(Path(settings["research_locations"]))
+            references.extend(str(target) for target in locations.entries.values())
     if os.name == "nt":
         command = (
             "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "

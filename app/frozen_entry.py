@@ -50,6 +50,7 @@ def main(argv=None):
             for key, variable in (
                 ("history_file", "CRYPTOQUANT_LOCAL_HISTORY"),
                 ("research_runs", "CRYPTOQUANT_RUNS_DIR"),
+                ("research_locations", "CRYPTOQUANT_RESEARCH_LOCATIONS"),
                 ("data_store", "CRYPTOQUANT_DATA_STORE"),
             ):
                 if install_settings.get(key):
@@ -70,7 +71,9 @@ def main(argv=None):
 
         from app.branding import app_icon
         from app.main_window import MainWindow
+        from app.validation import batch, runner
         from research.baseline import load_baseline
+        from research.locations import ArchiveLocations
 
         app = QApplication.instance() or QApplication([])
         window = MainWindow(start_page="todos")
@@ -80,6 +83,9 @@ def main(argv=None):
             "pages": window.stack.count(),
             "goal_categories": window.stack.currentWidget().goal_tree.topLevelItem(0).childCount(),
             "goal_tasks": len(window.stack.currentWidget().goals.members()),
+            "research_archive_aliases": len(ArchiveLocations().entries),
+            "historical_attempts": len(batch.list_attempts(runner.RUNS_DIR)),
+            "historical_reports": len(batch.list_batches(runner.RUNS_DIR)),
             "icon_loaded": not app_icon().isNull(),
             "ccxt": ccxt.__version__,
             "pandas": pandas.__version__,

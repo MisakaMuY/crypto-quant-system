@@ -497,7 +497,13 @@ class BatchPage(QWidget):
         return card
 
     def reload_batches(self, select: Path | None = None) -> None:
-        paths = batch.list_attempts(self._runs_dir)
+        try:
+            paths = batch.list_attempts(self._runs_dir)
+        except (OSError, ValueError) as exc:
+            self.batches.clear()
+            self.show_batch(None)
+            self.summary.setText(f"历史资料定位未通过核对：{exc}。原始记录未修改。")
+            return
         self.batches.blockSignals(True)
         self.batches.clear()
         for p in paths:

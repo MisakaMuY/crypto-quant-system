@@ -31,6 +31,7 @@ def test_install_bindings_are_paths_only_and_worker_inherits_them(tmp_path, monk
             {
                 "history_file": str(tmp_path / "existing.sqlite3"),
                 "research_runs": str(tmp_path / "runs"),
+                "research_locations": str(tmp_path / "locations.json"),
                 "data_store": str(tmp_path / "market"),
             }
         )
@@ -39,11 +40,15 @@ def test_install_bindings_are_paths_only_and_worker_inherits_them(tmp_path, monk
     monkeypatch.setattr(sys, "executable", str(tmp_path / "CryptoQuantSystem.exe"))
     monkeypatch.setattr("app.frozen_entry.restore_stdio", lambda: None)
     monkeypatch.setattr("app.frozen_entry.runpy.run_module", lambda *args, **kwargs: None)
-    for name in ["CRYPTOQUANT_LOCAL_HISTORY", "CRYPTOQUANT_RUNS_DIR", "CRYPTOQUANT_DATA_STORE"]:
+    for name in [
+        "CRYPTOQUANT_LOCAL_HISTORY", "CRYPTOQUANT_RUNS_DIR", "CRYPTOQUANT_DATA_STORE",
+        "CRYPTOQUANT_RESEARCH_LOCATIONS",
+    ]:
         monkeypatch.setenv(name, "")
     main(["-m", "data", "--help"])
     import os
 
     assert os.environ["CRYPTOQUANT_LOCAL_HISTORY"] == str(tmp_path / "existing.sqlite3")
     assert os.environ["CRYPTOQUANT_DATA_STORE"] == str(tmp_path / "market")
+    assert os.environ["CRYPTOQUANT_RESEARCH_LOCATIONS"] == str(tmp_path / "locations.json")
     assert not (tmp_path / "existing.sqlite3").exists()

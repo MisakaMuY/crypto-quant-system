@@ -56,9 +56,12 @@ def isolate_candidates(candidates: list[dict], sources: list[dict]):
 
 
 def observed_evidence(sources: list[dict]) -> dict:
+    from research.locations import ArchiveLocations
+
+    locations = ArchiveLocations()
     windows, records = {}, []
     for source in sources:
-        path = Path(source["path"])
+        path = locations.resolve(Path(source["path"]))
         kind = source["kind"]
         if kind == "BATCH":
             metadata = json.loads((path / "GenerationSpec.json").read_bytes())

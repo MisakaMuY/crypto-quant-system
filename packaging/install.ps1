@@ -4,7 +4,8 @@
     [string]$Version = '1.0.25',
     [Parameter(Mandatory=$true)][string]$ExistingWorkspace,
     [Parameter(Mandatory=$true)][string]$EnvFile,
-    [Parameter(Mandatory=$true)][string]$DataStore
+    [Parameter(Mandatory=$true)][string]$DataStore,
+    [string]$ResearchLocations = ''
 )
 $ErrorActionPreference = 'Stop'
 $taskSource = (Resolve-Path -LiteralPath $PackageRoot).Path
@@ -22,6 +23,9 @@ $taskConfig = @{
     history_file = (Join-Path $ExistingWorkspace 'config\demo_history.local.sqlite3')
     research_runs = (Join-Path $ExistingWorkspace 'research-runs')
     data_store = $DataStore
+}
+if ($ResearchLocations) {
+    $taskConfig.research_locations = (Resolve-Path -LiteralPath $ResearchLocations).Path
 }
 $taskConfig | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $taskSettings 'desktop.json') -Encoding utf8
 @'
