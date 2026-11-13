@@ -120,6 +120,43 @@ def test_archive_failure_prevents_removal(repos, tmp_path, monkeypatch):
     assert all(p.exists() for p in repos[1])
 
 
+def test_multilevel_link_keeps_intermediate_worktree(repos, tmp_path, monkeypatch):
+    import os
+
+    _, trees = repos
+    intermediate, target, _, _, current = trees
+
+    def link(path, destination):
+        if os.name == "nt":
+            # PowerShell resolves the destination before creating a junction;
+            # this case needs the actual intermediate path preserved.
+            import _winapi
+
+            _winapi.CreateJunction(str(destination), str(path))
+        else:
+            path.symlink_to(destination, target_is_directory=True)
+
+    link(intermediate / "alias", target)
+    link(current / "data", intermediate / "alias")
+    # Some Windows virtualization layers canonicalize a newly created junction.
+    # Model the direct path returned by existing native multi-hop junctions.
+    original_readlink = os.readlink
+
+    def direct_readlink(path, *args, **kwargs):
+        if Path(path) == current / "data":
+            return str(intermediate / "alias")
+        return original_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", direct_readlink)
+    result = clean(
+        current, tmp_path, tmp_path / "crypto-quant-checkpoints/chained", apply=True, references=[]
+    )
+    rows = {Path(r["path"]).name: r for r in result["worktrees"]}
+    assert rows[intermediate.name]["keep_reason"] == "runtime_or_link_reference"
+    assert rows[target.name]["keep_reason"] == "runtime_or_link_reference"
+    assert (current / "data/code.py").read_text() == "original\n"
+
+
 def test_new_file_after_archive_blocks_removal(repos, tmp_path, monkeypatch):
     import research.workspace_cleanup as cleanup
 

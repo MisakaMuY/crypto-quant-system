@@ -56,21 +56,36 @@ def disposable(relative: Path, workspace: Path) -> bool:
 
 
 def inventory(workspace: Path) -> tuple[list[Path], list[dict], int]:
+    def link_record(path: Path) -> dict:
+        raw = os.readlink(path)
+        for prefix in ("\\\\?\\Global\\", "\\\\?\\"):
+            if raw.startswith(prefix):
+                raw = raw[len(prefix) :]
+                break
+        if raw.startswith("UNC\\"):
+            raw = "\\\\" + raw[4:]
+        direct = Path(raw)
+        if not direct.is_absolute():
+            direct = path.parent / direct
+        # Do not resolve this path: the intermediate worktree is a dependency
+        # even when its own link eventually resolves to a protected data store.
+        return dict(
+            path=str(path.relative_to(workspace)),
+            target=str(path.resolve()),
+            direct_target=str(direct.absolute()),
+        )
+
     files, links, size = [], [], 0
     for base, directories, names in os.walk(workspace, followlinks=False):
         for name in list(directories):
             path = Path(base) / name
             if path.is_symlink() or path.is_junction():
-                links.append(
-                    dict(path=str(path.relative_to(workspace)), target=str(path.resolve()))
-                )
+                links.append(link_record(path))
                 directories.remove(name)
         for name in names:
             path = Path(base) / name
-            if path.is_symlink():
-                links.append(
-                    dict(path=str(path.relative_to(workspace)), target=str(path.resolve()))
-                )
+            if path.is_symlink() or path.is_junction():
+                links.append(link_record(path))
             else:
                 files.append(path.relative_to(workspace))
                 size += path.stat().st_size
@@ -173,7 +188,11 @@ def plan(current: Path, local: Path, references: list[str] | None = None) -> lis
         path = Path(tree["worktree"])
         if NAME.fullmatch(path.name) and path.parent.resolve() == root:
             scans[str(path)] = inventory(path)
-            references.extend(link["target"] for link in scans[str(path)][1])
+            references.extend(
+                value
+                for link in scans[str(path)][1]
+                for value in (link["target"], link["direct_target"])
+            )
     for tree in all_trees:
         path = Path(tree["worktree"])
         if str(path) not in scans:
