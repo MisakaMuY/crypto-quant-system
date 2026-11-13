@@ -123,6 +123,7 @@ def main(argv=None) -> int:
                 json.dumps({"ok": False, "reason": "LIVE_EXECUTION_NOT_IMPLEMENTED_OR_AUTHORIZED"})
             )
             return 1
+        from execution.launch_checks import StorageUnavailable
         from execution.okx_account import credentials_path
         from execution.service import connect_store, run_service
 
@@ -188,6 +189,9 @@ def main(argv=None) -> int:
                     )
                 )
             return 0
+        except StorageUnavailable as error:
+            print(json.dumps(error.report()))
+            return 1
         except Exception as error:
             if args.command == "okx-resume":
                 print(json.dumps(resume_failure(error)))

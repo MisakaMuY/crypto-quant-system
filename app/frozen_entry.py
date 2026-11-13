@@ -61,6 +61,19 @@ def main(argv=None):
         sys.argv = [args[1], *args[2:]]
         runpy.run_module(args[1], run_name="__main__")
         return 0
+    if args[:1] == ["--check-storage"]:
+        if len(args) != 2:
+            raise ValueError("Storage report path required")
+        from execution.launch_checks import StorageUnavailable
+        from execution.service import check_startup_storage
+
+        try:
+            check_startup_storage()
+            report = {"ok": True, "ledger_rows_changed": False, "orders_submitted": 0}
+        except StorageUnavailable as exc:
+            report = exc.report()
+        Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return 0 if report["ok"] else 1
     if args[:1] == ["--verify-install"]:
         if len(args) != 2:
             raise ValueError("Installation report path required")

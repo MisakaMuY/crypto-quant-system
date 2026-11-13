@@ -122,6 +122,7 @@ def test_runtime_ownership_controls_and_kernel_lock_prevent_duplicate_workers(tm
 
 
 def test_service_once_really_scans_and_records_no_order_blockers(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "OKX_LATEST", tmp_path / "okx-demo-session.json")
     scan, client, store = scanner(tmp_path)
     monkeypatch.setattr(
         service,
@@ -141,6 +142,7 @@ def test_service_once_really_scans_and_records_no_order_blockers(tmp_path, monke
 
 
 def test_once_is_observation_only_even_when_the_account_supports_contracts(tmp_path, monkeypatch):
+    monkeypatch.setattr(service, "OKX_LATEST", tmp_path / "okx-demo-session.json")
     scan, client, store = scanner(tmp_path)
     monkeypatch.setattr(
         service,

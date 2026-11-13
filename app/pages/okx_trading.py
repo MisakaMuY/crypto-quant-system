@@ -14,6 +14,7 @@ from app.info import explained
 from app.pages.auto_trading import DEFAULT_HISTORY, AutoTradingPage
 from app.resume_check import start_resume_check
 from exchange.okx import ENV_FILE
+from execution.launch_checks import StorageUnavailable, process_alive
 from execution.okx_account import credentials_path
 from execution.resume_diagnostics import resume_message
 from execution.service import okx_history_path, spawn_okx_service
@@ -25,6 +26,7 @@ class OkxTradingPage(AutoTradingPage):
         self.exchange_mode.addItem("欧易模拟盘 · 交易所模拟资金", "demo")
         self.exchange_mode.addItem("欧易实盘 · 仅查询，自动下单未开放", "live")
         self.account_read = None
+        self._launch_failure = None
         self.venue_label = "欧易模拟盘 · 与本地虚拟盘分开"
         super().__init__(
             DEFAULT_HISTORY.with_name("okx-unconnected.local.sqlite3"),
@@ -274,6 +276,42 @@ class OkxTradingPage(AutoTradingPage):
         self.exchange_mode.setEnabled(
             not active and self._check_process is None and self._resume_process is None
         )
+        self._show_launch_state()
+
+    def _show_launch_state(self):
+        requested = self._launch_requested_ms
+        if requested is not None:
+            snapshot = getattr(self, "_summary_snapshot", {}) or {}
+            if (
+                snapshot.get("pid") == self._service_pid
+                and snapshot.get("started_at_ms", 0) >= requested
+                and snapshot.get("heartbeat_ms", 0) >= requested
+            ):
+                self._launch_requested_ms = None
+            elif process_alive(self._service_pid) is False:
+                self._launch_requested_ms = None
+                self._launch_failure = (
+                    "本次后台启动后已退出，尚未确认运行成功。请检查应用数据目录下的service-logs；"
+                    "页面中的旧记录不代表本次已启动。"
+                )
+            else:
+                self.start_button.setEnabled(False)
+                elapsed = time.time_ns() // 1_000_000 - requested
+                self._launch_notice(
+                    "本次启动超过1分钟仍未确认；保留等待，防止重复启动。旧运行记录不是本次结果。"
+                    if elapsed > 60_000 else "正在等待本次后台确认启动，尚未确认可以开仓。",
+                    "启动待核对" if elapsed > 60_000 else "正在启动",
+                )
+                self.exchange_mode.setEnabled(False)
+                return
+        if self._launch_failure:
+            self._launch_notice(self._launch_failure, "启动未完成")
+
+    def _launch_notice(self, text, title):
+        self.runtime_status.setText(text)
+        if hasattr(self, "overview"):
+            self.overview.state.setText(title)
+            self.overview.reason.setText(text)
 
     def record_resume_result(self, result):
         from execution.runtime_store import RuntimeStore
@@ -322,22 +360,35 @@ class OkxTradingPage(AutoTradingPage):
             self.status.setText("总投入超过所选模拟账户可用资金，请降低金额。")
             return
         self._follow_service = True
-        self._service_pid = spawn_okx_service(
-            self.env_path,
-            Decimal(str(self.amount.value())),
-            self.leverage.value(),
-            universe_mode=self.universe_mode.currentData(),
-            **(
-                {"ignore_simulation_circuit": True}
-                if self.circuit_mode.currentData() is True
-                else {}
-            ),
-        )
+        self._launch_failure = None
+        requested = time.time_ns() // 1_000_000
+        try:
+            self._service_pid = spawn_okx_service(
+                self.env_path,
+                Decimal(str(self.amount.value())),
+                self.leverage.value(),
+                universe_mode=self.universe_mode.currentData(),
+                **(
+                    {"ignore_simulation_circuit": True}
+                    if self.circuit_mode.currentData() is True
+                    else {}
+                ),
+            )
+        except StorageUnavailable as exc:
+            self._launch_failure = f"服务未启动：本机账本或数据目录无法写入。位置：{exc.path}"
+            self._launch_notice(self._launch_failure, "账本无法写入")
+            return
+        except (OSError, RuntimeError, ValueError):
+            self._launch_failure = "服务未启动：后台进程创建失败，请检查应用启动日志。"
+            self._launch_notice(self._launch_failure, "启动失败")
+            return
         self._editing_settings = False
         self.cancel_settings_button.setEnabled(False)
         self.start_button.setEnabled(False)
-        self._launch_requested_ms = time.time_ns() // 1_000_000
-        self.runtime_status.setText("正在启动欧易模拟服务，重新核对账户和风控；尚不能视为已开仓。")
+        self._launch_requested_ms = requested
+        self._launch_notice(
+            "正在启动欧易模拟服务，重新核对账户和风控；尚不能视为已开仓。", "正在启动"
+        )
 
     def resume_service(self):
         if self.exchange_mode.currentData() != "demo" or self._resume_process is not None:

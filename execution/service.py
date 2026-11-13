@@ -151,6 +151,7 @@ def run_service(
     ignore_simulation_circuit=False,
 ) -> dict:
     validate_settings(investment, leverage)
+    check_startup_storage()
     from research.baseline import load_baseline
 
     baseline = load_baseline()
@@ -454,6 +455,7 @@ def spawn_okx_service(
     ignore_simulation_circuit=False,
 ) -> int:
     validate_settings(investment, leverage)
+    check_startup_storage()
     args = [
         sys.executable,
         "-m",
@@ -475,3 +477,9 @@ def spawn_okx_service(
     if SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit).ignore_loss_limits:
         args.extend(["--ignore-simulation-circuit", "true"])
     return spawn_detached(args)
+
+
+def check_startup_storage() -> None:
+    from execution.launch_checks import require_writable_storage
+
+    require_writable_storage(OKX_LATEST.parent, okx_history_path())
