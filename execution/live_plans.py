@@ -3,6 +3,7 @@
 from hashlib import sha256
 from pathlib import Path
 
+from execution.exit_timing import last_exit_at
 from execution.history import AuditEvent
 from execution.live_source import verify_live_archive
 from execution.research_report import failure_reason
@@ -55,14 +56,7 @@ def annotate_analysis(scan, bindings, *, final=False):
 def freeze_candidate(
     scanner, store, row, plugin, parameters, cutoff, investment, leverage, *, venue="LIVE_DEMO"
 ):
-    exits = [
-        e["known_at_ms"]
-        for e in store.history.events()
-        if e["event"] in {"LIVE_POSITION_SETTLED", "LOCAL_PAPER_POSITION_SETTLED"}
-    ]
-    last_exit = max(exits) if exits else None
-    if last_exit is not None and last_exit > cutoff:
-        raise ValueError("Execution state was not available at the decision cutoff")
+    last_exit = last_exit_at(store.history.events(), cutoff)
     history = scanner.history(
         row["instrument"],
         plugin.spec.execution_interval_ms,
