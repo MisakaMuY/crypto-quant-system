@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -45,6 +46,14 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             self.nav.addItem(item)
             page = self._load_page(spec, self.stack.count())
+            from PySide6.QtWidgets import QBoxLayout
+
+            from app.layout_controls import resizable_content
+
+            for pane_layout in page.findChildren(QBoxLayout):
+                resizable_content(pane_layout)
+            if hasattr(page, "content_layout"):
+                resizable_content(page.content_layout)
             self.stack.addWidget(page)
 
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
@@ -55,8 +64,16 @@ class MainWindow(QMainWindow):
         layout = QHBoxLayout(root)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self._build_sidebar())
-        layout.addWidget(self.stack, 1)
+        sidebar = self._build_sidebar()
+        sidebar.setMinimumWidth(160)
+        sidebar.setMaximumWidth(480)
+        self.workspace_split = QSplitter(Qt.Orientation.Horizontal)
+        self.workspace_split.setHandleWidth(8)
+        self.workspace_split.setChildrenCollapsible(False)
+        self.workspace_split.addWidget(sidebar)
+        self.workspace_split.addWidget(self.stack)
+        self.workspace_split.setSizes([232, 1208])
+        layout.addWidget(self.workspace_split)
         self.setCentralWidget(root)
 
         self.mode_label = QLabel(MODE_TEXT)

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -16,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.goal_tree import GoalTree
+from app.roadmap_panel import RoadmapPanel
 from research.master_goal import CATEGORIES, GoalStore
 from research.todos import TodoStore
 
@@ -26,6 +28,7 @@ class TodoPage(QWidget):
         self.store = TodoStore()
         self.goals = GoalStore(self.store.path)
         self.goals.ensure_seed()
+        self.goals.ensure_roadmap()
         self.show_completed = False
         layout = QVBoxLayout(self)
         title = QLabel("项目待办与完成记录")
@@ -38,7 +41,16 @@ class TodoPage(QWidget):
         note.setWordWrap(True)
         layout.addWidget(note)
         self.goal_tree = GoalTree(self.goals)
-        layout.addWidget(self.goal_tree)
+        self.roadmap = RoadmapPanel(self.goals)
+        self.goal_tree.changed_progress.connect(self.reload)
+        self.roadmap.changed.connect(self.reload)
+        self.goal_split = QSplitter(Qt.Orientation.Horizontal)
+        self.goal_split.setChildrenCollapsible(False)
+        self.goal_split.setHandleWidth(8)
+        self.goal_split.addWidget(self.goal_tree)
+        self.goal_split.addWidget(self.roadmap)
+        self.goal_split.setSizes([800, 500])
+        layout.addWidget(self.goal_split, 2)
         self.category = QComboBox()
         self.category.addItem("独立待办（不归入总体目标1）", None)
         for name in CATEGORIES:
@@ -98,6 +110,7 @@ class TodoPage(QWidget):
 
     def reload(self):
         self.goal_tree.reload()
+        self.roadmap.reload()
         members = self.goals.members()
         rows = [r for r in self.store.rows(completed=self.show_completed) if r["id"] not in members]
         self.table.blockSignals(True)

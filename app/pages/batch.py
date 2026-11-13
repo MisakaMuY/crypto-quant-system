@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -65,16 +66,18 @@ class BatchPage(QWidget):
         notice.setObjectName("Notice")
         notice.setWordWrap(True)
 
-        body = QHBoxLayout()
-        body.setSpacing(16)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setHandleWidth(8)
+        body.setChildrenCollapsible(False)
         form_card = self._build_form()
         self.form_scroll = QScrollArea()
         self.form_scroll.setWidgetResizable(True)
-        self.form_scroll.setFixedWidth(450)
+        self.form_scroll.setMinimumWidth(280)
         self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.form_scroll.setWidget(form_card)
-        body.addWidget(self.form_scroll, 0)
-        body.addWidget(self._build_results(), 1)
+        body.addWidget(self.form_scroll)
+        body.addWidget(self._build_results())
+        body.setSizes([450, 900])
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(48, 32, 48, 32)
@@ -83,7 +86,7 @@ class BatchPage(QWidget):
         layout.addWidget(desc)
         layout.addWidget(notice)
         layout.addSpacing(8)
-        layout.addLayout(body, 1)
+        layout.addWidget(body, 1)
         self.reload_batches()
 
     # ---------- 新建批次 ----------

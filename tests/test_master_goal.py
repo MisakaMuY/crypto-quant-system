@@ -26,14 +26,16 @@ def test_goal_tree_group_check_and_reload(qapp, tmp_path):
     store.ensure_seed()
     tree = GoalTree(store)
     root = tree.topLevelItem(0)
-    assert root.childCount() == 5
+    assert root.childCount() == 8
     assert "7/25" in root.text(0)
     group = root.child(0)
     group.setExpanded(True)
     leaf = group.child(4)
     leaf.setCheckState(0, Qt.CheckState.Checked)
+    qapp.processEvents()
     assert "8/25" in tree.topLevelItem(0).text(0)
-    assert GoalTree(GoalStore(store.path)).topLevelItem(0).child(0).isExpanded()
+    reloaded = GoalTree(GoalStore(store.path))
+    assert reloaded.topLevelItem(0).child(0).isExpanded()
 
 
 def test_cli_add_and_complete_preserves_completion_evidence(tmp_path, monkeypatch):

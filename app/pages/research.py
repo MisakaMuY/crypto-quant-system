@@ -78,7 +78,7 @@ class ResearchPage(QWidget):
         self.collect_button.clicked.connect(self.start_collection)
         self.pause_collect_button = QPushButton("暂停收集")
         self.pause_collect_button.clicked.connect(lambda: self.collector.update(enabled=False))
-        self.help_button = QPushButton("请求 Codex 排查问题")
+        self.help_button = QPushButton("请求 DeepSeek 排查问题")
         self.help_button.setToolTip("提交界面、数据或服务异常的排查请求，不直接升级模型。")
         self.help_button.clicked.connect(self.request_help)
         self.upgrade_button = QPushButton("请求 Codex 升级量策（先复盘）")
@@ -107,7 +107,7 @@ class ResearchPage(QWidget):
         requests.addWidget(integrated)
         layout.addLayout(requests)
         self.contact_note = QLabel(
-            "点击按钮会把请求登记到本机队列，由本聊天的定时任务每小时检查。"
+            "点击按钮会把请求登记到本机队列，工程排查交DeepSeek，量策复盘交Codex；启动协作时处理，不设置定时任务。"
             "这不是即时通话；本机文件和任务可用时才能处理。"
             "下面显示真实提交与处理状态，提交不代表已经升级或开启交易。"
         )
@@ -189,8 +189,9 @@ class ResearchPage(QWidget):
     def submit_request(self, reason, category):
         try:
             request = self.collector.request_review(reason, category=category)
+            owner = "DeepSeek" if category == "ENGINEERING_HELP" else "Codex"
             self.request_receipt.setText(
-                f"请求已登记，编号 {request['id']}。等待Codex检查；"
+                f"请求已登记，编号 {request['id']}。等待{owner}检查；"
                 "重复点击同一待处理事项不会产生多个请求。可复制待处理请求发到当前聊天以便立即处理。"
             )
         except (OSError, ValueError, sqlite3.Error):
@@ -233,7 +234,7 @@ class ResearchPage(QWidget):
             + f"待处理请求 {len(state['pending_requests'])} 条。"
             + "旧资料作为背景，不重复计数；普通空仓扫描不凑数量。达到门槛后请求复盘，不自动改模型。"
             + (
-                "已登记本聊天定时检查配置；是否已处理以下方数据库状态为准。"
+                "已有联系配置；工程排查由DeepSeek在启动协作时处理，以下方数据库状态为准。"
                 if (self.collector.folder / "CodexConnection.json").is_file()
                 else "自动联系尚未配置，可复制请求发到当前聊天。"
             )

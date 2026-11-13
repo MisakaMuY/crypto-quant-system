@@ -266,6 +266,11 @@ QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 5px; color
 )
 
 
+STYLESHEET += (
+    "QSplitter::handle {background:#2c394b;} QSplitter::handle:hover {background:#45d6b8;}"
+)
+
+
 def apply_theme(app: QApplication) -> None:
     app.setStyle("Fusion")
     font = QFont("Microsoft YaHei UI", 10)
@@ -275,3 +280,6 @@ def apply_theme(app: QApplication) -> None:
     palette.setColor(QPalette.ColorRole.Link, QColor(COLORS["text"]))
     app.setPalette(palette)
     app.setStyleSheet(STYLESHEET)
+    from app.layout_controls import install_zoom
+
+    install_zoom(app)

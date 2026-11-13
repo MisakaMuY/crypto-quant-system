@@ -1,10 +1,12 @@
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QHeaderView, QTreeWidget, QTreeWidgetItem
 
 from research.master_goal import CATEGORIES
 
 
 class GoalTree(QTreeWidget):
+    changed_progress = Signal()
+
     def __init__(self, store):
         super().__init__()
         self.store = store
@@ -43,7 +45,7 @@ class GoalTree(QTreeWidget):
             count = sum(bool(r["completed_at"]) for r in group)
             parent = QTreeWidgetItem(root, [f"{category}（{count}/{len(group)}）", "", ""])
             parent.setData(0, Qt.ItemDataRole.UserRole, "goal1:" + category)
-            for r in group:
+            for r in sorted(group, key=lambda row: not bool(row["completed_at"])):
                 item = QTreeWidgetItem(
                     parent,
                     [r["title"], "已完成" if r["completed_at"] else r["progress"], r["detail"]],
@@ -65,4 +67,8 @@ class GoalTree(QTreeWidget):
         if key not in self.store.members():
             return
         self.store.complete(key, item.checkState(0) == Qt.CheckState.Checked)
+        QTimer.singleShot(0, self._refresh_after_change)
+
+    def _refresh_after_change(self):
+        self.changed_progress.emit()
         self.reload()

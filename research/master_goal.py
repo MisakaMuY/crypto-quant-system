@@ -14,6 +14,7 @@ CATEGORIES = (
     "界面与工程",
     "后续实时分析与可视化",
 )
+CATEGORIES += ("应用响应与性能", "工程排查 · DeepSeek", "总体收尾")
 # A checkbox records a narrow delivered result, never overall trading success.
 TASKS = [
     (0, "short-history", "修复30/40/60根K线策略请求被拒绝", "PR116；1.0.34实际副本复放通过"),
@@ -90,6 +91,18 @@ class GoalStore(TodoStore):
             self.attach(identity, CATEGORIES[index])
             if identity not in existing and evidence:
                 self.complete_verified(identity, evidence)
+
+    def ensure_roadmap(self):
+        from research.delivery_roadmap import load_plan
+
+        for stage in load_plan()["stages"]:
+            for task in stage["tasks"]:
+                self.add(
+                    task["title"],
+                    "负责人：" + task["owner"] + "。验收：" + task["acceptance"],
+                    identity=task["id"],
+                )
+                self.attach(task["id"], task["category"])
 
     def complete_verified(self, identity, evidence):
         if not evidence.strip():
