@@ -123,6 +123,9 @@ def probe_resume(client, source: Path, *, ignore_simulation_circuit: bool | None
             "original_ledger_modified": False,
             "pause_changed": False,
             "orders_submitted": 0,
+            "quarantined_symbols": sorted(
+                getattr(getattr(engine, "broker", None), "quarantined_symbols", lambda: set())()
+            ),
             "ignore_simulation_circuit": policy.ignore_loss_limits,
             "bill_type_counts": [
                 {"type": t, "sub_type": s, "count": n}

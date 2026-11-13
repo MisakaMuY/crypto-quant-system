@@ -224,10 +224,91 @@ class OkxDemoBroker:
         for event in reversed(self.history.events()):
             if event["event"] not in {"ENTRY_INTENT_RESERVED", "EMERGENCY_CLOSE_RESERVED"}:
                 continue
-            if client_id not in event["order_ids"]:
+            # An exit reservation also references its entry; it must not shadow
+            # that entry's identity or discard its intent/protection evidence.
+            if not event["order_ids"] or client_id != event["order_ids"][-1]:
                 continue
             return event
         raise DemoTransportError("ORDER_NOT_IN_ACCOUNT_JOURNAL")
+
+    def quarantined_symbols(self) -> set[str]:
+        return {
+            e["symbol"]
+            for e in self.history.events()
+            if e["event"] == "UNRESOLVED_REDUCE_ONLY_EXIT_QUARANTINED"
+        }
+
+    def exit_is_quarantined(self, client_id: str) -> bool:
+        """Unknown exit stays unknown, with its entire instrument excluded."""
+        return any(
+            e["event"] == "UNRESOLVED_REDUCE_ONLY_EXIT_QUARANTINED"
+            and e["order_ids"][-1:] == [client_id]
+            for e in self.history.events()
+        )
+
+    def confirmed_stop_settlement(self, client_id: str) -> dict | None:
+        from execution.stop_reconciliation import verified_stop_settlement
+
+        try:
+            self._configuration()
+            event = self.history.find_event("intent:" + client_id)
+            if not event or event["event"] != "ENTRY_INTENT_RESERVED":
+                return None
+            intent = json.loads(event["evidence_json"])["intent"]
+            proofs = [
+                e
+                for e in self.history.events()
+                if e["event"] == "EXCHANGE_STOP_CONFIRMED" and e["order_ids"][:1] == [client_id]
+            ]
+            if len(proofs) != 1:
+                return None
+            confirmed = json.loads(proofs[0]["evidence_json"])["order_observation"]
+            stop_id = confirmed["stop_order_id"]
+            instrument = intent["symbol"].replace("/USDT:USDT", "-USDT-SWAP")
+            entry = self._rows(
+                self._read(
+                    self.client.privateGetTradeOrder, {"instId": instrument, "clOrdId": client_id}
+                )
+            )
+            stop = self._rows(self._read(self.client.privateGetTradeOrderAlgo, {"algoId": stop_id}))
+            if len(entry) != 1 or len(stop) != 1 or stop[0].get("state") != "effective":
+                return None
+            if _decimal(confirmed["filled"], positive=True) != _decimal(
+                entry[0].get("accFillSz"), positive=True
+            ):
+                return None
+            closing = self._rows(
+                self._read(
+                    self.client.privateGetTradeOrder,
+                    {"instId": instrument, "ordId": stop[0]["ordId"]},
+                )
+            )
+            if len(closing) != 1:
+                return None
+            rows = self._rows(
+                self._read(
+                    self.client.privateGetAccountPositionsHistory,
+                    {"instType": "SWAP", "instId": instrument, "limit": "100"},
+                )
+            )
+            proof = verified_stop_settlement(
+                intent,
+                event["known_at_ms"],
+                stop_id,
+                entry[0],
+                stop[0],
+                closing[0],
+                rows,
+                self.clock(),
+            )
+            if proof is None or stop[0].get("algoClOrdId") != self.stop_client_id(client_id):
+                return None
+            position = self.observe_position(intent["symbol"])
+            if not position.complete or position.quantity != 0:
+                return None
+            return proof
+        except Exception:
+            return None
 
     def _reserve_write(self, client_id, operation, symbol):
         """Durable once-only transport attempt, including crashes before send."""
@@ -268,6 +349,8 @@ class OkxDemoBroker:
             raise DemoTransportError("QUANTITY_PRECISION_MISMATCH")
 
     def submit_protected_entry(self, intent: EntryIntent, quantity: Decimal) -> OrderObservation:
+        if intent.symbol in self.quarantined_symbols():
+            raise DemoTransportError("UNRESOLVED_EXIT_SYMBOL_QUARANTINED")
         if intent.risk.execution_venue != "OKX_DEMO":
             raise DemoTransportError("PAPER_REQUEST_CANNOT_REACH_OKX")
         self._check_transport()

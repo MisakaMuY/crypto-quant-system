@@ -538,8 +538,12 @@ class AutoTradingPage(QWidget):
             self.stop_button.setEnabled(active)
             for control in self.setting_controls():
                 control.setEnabled(control is not self.allocation_mode or control.count() > 1)
+            runtime_version = (snapshot.get("runtime_baseline") or {}).get(
+                "version", "旧记录未标明"
+            )
             self.running_settings.setText(
-                f"后台实际设置：总投入 {snapshot.get('investment', '未知')} USDT；"
+                f"后台实际设置：版本 {runtime_version}；"
+                f"总投入 {snapshot.get('investment', '未知')} USDT；"
                 f"杠杆 {snapshot.get('leverage', '未知')} 倍；"
                 f"最多 {snapshot.get('max_positions', 1)} 仓；"
                 + (

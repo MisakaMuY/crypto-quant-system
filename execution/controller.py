@@ -316,6 +316,33 @@ class DemoController:
                     if exit_signal is True
                     else None
                 )
+                if reason == "STOP_NOT_VERIFIED":
+                    # The exchange stop may have filled between the position
+                    # read and pending-algo read. Re-read before creating an
+                    # unnecessary reduce-only close for an already flat symbol.
+                    current = self.broker.observe_position(data["symbol"])
+                    checked_at = self.clock()
+                    if (
+                        current.complete is not True
+                        or current.quantity is None
+                        or not 0 <= checked_at - current.known_at_ms <= 10_000
+                    ):
+                        raise ValueError("Position changed during stop reconciliation")
+                    if current.quantity == 0:
+                        self._record(
+                            token,
+                            "POSITION_ENDED_OBSERVED",
+                            checked_at,
+                            "HALTED",
+                            "STOP_FILL_RECONCILIATION_REQUIRED",
+                            "FLAT",
+                            order_ids=(client_id,),
+                            evidence={"position_observation": current},
+                            identity=data,
+                        )
+                        return "HALTED"
+                    if current.quantity != position.quantity or current.side != position.side:
+                        raise ValueError("Position changed during stop reconciliation")
                 if reason is None:
                     self._record(
                         token,
@@ -383,6 +410,8 @@ class DemoController:
             return self._submit(intent, now_ms)
 
     def _submit(self, intent: EntryIntent, now_ms: int) -> str:
+        if intent.symbol in getattr(self.broker, "quarantined_symbols", lambda: set())():
+            return "UNRESOLVED_EXIT_SYMBOL_QUARANTINED"
         if intent.risk.execution_venue != getattr(self.broker, "execution_venue", "OKX_DEMO"):
             return "EXECUTION_VENUE_MISMATCH"
         if self.broker.demo_verified is not True:

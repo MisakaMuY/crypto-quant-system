@@ -151,6 +151,9 @@ def run_service(
     ignore_simulation_circuit=False,
 ) -> dict:
     validate_settings(investment, leverage)
+    from research.baseline import load_baseline
+
+    baseline = load_baseline()
     from risk.simulation_circuit import SimulationCircuitPolicy
 
     policy = SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit)
@@ -167,6 +170,16 @@ def run_service(
     with exclusive_file(store.path.with_suffix(".service.lock")):
         payload = {
             "kind": "DEMO_RUNTIME_V1",
+            "runtime_baseline": {
+                "id": baseline["baseline_id"],
+                "version": baseline["version"],
+                "research_generation": baseline["research_generation"],
+                "execution_sources": {
+                    source["path"]: source["sha256"]
+                    for source in baseline["sources"]
+                    if source["path"].startswith("execution/")
+                },
+            },
             "pid": os.getpid(),
             "started_at_ms": now(),
             "heartbeat_ms": now(),
@@ -188,6 +201,9 @@ def run_service(
 
         def publish(progress=None):
             payload["heartbeat_ms"] = now()
+            payload["quarantined_symbols"] = sorted(
+                getattr(getattr(engine, "broker", None), "quarantined_symbols", lambda: set())()
+            )
             payload["positions"] = journal_positions(store.history)
             payload["max_positions"] = 1
             if progress is not None:
