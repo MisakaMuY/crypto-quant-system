@@ -12,6 +12,7 @@ from typing import Protocol
 from uuid import uuid4
 
 from execution.history import AuditEvent, DemoHistory
+from execution.transport_diagnostics import failure_category
 from risk.pretrade import PretradeRequest, assess_pretrade
 from validation_core.contracts import canonical, digest
 
@@ -184,49 +185,98 @@ class DemoController:
         if self.broker.demo_verified is not True:
             return "DEMO_NOT_VERIFIED"
         prior_state = self.history.snapshot()[0]
-        token = uuid4().hex
-        self._record(
-            token, "RECONCILE_REQUESTED", now_ms, "RECONCILE", "READ_ACCOUNT_FIRST", "UNKNOWN"
+        events = self.history.events() if prior_state not in {"DISABLED", "READY", "HALTED"} else []
+        indices = [i for i, e in enumerate(events) if e["event"] == "ENTRY_INTENT_RESERVED"]
+        tracked = (
+            list(
+                dict.fromkeys(
+                    oid
+                    for e in events[indices[-1] :]
+                    if e["event"] in {"ENTRY_INTENT_RESERVED", "EMERGENCY_CLOSE_RESERVED"}
+                    for oid in e["order_ids"]
+                )
+            )
+            if indices
+            else []
         )
+        # Keep periodic audit evidence without inserting an identical request pair
+        # every service tick. Reads still run on every call, including after restart.
+        token = "reconcile:" + digest({"tracked": tracked, "bucket": now_ms // 300_000})
+        if self.history.find_event(token) is None:
+            self._record(
+                token, "RECONCILE_REQUESTED", now_ms, "RECONCILE", "READ_ACCOUNT_FIRST", "UNKNOWN"
+            )
+        orders, terminal = [], True
+        for client_id in tracked:
+            try:
+                order = self.broker.reconcile_order(client_id)
+                known_terminal = (
+                    order.known is True
+                    and order.status in {"FILLED", "CANCELLED", "REJECTED", "NOT_SUBMITTED"}
+                    and order.remaining == 0
+                )
+                orders.append({"client_id": client_id, "observation": order})
+                terminal = terminal and known_terminal
+            except Exception as error:
+                terminal = False
+                orders.append({"client_id": client_id, "failure_category": failure_category(error)})
         try:
-            # Resolve tracked submissions before trusting a flat account: a
-            # timed-out request might otherwise still arrive after the read.
-            if prior_state not in {"DISABLED", "READY", "HALTED"}:
-                events = self.history.events()
-                indices = [i for i, e in enumerate(events) if e["event"] == "ENTRY_INTENT_RESERVED"]
-                if indices:
-                    tracked = [
-                        oid
-                        for e in events[indices[-1] :]
-                        if e["event"] in {"ENTRY_INTENT_RESERVED", "EMERGENCY_CLOSE_RESERVED"}
-                        for oid in e["order_ids"]
-                    ]
-                    for client_id in dict.fromkeys(tracked):
-                        order = self.broker.reconcile_order(client_id)
-                        if (
-                            order.known is not True
-                            or order.status
-                            not in {"FILLED", "CANCELLED", "REJECTED", "NOT_SUBMITTED"}
-                            or order.remaining != 0
-                        ):
-                            raise ValueError("Tracked order is not terminal")
+            # Account reads remain useful diagnostics when a tracked request is
+            # unresolved. They must NEVER override the separate terminal check.
             observation = self.broker.reconcile_account()
             now_ms = self.clock()
-            valid = observation.complete is True and 0 <= now_ms - observation.known_at_ms <= 10_000
-            valid = valid and type(observation.known_at_ms) is int
-        except Exception:
+            valid = (
+                observation.complete is True
+                and type(observation.known_at_ms) is int
+                and 0 <= now_ms - observation.known_at_ms <= 10_000
+            )
+            account_failure = None
+        except Exception as error:
             now_ms = self.clock()
             valid = False
             observation = None
-        flat = valid and observation.positions_open is False and observation.orders_open is False
+            account_failure = failure_category(error)
+        flat = (
+            terminal
+            and valid
+            and observation.positions_open is False
+            and observation.orders_open is False
+        )
+        target = "READY" if flat else "HALTED_WITH_EXPOSURE"
+        reason = (
+            "CONFIRMED_FLAT"
+            if flat
+            else ("TRACKED_ORDER_UNRESOLVED" if not terminal else "ACCOUNT_UNKNOWN_OR_EXPOSED")
+        )
+        signature = {
+            "request": token,
+            "orders": orders,
+            "account_fresh": valid,
+            "account_complete": observation.complete if observation else None,
+            "positions_open": observation.positions_open if observation else None,
+            "orders_open": observation.orders_open if observation else None,
+            "account_failure": account_failure,
+            "target": target,
+        }
+        result_id = "reconcile-result:" + digest(signature)
+        previous = self.history.find_event(result_id)
+        if previous and self.history.snapshot()[0] == target:
+            return target
+        if previous:
+            result_id += ":" + uuid4().hex
         self._record(
-            token + ":result",
+            result_id,
             "RECONCILE_RESULT",
             now_ms,
-            "READY" if flat else "HALTED_WITH_EXPOSURE",
-            "CONFIRMED_FLAT" if flat else "ACCOUNT_UNKNOWN_OR_EXPOSED",
+            target,
+            reason,
             "FLAT" if flat else "UNKNOWN",
-            evidence={"account_observation": observation},
+            evidence={
+                "account_observation": observation,
+                "tracked_orders": orders,
+                "tracked_terminal": terminal,
+                "account_failure": account_failure,
+            },
         )
         return self.history.snapshot()[0]
 

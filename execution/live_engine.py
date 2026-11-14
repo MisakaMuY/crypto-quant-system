@@ -171,12 +171,14 @@ class LiveDemoEngine:
             raise ValueError("Trusted risk permit missing or stale")
         return intent.risk
 
-    def record(self, event, reason, *, symbol=None, evidence=None):
+    def record(self, event, reason, *, symbol=None, evidence=None, event_id=None):
         with self.controller._exclusive():
+            if event_id is not None and self.store.history.find_event(event_id):
+                return
             state, _ = self.store.history.snapshot()
             self.store.history.append(
                 AuditEvent(
-                    uuid4().hex,
+                    event_id or uuid4().hex,
                     state,
                     event,
                     self.clock(),
@@ -800,6 +802,14 @@ class LiveDemoEngine:
                         reason,
                         symbol=data["symbol"],
                         evidence={"plan_hash": data["plan_hash"]},
+                        event_id="strategy-exit:"
+                        + digest(
+                            {
+                                "entry": data["client_id"],
+                                "plan": data["plan_hash"],
+                                "reason": reason,
+                            }
+                        ),
                     )
             except Exception:
                 # Unknown strategy exit data cannot erase the exchange stop or
