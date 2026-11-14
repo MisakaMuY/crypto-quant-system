@@ -44,3 +44,22 @@ def test_delivery_requires_existing_task_and_nonempty_evidence(tmp_path, monkeyp
         main(["deliver", "--id", "missing", "--evidence", "receipt"])
     with pytest.raises(SystemExit):
         main(["deliver", "--id", "missing"])
+
+
+def test_standalone_delivery_does_not_expand_overall_goal(tmp_path, monkeypatch):
+    import research.todos
+
+    path = tmp_path / "todos.sqlite3"
+    monkeypatch.setattr(research.todos, "DEFAULT_PATH", path)
+    store = GoalStore(path)
+    store.ensure_seed()
+    before = store.members()
+    assert main(["add", "--id", "subtask", "--title", "具体子交付", "--standalone"]) == 0
+    assert main(["deliver", "--id", "subtask", "--evidence", "具体证据"]) == 0
+    assert store.members() == before
+    row = next(r for r in store.rows() if r["id"] == "subtask")
+    assert row["progress"] == "已交付待确认" and row["completed_at"] is None
+    with pytest.raises(SystemExit):
+        main(["add", "--id", "invalid", "--title", "不明确"])
+    with pytest.raises(SystemExit):
+        main(["add", "--title", "冲突", "--standalone", "--category", "欧易模拟交易"])

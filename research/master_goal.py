@@ -160,15 +160,17 @@ def main(argv=None):
     parser.add_argument("--title")
     parser.add_argument("--detail", default="")
     parser.add_argument("--category", choices=CATEGORIES)
+    parser.add_argument("--standalone", action="store_true", help="独立子交付，不改变总体目标分母")
     parser.add_argument("--evidence")
     args = parser.parse_args(argv)
     store = GoalStore(DEFAULT_PATH)
     store.ensure_seed()
     if args.action == "add":
-        if not args.title or not args.category:
-            parser.error("add requires title and category")
+        if not args.title or bool(args.category) == args.standalone:
+            parser.error("add requires title and exactly one of category or standalone")
         identity = store.add(args.title, args.detail, identity=args.id)
-        store.attach(identity, args.category)
+        if args.category:
+            store.attach(identity, args.category)
         print(json.dumps({"ok": True, "id": identity}))
     elif args.action in {"complete", "deliver"}:
         if not args.id or not args.evidence:
