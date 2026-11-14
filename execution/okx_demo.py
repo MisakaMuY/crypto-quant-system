@@ -202,6 +202,66 @@ class OkxDemoBroker:
             self.client = prior
             return False
 
+    def _record_entry_ack(self, intent, response):
+        """Keep a bound locator only; an acknowledgement proves neither fill nor stop."""
+        if not isinstance(response, dict):
+            return
+        order_id = response.get("id")
+        if (
+            not isinstance(order_id, str)
+            or re.fullmatch(r"[0-9]{1,32}", order_id) is None
+            or response.get("clientOrderId") != intent.client_id
+            or response.get("symbol") != intent.symbol
+        ):
+            return
+        try:
+            state = self.history.snapshot()[0]
+            self.history.append(
+                AuditEvent(
+                    "entry-ack:" + intent.client_id,
+                    state,
+                    "ENTRY_ACK_LOCATOR_RECORDED",
+                    self.clock(),
+                    state,
+                    "ACK_REQUIRES_INDEPENDENT_ORDER_AND_STOP_READS",
+                    "UNKNOWN",
+                    (intent.client_id,),
+                    intent.symbol,
+                    evidence_json=json.dumps(
+                        {
+                            "exchange_order_id": order_id,
+                            "locator_only": True,
+                            "fill_confirmed": False,
+                            "protection_confirmed": False,
+                        }
+                    ),
+                )
+            )
+        except Exception:
+            # The create already happened. Failure to save a locator cannot retry it.
+            self._record_failure(intent.client_id, "ACK_PERSISTENCE", "LOCAL_PROTOCOL_FAILURE")
+
+    def _entry_order_locator(self, client_id, event):
+        if event["event"] != "ENTRY_INTENT_RESERVED":
+            return None
+        ack = self.history.find_event("entry-ack:" + client_id)
+        if (
+            not ack
+            or ack["event"] != "ENTRY_ACK_LOCATOR_RECORDED"
+            or ack["symbol"] != event["symbol"]
+            or ack["order_ids"] != [client_id]
+        ):
+            return None
+        evidence = json.loads(ack["evidence_json"])
+        order_id = evidence.get("exchange_order_id")
+        if (
+            evidence.get("locator_only") is True
+            and isinstance(order_id, str)
+            and re.fullmatch(r"[0-9]{1,32}", order_id) is not None
+        ):
+            return order_id
+        return None
+
     @staticmethod
     def _call(method, *args):
         # ccxt 4.5.91 decimal_to_precision changes the calling thread's rounding
@@ -551,9 +611,8 @@ class OkxDemoBroker:
         self._check_transport()
         self._reserve_write(intent.client_id, "CREATE_ENTRY", intent.symbol)
         try:
-            # Acknowledgement deliberately ignored. Never retry a create, even if
-            # the transport fails before an acknowledgement reaches this process.
-            self._call(
+            # Never retry a create, even when no acknowledgement reaches us.
+            acknowledgement = self._call(
                 self.client.create_order,
                 intent.symbol,
                 "limit",
@@ -562,8 +621,10 @@ class OkxDemoBroker:
                 str(actual.entry_limit),
                 params,
             )
-        except Exception:
+        except Exception as error:
+            self._record_failure(intent.client_id, "ENTRY_SUBMISSION", failure_category(error))
             raise DemoTransportError("ORDER_SUBMISSION_UNKNOWN_QUERY_CLIENT_ID") from None
+        self._record_entry_ack(intent, acknowledgement)
         return self.reconcile_order(intent.client_id)
 
     def _leverage_matches(self, response, instrument, leverage):
@@ -602,16 +663,23 @@ class OkxDemoBroker:
             phase = "INSTRUMENT_READ"
             market = self._market(event["symbol"])
             phase = "ORDER_READ"
+            order_id = self._entry_order_locator(client_id, event)
+            locator = {"ordId": order_id} if order_id else {"clOrdId": client_id}
             rows = self._rows(
                 self._read(
                     self.client.privateGetTradeOrder,
-                    {"instId": market["id"], "clOrdId": client_id},
+                    {"instId": market["id"], **locator},
                 )
             )
             if len(rows) != 1:
                 raise DemoTransportError("ORDER_NOT_FOUND_IS_NOT_A_REJECTION")
             order = rows[0]
-            if order.get("clOrdId") != client_id or order.get("instId") != market["id"]:
+            if (
+                order.get("clOrdId") != client_id
+                or order.get("instId") != market["id"]
+                or order_id is not None
+                and order.get("ordId") != order_id
+            ):
                 raise DemoTransportError("ORDER_IDENTITY_MISMATCH")
             size = _decimal(order.get("sz"), positive=True)
             filled = _decimal(order.get("accFillSz"))
