@@ -3,7 +3,9 @@
 import json
 import sys
 import time
+from collections import deque
 from pathlib import Path
+from statistics import median
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout
@@ -68,7 +70,7 @@ class ConnectionIndicator(QFrame):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 12, 0, 0)
-        self.title = QLabel("欧易连接 · 未检测")
+        self.title = QLabel("接口响应 · 未检测")
         self.bars = QLabel("▁ ▃ ▅ ▇")
         self.bars.setStyleSheet(f"color: {NEUTRAL}; font-size: 22px;")
         self.detail = QLabel("公开接口 · 非交易信号")
@@ -83,6 +85,7 @@ class ConnectionIndicator(QFrame):
         self.timer.start(15_000)
         self.last_success = None
         self.last_attempt = None
+        self.samples = deque(maxlen=5)
 
     def refresh_visible(self):
         if self.isVisible() and QApplication.platformName() != "offscreen":
@@ -91,7 +94,7 @@ class ConnectionIndicator(QFrame):
     def refresh(self):
         self.observer.start(["okx-network"])
         if self.last_success and time.time() - self.last_success > 30:
-            self.title.setText("欧易连接 · 状态已过期")
+            self.title.setText("接口响应 · 状态已过期")
             self.bars.setStyleSheet(f"color: {NEUTRAL}; font-size: 22px;")
 
     def update_report(self, report):
@@ -102,9 +105,11 @@ class ConnectionIndicator(QFrame):
             and type(report.get("latency_ms")) is int
             and report["latency_ms"] >= 0
         )
+        self.samples.append(report["latency_ms"] if valid else None)
+        failures = sum(value is None for value in self.samples)
         if valid:
             self.last_success = time.time()
-            ms = report["latency_ms"]
+            ms = int(median(value for value in self.samples if value is not None))
             bars, state, tint = (
                 (4, "顺畅", POSITIVE)
                 if ms <= 500
@@ -114,15 +119,20 @@ class ConnectionIndicator(QFrame):
                     else ((2, "较慢", "#f1c078") if ms <= 2500 else (1, "缓慢", "#f1c078"))
                 )
             )
-            self.title.setText(f"欧易连接 · {state}")
+            self.title.setText(f"接口响应 · {state}")
             self.bars.setText(" ".join(("▁", "▃", "▅", "▇")[:bars]))
-            self.detail.setText(f"{ms} ms · {time.strftime('%H:%M:%S')}\n公开接口 · 非交易信号")
+            self.detail.setText(
+                f"近{len(self.samples)}次中位 {ms} ms\n"
+                f"失败 {failures}/{len(self.samples)} · {time.strftime('%H:%M:%S')}"
+            )
         else:
             tint = NEGATIVE
-            self.title.setText("欧易连接 · 查询失败")
+            self.title.setText("接口响应 · 查询失败")
             self.bars.setText("— — — —")
             self.detail.setText(f"{time.strftime('%H:%M:%S')} · 正在重试\n账户连接需单独核验")
         self.bars.setStyleSheet(f"color: {tint}; font-size: 22px;")
         self.setToolTip(
-            "欧易公开接口请求耗时（含代理/TLS），每15秒检查。格数为延迟分档，非Wi-Fi信号或下单许可。"
+            "每15秒测量公开接口：先建立连接，再测同连接请求，显示近5次成功值中位数和失败次数。"
+            f"本次首次连接耗时 {report.get('cold_latency_ms', '未知')} ms。"
+            "非下载带宽、Wi-Fi信号或下单许可。"
         )

@@ -244,11 +244,15 @@ def network_report(*, factory=None):
         if any(getattr(client, key, None) for key in ("apiKey", "secret", "password")):
             raise ValueError("Public connection must have no credentials")
         client.timeout = 3000
-        started = time.monotonic_ns()
-        rows = read_rows(client.publicGetPublicTime)
-        elapsed = (time.monotonic_ns() - started) // 1_000_000
-        if len(rows) != 1 or int(rows[0]["ts"]) <= 0:
-            raise ValueError("Unknown server time")
+        measurements = []
+        for _ in range(2):
+            started = time.monotonic_ns()
+            rows = read_rows(client.publicGetPublicTime)
+            measurements.append((time.monotonic_ns() - started) // 1_000_000)
+            if len(rows) != 1 or int(rows[0]["ts"]) <= 0:
+                raise ValueError("Unknown server time")
+        elapsed = measurements[1]
+        report["cold_latency_ms"] = measurements[0]
         report.update(connected=True, latency_ms=elapsed)
     except Exception:
         report["reason"] = "PUBLIC_CONNECTION_FAILED"

@@ -86,8 +86,14 @@ class OkxTradingPage(AutoTradingPage):
         )
         self.live_positions.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.live_positions.setMaximumHeight(190)
+        self.live_positions.hide()
+        self.live_empty = QLabel("读取账户后显示实时持仓。")
+        self.live_empty.setWordWrap(True)
         self.content_layout.insertWidget(
             self.content_layout.indexOf(self.live_stamp) + 1, self.live_positions
+        )
+        self.content_layout.insertWidget(
+            self.content_layout.indexOf(self.live_positions) + 1, self.live_empty
         )
         self._view_observer = ReadObserver(self)
         self._view_observer.received.connect(self._receive_live_view)
@@ -159,6 +165,11 @@ class OkxTradingPage(AutoTradingPage):
         )
         paint_label(self.overview.values[1], None if stale else report.get("unrealized_pnl_usdt"))
         self.live_positions.setRowCount(len(report["positions"]))
+        self.live_positions.setVisible(bool(report["positions"]))
+        self.live_empty.setVisible(not report["positions"])
+        self.live_empty.setText(
+            "最后记录无USDT永续持仓；当前状态待刷新。" if stale else "当前无USDT永续持仓。"
+        )
         for row, position in enumerate(report["positions"]):
             values = (
                 position["instrument"],
@@ -224,6 +235,9 @@ class OkxTradingPage(AutoTradingPage):
         self._live_view = None
         self._view_error = False
         self.live_positions.setRowCount(0)
+        self.live_positions.hide()
+        self.live_empty.setText("读取所选账户后显示实时持仓。")
+        self.live_empty.show()
         self.live_stamp.setText("账户模式已切换，重新读取账户后自动刷新。")
         self.acceptance_label.setText("工程验收：仅显示所选欧易模拟账户的独立验收记录。")
         self.account_exposure_label.setText("交易所账户持仓/挂单：切换模式后需重新读取。")

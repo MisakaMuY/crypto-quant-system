@@ -192,7 +192,41 @@ def test_alive_service_with_halted_controller_is_not_shown_as_trading_normally(q
     overview = TradeOverview()
     overview.update_view(
         {"controller_state": "HALTED_WITH_EXPOSURE"},
-        active=True, balance="未读取", pnl="未读取", resume="",
+        active=True,
+        balance="未读取",
+        pnl="未读取",
+        resume="",
     )
     assert "异常" in overview.state.text()
     assert "不能继续开仓" in overview.reason.text()
+
+
+def test_unread_and_confirmed_flat_views_do_not_reserve_an_empty_table(qapp, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.pages.okx_trading.okx_history_path", lambda: None)
+    page = OkxTradingPage(env_path=tmp_path / "missing.env")
+    assert page.live_positions.isHidden() and not page.live_empty.isHidden()
+    page._receive_live_view(
+        {
+            "kind": "OKX_DISPLAY_ONLY_V1",
+            "mode": "demo",
+            "connected": True,
+            "trade_authorization": False,
+            "observed_at_ms": time.time_ns() // 1_000_000,
+            "equity_usdt": "100",
+            "available_usdt": "100",
+            "positions": [],
+        }
+    )
+    assert page.live_positions.isHidden() and "当前无" in page.live_empty.text()
+    page._receive_live_view({"connected": False})
+    assert "最后记录" in page.live_empty.text()
+
+
+def test_indicator_summarizes_warm_samples_separately_from_cold_connect(qapp):
+    indicator = ConnectionIndicator()
+    for ms in [300, 500, 400]:
+        indicator.update_report(
+            {"kind": "OKX_NETWORK_V1", "connected": True, "latency_ms": ms, "cold_latency_ms": 2200}
+        )
+    assert "400 ms" in indicator.detail.text() and "0/3" in indicator.detail.text()
+    assert "2200" in indicator.toolTip() and "接口响应" in indicator.title.text()
