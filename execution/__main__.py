@@ -70,8 +70,13 @@ def main(argv=None) -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch", type=Path)
     parser.add_argument("--entry-client-id")
+    parser.add_argument("--activate-after-check", action="store_true")
     parser.add_argument("--apply", action="store_true", help="Explicit bounded owned-exit recovery")
     args = parser.parse_args(argv)
+    if args.activate_after_check and (
+        args.command != "okx-run" or args.mode != "demo" or args.once
+    ):
+        parser.error("Explicit start activation is only for the ordinary demo service")
     if args.apply and args.command != "okx-recover-owned-exit":
         parser.error("--apply is only for bounded owned demo exit recovery")
     if args.command == "okx-recover-owned-exit":
@@ -194,6 +199,7 @@ def main(argv=None) -> int:
                     args.leverage,
                     once=args.once,
                     universe_mode=args.universe_mode,
+                    **({"activate_after_check": True} if args.activate_after_check else {}),
                     **(
                         {"ignore_simulation_circuit": True}
                         if args.ignore_simulation_circuit == "true"

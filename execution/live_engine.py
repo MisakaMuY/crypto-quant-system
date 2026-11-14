@@ -354,7 +354,7 @@ class LiveDemoEngine:
             completed_trades=audit.completed,
         )
 
-    def manual_resume(self, note):
+    def manual_resume(self, note, *, clear_circuit=True):
         with self.controller._exclusive():
             self._settle_confirmed_stop_locked()
             events = self.store.history.events()
@@ -403,16 +403,18 @@ class LiveDemoEngine:
             if self.simulation_policy.ignore_loss_limits:
                 if account_state.daily_loss_fraction is None:
                     raise ValueError("Fresh verified daily baseline required")
-            else:
+            elif clear_circuit:
                 self.circuit.manual_resume(
                     self.clock(), confirmed_flat=True, data_complete=True, note=note
                 )
+            elif account_state.daily_loss_fraction is None or account_state.latched:
+                raise ValueError("Circuit remains latched; manual recovery required")
             state, _ = self.store.history.snapshot()
             self.store.history.append(
                 AuditEvent(
                     uuid4().hex,
                     state,
-                    "MANUAL_DEMO_RESUME",
+                    "MANUAL_DEMO_RESUME" if clear_circuit else "EXPLICIT_START_RECHECKED",
                     self.clock(),
                     "READY",
                     "ACCOUNT_AND_COSTS_RECHECKED",

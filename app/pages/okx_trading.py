@@ -512,6 +512,7 @@ class OkxTradingPage(AutoTradingPage):
                 Decimal(str(self.amount.value())),
                 self.leverage.value(),
                 universe_mode=self.universe_mode.currentData(),
+                activate_after_check=True,
                 **(
                     {"ignore_simulation_circuit": True}
                     if self.circuit_mode.currentData() is True

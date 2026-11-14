@@ -149,7 +149,10 @@ def run_service(
     once=False,
     universe_mode="NORMAL",
     ignore_simulation_circuit=False,
+    activate_after_check=False,
 ) -> dict:
+    if type(activate_after_check) is not bool:
+        raise ValueError("Explicit activation boolean required")
     validate_settings(investment, leverage)
     check_startup_storage()
     from research.baseline import load_baseline
@@ -194,7 +197,7 @@ def run_service(
             "blockers": [],
             "ignore_simulation_circuit": policy.ignore_loss_limits,
         }
-        store.begin(owner, payload)
+        activation_revision = store.begin(owner, payload, paused=activate_after_check)
         from execution.simulation_policy import record_policy
 
         record_policy(store, policy, now())
@@ -251,6 +254,12 @@ def run_service(
                             {"ignore_simulation_circuit": True} if policy.ignore_loss_limits else {}
                         ),
                     )
+                    if activate_after_check:
+                        from execution.start_activation import checked_start_activation
+
+                        payload["start_check"] = checked_start_activation(
+                            engine, store, owner, activation_revision
+                        )
                 payload["execution_enabled"] = engine is not None
                 if engine is not None and store.history.snapshot()[0] in {
                     "OPEN",
@@ -454,7 +463,10 @@ def spawn_okx_service(
     *,
     universe_mode="NORMAL",
     ignore_simulation_circuit=False,
+    activate_after_check=False,
 ) -> int:
+    if type(activate_after_check) is not bool:
+        raise ValueError("Explicit activation boolean required")
     validate_settings(investment, leverage)
     check_startup_storage()
     args = [
@@ -475,6 +487,8 @@ def spawn_okx_service(
     ]
     from risk.simulation_circuit import SimulationCircuitPolicy
 
+    if activate_after_check:
+        args.append("--activate-after-check")
     if SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit).ignore_loss_limits:
         args.extend(["--ignore-simulation-circuit", "true"])
     return spawn_detached(args)

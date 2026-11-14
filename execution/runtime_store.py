@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from execution.history import DemoHistory
 from validation_core.contracts import canonical
@@ -54,13 +55,43 @@ class RuntimeStore:
                 "(key TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
 
-    def begin(self, owner: str, payload: dict):
+    def begin(self, owner: str, payload: dict, *, paused=False):
+        if type(paused) is not bool:
+            raise ValueError("Explicit pause boolean required")
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
             db.execute(
-                "INSERT INTO service VALUES (1,?,?,0,0) ON CONFLICT(id) DO UPDATE SET "
+                "INSERT INTO service VALUES (1,?,?,?,0) ON CONFLICT(id) DO UPDATE SET "
                 "owner=excluded.owner,payload=excluded.payload,pause=1,stop=0",
-                (owner, canonical(payload)),
+                (owner, canonical(payload), int(paused)),
             )
+            return self._control_revision(db)
+
+    @staticmethod
+    def _control_revision(db):
+        revision = uuid4().hex
+        db.execute(
+            "INSERT INTO public_cache VALUES ('control-revision',?) ON CONFLICT(key) "
+            "DO UPDATE SET payload=excluded.payload",
+            (canonical(revision),),
+        )
+        return revision
+
+    def activate_started_owner(self, owner, revision):
+        """Only the checked explicit start may consume its unchanged pause state."""
+        if not isinstance(revision, str):
+            return False
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            result = db.execute(
+                "UPDATE service SET pause=0 WHERE id=1 AND owner=? AND pause=1 AND stop=0 "
+                "AND EXISTS (SELECT 1 FROM public_cache WHERE key='control-revision' "
+                "AND payload=?)",
+                (owner, canonical(revision)),
+            )
+            if result.rowcount != 1:
+                return False
+            self._control_revision(db)
+            return True
 
     def publish(self, owner: str, payload: dict):
         with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
@@ -94,6 +125,8 @@ class RuntimeStore:
                 db.execute("UPDATE service SET pause=? WHERE id=1", (int(pause),))
             if stop:
                 db.execute("UPDATE service SET pause=1,stop=1 WHERE id=1")
+            if pause is not None or stop:
+                self._control_revision(db)
 
     def cached(self, key: str) -> dict | None:
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
