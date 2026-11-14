@@ -14,6 +14,8 @@ def verified_stop_settlement(
     closing: dict,
     rows: list[dict],
     now: int,
+    *,
+    fills: list[dict] | None = None,
 ) -> dict | None:
     """Return evidence only for the entire original position, never an absent order.
 
@@ -70,10 +72,32 @@ def verified_stop_settlement(
             <= now
         ):
             return None
+        opened_at = int(entry["cTime"])
+        if fills is not None:
+            owned = [f for f in fills if f.get("ordId") == entry.get("ordId")]
+            if (
+                not owned
+                or len(fills) >= 100
+                or len({f.get("tradeId") for f in owned}) != len(owned)
+                or any(
+                    not f.get("tradeId")
+                    or f.get("clOrdId") != intent["client_id"]
+                    or f.get("instId") != instrument
+                    or f.get("side") != entry_side
+                    or f.get("posSide") != "net"
+                    or not opened_at
+                    <= int(f["ts"])
+                    <= int(stop["triggerTime"])
+                    for f in owned
+                )
+                or sum((Decimal(f["fillSz"]) for f in owned), Decimal(0)) != quantity
+            ):
+                return None
+            opened_at = min(int(f["ts"]) for f in owned)
         candidates = [
             row
             for row in rows
-            if int(row.get("cTime", "-1")) == int(entry["cTime"])
+            if int(row.get("cTime", "-1")) == opened_at
             and int(row.get("uTime", "-1")) == int(closing["uTime"])
             and Decimal(row.get("openMaxPos", "-1")) == quantity
         ]
@@ -111,6 +135,8 @@ def verified_stop_settlement(
             stop=stop,
             entry_order=entry,
             closing_order=closing,
+            entry_fills=fills,
+            position_opened_at_ms=opened_at,
         )
     except (KeyError, ValueError, TypeError, ArithmeticError):
         return None

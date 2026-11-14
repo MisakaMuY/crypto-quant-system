@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "active": {
-    "path": "docs/research/S1/revisions/1.0.47.json",
+    "path": "docs/research/S1/revisions/1.0.49.json",
     "hash_mode": "TEXT_LF",
-    "sha256": "debc557b9ad8a57c8e6ec629ee2681b586fa67f29563bbe760630a632c2a1c1c"
+    "sha256": "89070dfbdca57119a50893fc701a822a3643cd24435e22f76cc7f42df51084b7"
   }
 }

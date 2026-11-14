@@ -25,6 +25,7 @@ from execution.controller import (
     PositionObservation,
 )
 from execution.history import AuditEvent, DemoHistory
+from execution.transport_diagnostics import failure_category
 from risk.pretrade import PretradeRequest, assess_pretrade
 from risk.simulation_circuit import SimulationCircuitPolicy
 from validation_core.contracts import digest
@@ -96,8 +97,12 @@ class OkxDemoBroker:
         sleeper: Callable[[float], None] = time.sleep,
         entry_quote_check: Callable[[EntryIntent], dict] | None = None,
         simulation_policy: SimulationCircuitPolicy | None = None,
+        read_client_factory=None,
     ):
         self.client, self.clock, self.sleeper = client, clock, sleeper
+        self._read_client_factory = read_client_factory
+        self._last_read_failure = None
+        self._last_read_reconnect_ms = None
         self.risk_snapshot = risk_snapshot
         self.entry_quote_check = entry_quote_check
         self.simulation_policy = simulation_policy or SimulationCircuitPolicy("OKX_DEMO")
@@ -132,17 +137,70 @@ class OkxDemoBroker:
             raise DemoTransportError("DEMO_TRANSPORT_NOT_VERIFIED")
 
     def _read(self, method, *args):
+        self._last_read_failure = None
         for attempt in range(3):
             self._check_transport()
             try:
                 return self._call(method, *args)
-            except (ccxt.NetworkError, ccxt.RateLimitExceeded):
+            except (ccxt.NetworkError, ccxt.RateLimitExceeded) as error:
+                self._last_read_failure = failure_category(error)
                 if attempt == 2:
                     break
                 self.sleeper(0.25 * (attempt + 1))
-            except Exception:
+            except Exception as error:
+                self._last_read_failure = failure_category(error)
                 break
         raise DemoTransportError("EXCHANGE_READ_UNKNOWN") from None
+
+    def _record_failure(self, client_id, phase, category):
+        """Record the first distinct failure; a diagnostic can never authorize a retry."""
+        try:
+            key = "transport-failure:" + client_id + ":" + phase + ":" + category
+            if self.history.find_event(key):
+                return
+            event = self._tracked(client_id)
+            state = self.history.snapshot()[0]
+            self.history.append(
+                AuditEvent(
+                    key,
+                    state,
+                    "TRANSPORT_FAILURE_OBSERVED",
+                    self.clock(),
+                    state,
+                    category,
+                    "UNKNOWN",
+                    (client_id,),
+                    event["symbol"],
+                    evidence_json=json.dumps(
+                        {
+                            "phase": phase,
+                            "failure_category": category,
+                            "order_rejected": False,
+                            "automatic_write_retry": False,
+                        }
+                    ),
+                )
+            )
+        except Exception:
+            pass  # Logging failure must not change the execution decision.
+
+    def _renew_read_client(self):
+        factory = getattr(self, "_read_client_factory", None)
+        now = self.clock()
+        prior_at = getattr(self, "_last_read_reconnect_ms", None)
+        if factory is None or prior_at is not None and now - prior_at < 30_000:
+            return False
+        self._last_read_reconnect_ms = now
+        prior = self.client
+        try:
+            self.client = factory()
+            self._check_transport()
+            # _configuration requires the exact original UID, mode and permissions.
+            self._configuration()
+            return True
+        except Exception:
+            self.client = prior
+            return False
 
     @staticmethod
     def _call(method, *args):
@@ -291,6 +349,20 @@ class OkxDemoBroker:
                     {"instType": "SWAP", "instId": instrument, "limit": "100"},
                 )
             )
+            fills = None
+            if entry[0].get("fillTime") not in (None, ""):
+                fills = self._rows(
+                    self._read(
+                        self.client.privateGetTradeFillsHistory,
+                        {
+                            "instType": "SWAP",
+                            "instId": instrument,
+                            "begin": str(event["known_at_ms"]),
+                            "end": str(self.clock()),
+                            "limit": "100",
+                        },
+                    )
+                )
             proof = verified_stop_settlement(
                 intent,
                 event["known_at_ms"],
@@ -300,6 +372,7 @@ class OkxDemoBroker:
                 closing[0],
                 rows,
                 self.clock(),
+                fills=fills,
             )
             if proof is None or stop[0].get("algoClOrdId") != self.stop_client_id(client_id):
                 return None
@@ -504,6 +577,14 @@ class OkxDemoBroker:
         )
 
     def reconcile_order(self, client_id: str) -> OrderObservation:
+        observation = self._reconcile_order_once(client_id)
+        if observation.failure_code and self._last_read_failure and self._renew_read_client():
+            # Only repeat the original GETs; no CREATE/CANCEL/LEVERAGE call is retried.
+            return self._reconcile_order_once(client_id)
+        return observation
+
+    def _reconcile_order_once(self, client_id: str) -> OrderObservation:
+        phase = "JOURNAL_IDENTITY"
         try:
             event = self._tracked(client_id)
             if (
@@ -516,8 +597,11 @@ class OkxDemoBroker:
                 # submission. A leverage-only attempt cannot be a missing order.
                 # Legacy intents without this phase journal remain unknown.
                 return OrderObservation(True, "NOT_SUBMITTED", ZERO, ZERO)
+            phase = "ACCOUNT_CONFIGURATION"
             self._configuration()
+            phase = "INSTRUMENT_READ"
             market = self._market(event["symbol"])
+            phase = "ORDER_READ"
             rows = self._rows(
                 self._read(
                     self.client.privateGetTradeOrder,
@@ -559,10 +643,12 @@ class OkxDemoBroker:
                         {"instId": market["id"], "ordType": "conditional", "limit": "100"},
                     )
                 )
-            except Exception:
+            except Exception as error:
                 # The fill is known even when the protection read fails. Keep
                 # that fact so the controller attempts a reduce-only exit.
-                return observation
+                category = self._last_read_failure or failure_category(error)
+                self._record_failure(client_id, "PROTECTION_READ", category)
+                return replace(observation, failure_code=category)
             stops = [s for s in pending if s.get("algoClOrdId") == self.stop_client_id(client_id)]
             if len(stops) != 1:
                 return observation
@@ -589,8 +675,10 @@ class OkxDemoBroker:
                 stop_reduce_only=True,
                 stop_reference="MARK",
             )
-        except Exception:
-            return OrderObservation(False, "UNKNOWN", ZERO, ZERO)
+        except Exception as error:
+            category = self._last_read_failure or failure_category(error)
+            self._record_failure(client_id, phase, category)
+            return OrderObservation(False, "UNKNOWN", ZERO, ZERO, failure_code=category)
 
     def cancel_and_reconcile(self, client_id: str) -> OrderObservation:
         event = self._tracked(client_id)
@@ -680,7 +768,8 @@ class OkxDemoBroker:
                 self.client.privatePostTradeCancelAlgos,
                 [{"algoId": str(own[0]["algoId"]), "instId": market["id"]}],
             )
-        except Exception:
+        except Exception as error:
+            self._record_failure(client_id, "FLAT_STOP_CANCEL", failure_category(error))
             return False
         remaining = self._rows(
             self._read(
@@ -726,7 +815,8 @@ class OkxDemoBroker:
                     "clientOrderId": client_id,
                 },
             )
-        except Exception:
+        except Exception as error:
+            self._record_failure(client_id, "EXIT_SUBMISSION", failure_category(error))
             return False
         order = self.reconcile_order(client_id)
         if not order.known or order.status != "FILLED" or order.remaining != 0:

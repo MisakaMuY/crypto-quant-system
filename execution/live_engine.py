@@ -113,7 +113,15 @@ def research_venue_allowed(venue):
 
 class LiveDemoEngine:
     def __init__(
-        self, client, scanner, store, investment, leverage, *, ignore_simulation_circuit=False
+        self,
+        client,
+        scanner,
+        store,
+        investment,
+        leverage,
+        *,
+        ignore_simulation_circuit=False,
+        read_client_factory=None,
     ):
         self.clock = getattr(scanner, "exchange_clock", lambda: time.time_ns() // 1_000_000)
         self.scanner, self.store = scanner, store
@@ -126,6 +134,7 @@ class LiveDemoEngine:
             entry_quote_check=self._fresh_quote,
             simulation_policy=self.simulation_policy,
             clock=self.clock,
+            read_client_factory=read_client_factory,
         )
         self.circuit = CircuitLedger(store.path)
         self.controller = DemoController(
@@ -877,7 +886,7 @@ class LiveDemoEngine:
     def position_exit(self, manifest, plan, data, reserved_at_ms):
         order = self.broker.reconcile_order(data["client_id"])
         if not order.known or order.average_price is None:
-            return True, "ACTUAL_FILL_PRICE_UNKNOWN"
+            raise ValueError("ACTUAL_FILL_PRICE_UNKNOWN")
         identifier = data["symbol"].replace("/USDT:USDT", "-USDT-SWAP")
         books = self._rows(
             self.broker.client.publicGetMarketBooks, {"instId": identifier, "sz": "1"}

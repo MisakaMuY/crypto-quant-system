@@ -48,6 +48,7 @@ def main(argv=None) -> int:
             "okx-account",
             "okx-view",
             "okx-network",
+            "okx-recover-owned-exit",
             "okx-run",
             "okx-resume",
             "okx-stop",
@@ -68,7 +69,43 @@ def main(argv=None) -> int:
     parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch", type=Path)
+    parser.add_argument("--entry-client-id")
+    parser.add_argument("--apply", action="store_true", help="Explicit bounded owned-exit recovery")
     args = parser.parse_args(argv)
+    if args.apply and args.command != "okx-recover-owned-exit":
+        parser.error("--apply is only for bounded owned demo exit recovery")
+    if args.command == "okx-recover-owned-exit":
+        if args.mode != "demo" or not args.entry_client_id:
+            parser.error("Owned recovery requires demo and an explicit original entry client ID")
+        from execution.okx_account import read_rows
+        from execution.okx_demo import account_history_path
+        from execution.owned_exit_recovery import RecoveryRefusal, recover_owned_exit
+        from execution.service import okx_history_path
+
+        try:
+            client = client_from_local_env(args.env_file)
+            configs = read_rows(client.privateGetAccountConfig)
+            if (
+                len(configs) != 1
+                or account_history_path(configs[0].get("uid")).resolve() != okx_history_path()
+            ):
+                raise RecoveryRefusal("ACTIVE_ACCOUNT_LEDGER_MISMATCH")
+            broker = OkxDemoBroker(client)
+            report = recover_owned_exit(broker, args.entry_client_id, apply=args.apply)
+        except Exception as error:
+            report = {
+                "ok": False,
+                "reason": str(error)
+                if type(error) is RecoveryRefusal
+                else "OWNED_RECOVERY_NOT_COMPLETED",
+                "trading_resumed": False,
+            }
+        text = json.dumps(report, default=str, ensure_ascii=False)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(text)
+        print(text)
+        return 0 if report.get("state") else 1
     if args.command == "okx-stop":
         if args.mode != "demo":
             print(json.dumps({"ok": False, "reason": "LIVE_TRADING_FORBIDDEN"}))

@@ -59,6 +59,7 @@ class OrderObservation:
     stop_reduce_only: bool = False
     stop_reference: str | None = None
     average_price: Decimal | None = None
+    failure_code: str | None = None
 
 
 @dataclass(frozen=True)

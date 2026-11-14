@@ -94,6 +94,32 @@ def test_realistic_bound_stop_fill_preserves_loss_and_complete_costs():
     assert proof["exit_order_id"] == "stop-fill"
 
 
+def test_position_open_time_uses_complete_first_fill_not_order_creation_or_last_fill():
+    args = proof_inputs()
+    args[3].update(ordId="entry-order", fillTime="1100", uTime="1102")
+    args[6][0]["cTime"] = "1101"
+    common = {
+        "ordId": "entry-order",
+        "clOrdId": "entry",
+        "instId": "SOL-USDT-SWAP",
+        "side": "sell",
+        "posSide": "net",
+    }
+    fills = [
+        {**common, "tradeId": "first", "ts": "1101", "fillSz": "10"},
+        {**common, "tradeId": "last", "ts": "1102", "fillSz": "7.5"},
+    ]
+    assert verified_stop_settlement(*args) is None
+    proof = verified_stop_settlement(*args, fills=fills)
+    assert proof and proof["position_opened_at_ms"] == 1101
+    assert proof["settlement"].net_pnl == D("-6.5120125")
+    assert verified_stop_settlement(*args, fills=fills[:1]) is None
+    assert verified_stop_settlement(*args, fills=[fills[0], fills[0]]) is None
+    assert (
+        verified_stop_settlement(*args, fills=[{**fills[0], "clOrdId": "manual"}, fills[1]]) is None
+    )
+
+
 @pytest.mark.parametrize(
     "index,key,value",
     [

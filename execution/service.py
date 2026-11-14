@@ -246,6 +246,7 @@ def run_service(
                         store,
                         investment,
                         leverage,
+                        read_client_factory=lambda: client_from_local_env(env_path),
                         **(
                             {"ignore_simulation_circuit": True} if policy.ignore_loss_limits else {}
                         ),
