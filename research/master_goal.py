@@ -155,7 +155,7 @@ def main(argv=None):
     from research.todos import DEFAULT_PATH
 
     parser = argparse.ArgumentParser(description="总体目标1事项维护")
-    parser.add_argument("action", choices=["list", "add", "complete"])
+    parser.add_argument("action", choices=["list", "add", "complete", "deliver"])
     parser.add_argument("--id")
     parser.add_argument("--title")
     parser.add_argument("--detail", default="")
@@ -170,10 +170,13 @@ def main(argv=None):
         identity = store.add(args.title, args.detail, identity=args.id)
         store.attach(identity, args.category)
         print(json.dumps({"ok": True, "id": identity}))
-    elif args.action == "complete":
+    elif args.action in {"complete", "deliver"}:
         if not args.id or not args.evidence:
             parser.error("complete requires id and evidence")
-        store.complete_verified(args.id, args.evidence)
+        if args.action == "deliver":
+            store.record_delivery(args.id, args.evidence)
+        else:
+            store.complete_verified(args.id, args.evidence)
         print(json.dumps({"ok": True, "id": args.id}))
     else:
         print(
