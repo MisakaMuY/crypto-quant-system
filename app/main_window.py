@@ -3,7 +3,7 @@
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -30,7 +30,9 @@ MODE_TEXT = "模拟模式 · 未连接交易所"
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, start_page: str | None = None, *, env_path: Path | None = None) -> None:
+    def __init__(
+        self, start_page: str | None = None, *, env_path: Path | None = None, lazy_pages=False
+    ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · {APP_SUBTITLE}")
         self.setMinimumSize(1100, 700)
@@ -43,16 +45,26 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
 
         self.env_path = env_path
+        self._unloaded_pages = set()
+        self._queued_pages = set()
+        keys = [spec.key for spec in PAGES]
+        initial = keys.index(start_page) if start_page in keys else 0
         for spec in PAGES:
             item = QListWidgetItem(spec.title)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
             self.nav.addItem(item)
-            page = self._load_page(spec, self.stack.count())
+            index = self.stack.count()
+            if lazy_pages and index != initial:
+                page = QWidget()
+                page.setObjectName("DeferredPage")
+                QVBoxLayout(page).addWidget(QLabel("正在打开" + spec.title + "…"))
+                self._unloaded_pages.add(index)
+            else:
+                page = self._load_page(spec, index)
             self.stack.addWidget(page)
 
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        keys = [spec.key for spec in PAGES]
-        self.nav.setCurrentRow(keys.index(start_page) if start_page in keys else 0)
+        self.nav.currentRowChanged.connect(self._select_page)
+        self.nav.setCurrentRow(initial)
 
         root = QWidget()
         layout = QHBoxLayout(root)
@@ -78,6 +90,26 @@ class MainWindow(QMainWindow):
             page = self.stack.widget(index)
             self._wire_mode(index, page)
         self.tray = WindowTray(self)
+
+    def _select_page(self, index):
+        self.stack.setCurrentIndex(index)
+        if index in self._unloaded_pages and index not in self._queued_pages:
+            self._queued_pages.add(index)
+            # Show a loading surface before constructing Qt widgets on the UI thread.
+            QTimer.singleShot(0, self, lambda: self._materialize_page(index))
+
+    def _materialize_page(self, index):
+        self._queued_pages.discard(index)
+        if index not in self._unloaded_pages:
+            return
+        old = self.stack.widget(index)
+        page = self._load_page(PAGES[index], index)
+        self.stack.removeWidget(old)
+        self.stack.insertWidget(index, page)
+        self._unloaded_pages.remove(index)
+        self._wire_mode(index, page)
+        self.stack.setCurrentIndex(self.nav.currentRow())
+        old.deleteLater()
 
     def closeEvent(self, event):
         if not self.tray.exiting and self.tray.hide_window():

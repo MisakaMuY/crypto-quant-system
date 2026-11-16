@@ -28,7 +28,7 @@ def main() -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CryptoQuantSystem.Desktop")
     apply_theme(qt_app)
 
-    window = MainWindow(start_page=args.page, env_path=args.env_file)
+    window = MainWindow(start_page=args.page, env_path=args.env_file, lazy_pages=True)
     window.show()
     return qt_app.exec()
 

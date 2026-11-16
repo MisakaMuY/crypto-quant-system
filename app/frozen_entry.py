@@ -89,7 +89,7 @@ def main(argv=None):
         from research.locations import ArchiveLocations
 
         app = QApplication.instance() or QApplication([])
-        window = MainWindow(start_page="todos")
+        window = MainWindow(start_page="todos", lazy_pages=True)
         report = {
             "frozen": bool(getattr(sys, "frozen", False)),
             "baseline": load_baseline()["version"],
