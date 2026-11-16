@@ -609,8 +609,28 @@ class OkxDemoBroker:
             ],
         }
         self._check_transport()
+        state = self.history.snapshot()[0]
+        self.history.append(
+            AuditEvent(
+                "entry-deadline:" + intent.client_id,
+                state,
+                "ENTRY_REQUEST_DEADLINE_RESERVED",
+                self.clock(),
+                state,
+                "EXCHANGE_REQUEST_DEADLINE_NOT_ORDER_TERMINAL_PROOF",
+                "UNKNOWN",
+                (intent.client_id,),
+                intent.symbol,
+                evidence_json=json.dumps({"expTime": str(intent.expires_at_ms)}),
+            ),
+            require_new=True,
+        )
         self._reserve_write(intent.client_id, "CREATE_ENTRY", intent.symbol)
+        original_headers = self.client.headers
         try:
+            # OKX REST expects a header, not a create-order JSON parameter.
+            # The controller's execution lock covers this synchronous call.
+            self.client.headers = {**original_headers, "expTime": str(intent.expires_at_ms)}
             # Never retry a create, even when no acknowledgement reaches us.
             acknowledgement = self._call(
                 self.client.create_order,
@@ -624,6 +644,8 @@ class OkxDemoBroker:
         except Exception as error:
             self._record_failure(intent.client_id, "ENTRY_SUBMISSION", failure_category(error))
             raise DemoTransportError("ORDER_SUBMISSION_UNKNOWN_QUERY_CLIENT_ID") from None
+        finally:
+            self.client.headers = original_headers
         self._record_entry_ack(intent, acknowledgement)
         return self.reconcile_order(intent.client_id)
 
