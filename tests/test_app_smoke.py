@@ -24,23 +24,22 @@ def test_main_window_lists_registered_pages(qapp):
     assert titles[0] == "历史回溯"  # 系统自己挑币和时间的清单放在第一页
     assert not {"转达板", "单点调试", "模拟自动交易"}.intersection(titles)
     assert window.stack.count() == len(PAGES)
-    assert isinstance(window.stack.currentWidget(), BatchPage)
+    from app.pages.okx_toolkit import ToolkitPage
+
+    assert isinstance(window.stack.currentWidget(), ToolkitPage)
 
 
 def test_start_page_option(qapp):
-    from app.pages.okx_toolkit import ToolkitPage
     from app.pages.okx_trading import OkxTradingPage
 
-    page = MainWindow(start_page="okx_trading").stack.currentWidget()
-    assert isinstance(page, ToolkitPage)
-    assert isinstance(page.automation, OkxTradingPage)
-    assert page.nav.currentRow() == 0
+    assert isinstance(MainWindow(start_page="okx_trading").stack.currentWidget(), OkxTradingPage)
     for legacy in ("relay", "validation", "auto_trading", "nope"):
         assert isinstance(MainWindow(start_page=legacy).stack.currentWidget(), BatchPage)
 
 
 def test_account_read_controls_are_above_overview(qapp):
     from app.pages.okx_trading import OkxTradingPage
+
     page = OkxTradingPage()
     assert page.content_layout.itemAt(2).layout() is page.reads
     assert page.content_layout.indexOf(page.overview) > 2

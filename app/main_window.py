@@ -4,6 +4,7 @@ import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSplitter,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -45,10 +47,17 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
 
         self.env_path = env_path
+        self.sidebar_collapsed = False
         self._unloaded_pages = set()
         self._queued_pages = set()
         keys = [spec.key for spec in PAGES]
-        initial = keys.index(start_page) if start_page in keys else 0
+        initial = (
+            keys.index(start_page)
+            if start_page in keys
+            else keys.index("okx_toolkit")
+            if start_page is None and "okx_toolkit" in keys
+            else 0
+        )
         for spec in PAGES:
             item = QListWidgetItem(spec.title)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
@@ -92,6 +101,8 @@ class MainWindow(QMainWindow):
         self.tray = WindowTray(self)
 
     def _select_page(self, index):
+        if hasattr(self, "legacy_group") and PAGES[index].key != "okx_toolkit":
+            self.legacy_group.setChecked(True)
         self.stack.setCurrentIndex(index)
         if index in self._unloaded_pages and index not in self._queued_pages:
             self._queued_pages.add(index)
@@ -162,8 +173,9 @@ class MainWindow(QMainWindow):
 
     def _build_sidebar(self) -> QFrame:
         sidebar = QFrame()
+        self.sidebar = sidebar
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(216)
+        sidebar.setMinimumWidth(160)
 
         brand = QLabel(APP_NAME)
         brand.setObjectName("Brand")
@@ -172,7 +184,15 @@ class MainWindow(QMainWindow):
 
         layout = QVBoxLayout(sidebar)
         layout.setContentsMargins(20, 28, 20, 20)
+        self.sidebar_layout = layout
         layout.setSpacing(4)
+        self.sidebar_toggle = QToolButton()
+        self.sidebar_toggle.setIcon(QIcon(str(Path(__file__).parent / "assets/sidebar-toggle.svg")))
+        self.sidebar_toggle.setAccessibleName("收起侧边栏")
+        self.sidebar_toggle.setToolTip("收起侧边栏")
+        self.sidebar_toggle.setFixedSize(32, 32)
+        self.sidebar_toggle.clicked.connect(self.toggle_sidebar)
+        layout.addWidget(self.sidebar_toggle)
         logo = QLabel()
         logo.setPixmap(app_icon().pixmap(46, 46))
         layout.addWidget(logo)
@@ -180,7 +200,70 @@ class MainWindow(QMainWindow):
         layout.addWidget(brand)
         layout.addWidget(subtitle)
         layout.addSpacing(28)
-        layout.addWidget(self.nav, 1)
+        self.brand_widgets = [logo, brand, subtitle]
+        self.official_index = next(
+            (i for i, spec in enumerate(PAGES) if spec.key == "okx_toolkit"), None
+        )
+        self.official_button = QPushButton("OKX 官方版")
+        self.official_button.setToolTip("打开官方工具入口；独立版不调用旧交易控制器")
+        self.official_button.clicked.connect(
+            lambda: (
+                self.nav.setCurrentRow(self.official_index)
+                if self.official_index is not None
+                else None
+            )
+        )
+        layout.addWidget(self.official_button)
+        if self.official_index is None:
+            self.official_button.hide()
+        else:
+            self.nav.item(self.official_index).setHidden(True)
+        self.legacy_group = QToolButton()
+        self.legacy_group.setText("我们原来的系统")
+        self.legacy_group.setToolTip("展开历史回溯、策略研发、项目待办和旧交易界面")
+        self.legacy_group.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.legacy_group.setCheckable(True)
+        self.legacy_group.setArrowType(Qt.ArrowType.RightArrow)
+        self.legacy_group.toggled.connect(self._expand_legacy)
+        self.legacy_group.clicked.connect(
+            lambda: self.toggle_sidebar() if self.sidebar_collapsed else None
+        )
+        layout.addWidget(self.legacy_group)
+        layout.addWidget(self.nav)
+        layout.addStretch(1)
+        self._expand_legacy(PAGES[self.nav.currentRow()].key != "okx_toolkit")
         self.connection_indicator = ConnectionIndicator(sidebar)
         layout.addWidget(self.connection_indicator)
         return sidebar
+
+    def _expand_legacy(self, expanded):
+        self.legacy_group.setChecked(expanded)
+        self.legacy_group.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self.nav.setVisible(expanded and not self.sidebar_collapsed)
+        rows = sum(not self.nav.item(i).isHidden() for i in range(self.nav.count()))
+        self.nav.setMaximumHeight(rows * 54 + 8)
+
+    def toggle_sidebar(self):
+        if not self.sidebar_collapsed:
+            self._sidebar_expanded_size = self.workspace_split.sizes()[0]
+        self.sidebar_collapsed = not self.sidebar_collapsed
+        collapsed = self.sidebar_collapsed
+        self.sidebar.setMinimumWidth(58 if collapsed else 160)
+        self.sidebar.setMaximumWidth(58 if collapsed else 480)
+        self.sidebar_layout.setContentsMargins(
+            8 if collapsed else 20, 16, 8 if collapsed else 20, 16
+        )
+        for widget in self.brand_widgets:
+            widget.setVisible(not collapsed)
+        self.connection_indicator.setVisible(not collapsed)
+        self.official_button.setText("OKX" if collapsed else "OKX 官方版")
+        self.official_button.setStyleSheet("padding:4px; min-width:0px;" if collapsed else "")
+        self.legacy_group.setText("" if collapsed else "我们原来的系统")
+        self.nav.setVisible(not collapsed and self.legacy_group.isChecked())
+        self.sidebar_toggle.setAccessibleName("展开侧边栏" if collapsed else "收起侧边栏")
+        self.sidebar_toggle.setToolTip(self.sidebar_toggle.accessibleName())
+        expanded = max(160, min(480, getattr(self, "_sidebar_expanded_size", 232)))
+        width = 58 if collapsed else expanded
+        self.workspace_split.setSizes([width, max(500, self.width() - width)])

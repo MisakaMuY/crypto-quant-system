@@ -284,42 +284,13 @@ class ToolkitPage(QWidget):
                 "KitMuted",
             )
         )
-        self.automation_placeholder = label("选择“自动交易”打开控制台；不会自动发单。", "KitMuted")
+        self.automation_placeholder = label(
+            "独立官方版正在接入量策。此入口不加载旧交易控制器，暂未开放启动。", "KitMuted"
+        )
         layout.addWidget(self.automation_placeholder)
 
     def _select_section(self, index):
         self.stack.setCurrentIndex(index)
-        if index == 0 and self.automation is None:
-            from app.pages.okx_trading import OkxTradingPage
-
-            controller = OkxTradingPage(env_path=self.env_path)
-            controller.toolkit_button.hide()  # The controller is already inside this workspace.
-            controller.exchange_mode.hide()  # One authoritative environment selector above.
-            if hasattr(controller, "content_layout"):
-                controller.exchange_mode.parentWidget().hide()
-                controller.content_layout.itemAt(0).widget().hide()
-                controller.content_layout.setContentsMargins(8, 8, 8, 8)
-            controller.mode_changed.connect(self.mode_changed.emit)
-            controller.exchange_mode.currentIndexChanged.connect(self._controller_mode_changed)
-            self.automation = controller
-            controller.exchange_mode.setCurrentIndex(self.mode.currentIndex())
-            self.automation_placeholder.hide()
-            self.automation_layout.insertWidget(2, controller, 1)
-            # The controller owns its scroll area; avoid nested scrolling here.
-            self.stack.widget(0).takeWidget()
-            holder = QWidget()
-            outer = QVBoxLayout(holder)
-            outer.setContentsMargins(0, 0, 0, 0)
-            page = self.automation_layout.parentWidget()
-            outer.addWidget(page)
-            old = self.stack.widget(0)
-            self.stack.removeWidget(old)
-            self.stack.insertWidget(0, holder)
-            self.stack.setCurrentIndex(0)
-            old.deleteLater()
-
-    def _controller_mode_changed(self):
-        self.mode.setCurrentIndex(self.automation.exchange_mode.currentIndex())
 
     def _overview(self, layout):
         layout.addWidget(label("把官方能力，放进你的交易流程。", "Hero"))
@@ -341,7 +312,7 @@ class ToolkitPage(QWidget):
                 ),
                 (
                     "02  策略自动运行",
-                    "连接已保存的模拟账户，设置投入、杠杆与策略范围，查看信号和成交。",
+                    "独立官方工程接入量策，暂未开放启动；旧系统在侧边栏单独保留。",
                     "打开自动交易 →",
                     0,
                 ),
@@ -366,14 +337,12 @@ class ToolkitPage(QWidget):
             grid.addWidget(box, i // 2, i % 2)
         layout.addLayout(grid)
         box, content = card(
-            "官方接口与策略自动运行",
-            "行情、账户和订单经固定官方core；策略、保护、订单归属和费用账本保留。"
-            "自动交易在第一个栏目操作，订单草稿仅供计算，不会接管手工仓位。",
+            "独立官方工程",
+            "新的自动交易程序在官方工程内接入量策，不加载旧控制器、状态机或账本。"
+            "当前自动执行尚未完成；旧系统可从侧边栏独立展开。",
         )
         content.addWidget(
-            label(
-                "模拟盘可进入正常自动交易流程 · 实盘当前独立只读，尚未通过自动执行准入", "KitMuted"
-            )
+            label("独立官方版：量策接入中 · 当前仅查询和草稿，尚未开放自动执行", "KitMuted")
         )
         layout.addWidget(box)
 
@@ -602,15 +571,6 @@ class ToolkitPage(QWidget):
         layout.addWidget(box)
 
     def _mode_changed(self):
-        if self.automation is not None:
-            controller = self.automation
-            if controller._check_process is not None or controller._resume_process is not None:
-                self.mode.blockSignals(True)
-                self.mode.setCurrentIndex(controller.exchange_mode.currentIndex())
-                self.mode.blockSignals(False)
-                self.status.setText("账户核验尚未结束，请完成后再切换环境。")
-                return
-            controller.exchange_mode.setCurrentIndex(self.mode.currentIndex())
         self._generation += 1
         self._draft = None
         self.trade_review.setPlainText("环境已切换。请重新检查参数并生成该环境的交易草稿。")
