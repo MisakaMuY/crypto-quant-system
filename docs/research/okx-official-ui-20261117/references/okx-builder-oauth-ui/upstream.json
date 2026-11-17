@@ -1,0 +1,22 @@
+{
+  "checked_on": "2026-11-17",
+  "upstream_repository": "https://github.com/okx/builder-integration-demo",
+  "upstream_commit": "2abc1b9ccc2eda9b3da428a464c9249b02e90b8d",
+  "license": "MIT",
+  "files": [
+    {
+      "local_path": "index.html",
+      "upstream_path": "demos/oauth-user/frontend/index.html",
+      "upstream_git_blob_sha": "2951f2b10067a0f757aa2119fb6c02e085be572e"
+    },
+    {
+      "local_path": "LICENSE",
+      "upstream_path": "LICENSE",
+      "upstream_git_blob_sha": "1edf389978e2cb6ca60651b48ed2b15c4bc9b524"
+    }
+  ],
+  "modification": "none; verbatim reference snapshot",
+  "runtime_integration": false,
+  "accounts_connected": false,
+  "trades_executed": 0
+}
