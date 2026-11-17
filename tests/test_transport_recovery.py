@@ -77,3 +77,14 @@ def test_missing_fill_price_is_not_a_strategy_exit_signal():
 def test_not_found_is_a_read_failure_not_a_rejection():
     assert failure_category(ccxt.OrderNotFound("SECRET")) == "ORDER_NOT_FOUND_UNCONFIRMED"
     assert failure_category(RuntimeError("SECRET")) == "LOCAL_PROTOCOL_FAILURE"
+
+
+@pytest.mark.parametrize("code", ["51008", "SECRET", "51SECRET", "５１００８", 51008, None])
+def test_official_error_retains_only_a_bounded_ascii_numeric_code(code):
+    from exchange.okx import safe_error
+
+    error = ccxt.ExchangeError("SECRET API KEY MUST NOT APPEAR")
+    error.exchange_code = code
+    category = failure_category(error)
+    assert category == ("OKX_CODE_51008" if code == "51008" else "EXCHANGE_RESPONSE_ERROR")
+    assert "SECRET" not in category + safe_error(error)

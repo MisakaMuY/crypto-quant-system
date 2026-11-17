@@ -1,4 +1,4 @@
-"""Immutable public OKX history snapshots via ccxt; never reads credentials."""
+"""Immutable public OKX history via the official client; never reads credentials."""
 
 import json
 import re
@@ -10,7 +10,7 @@ from pathlib import Path
 import ccxt
 import pandas as pd
 
-from exchange.okx import proxy_url
+from exchange.okx import make_client
 
 STEPS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1Dutc": 86_400_000}
 METHODS = {
@@ -25,15 +25,8 @@ METHODS = {
 
 
 def public_client():
-    options = {
-        "enableRateLimit": True,
-        "timeout": 20_000,
-        "verbose": False,
-        "options": {"maxRetriesOnFailure": 0},
-    }
-    if proxy := proxy_url({}):
-        options["httpsProxy"] = proxy
-    return ccxt.okx(options)
+    # Historical production data stays distinct from simulated market data.
+    return make_client({}, demo=False)
 
 
 def utc_ms(value):

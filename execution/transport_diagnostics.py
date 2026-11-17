@@ -24,6 +24,9 @@ DOMAIN_CODES = {
 
 
 def failure_category(error):
+    code = getattr(error, "exchange_code", None)
+    if isinstance(code, str) and code.isascii() and code.isdecimal() and 3 <= len(code) <= 6:
+        return "OKX_CODE_" + code
     if str(error) in DOMAIN_CODES:
         return str(error)
     for kind, label in (

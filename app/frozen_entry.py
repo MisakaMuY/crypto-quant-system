@@ -74,9 +74,36 @@ def main(argv=None):
             report = exc.report()
         Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
         return 0 if report["ok"] else 1
+    if args[:1] == ["--verify-official-public"]:
+        if len(args) != 2:
+            raise ValueError("Official public report path required")
+        from exchange.official import OfficialClient
+
+        client = OfficialClient({}, demo=True, allow_writes=False)
+        try:
+            stamp = client.fetch_time()
+            report = {
+                "ok": stamp > 0,
+                "transport": client.transport_id,
+                "demo": True,
+                "public_time_received": stamp > 0,
+                "credentials_read": False,
+                "orders_submitted": 0,
+            }
+        except Exception as error:
+            from execution.transport_diagnostics import failure_category
+
+            report = {"ok": False, "reason": failure_category(error), "orders_submitted": 0}
+        finally:
+            client.close()
+        Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return 0 if report["ok"] else 1
     if args[:1] == ["--verify-install"]:
         if len(args) != 2:
             raise ValueError("Installation report path required")
+        import shutil
+        from hashlib import sha256
+
         import ccxt
         import pandas
         import pyarrow
@@ -85,6 +112,7 @@ def main(argv=None):
         from app.branding import app_icon
         from app.main_window import MainWindow
         from app.validation import batch, runner
+        from exchange.official import RUNTIME
         from research.baseline import load_baseline
         from research.locations import ArchiveLocations
 
@@ -108,6 +136,11 @@ def main(argv=None):
             "pyarrow": pyarrow.__version__,
             "credentials_read": False,
             "exchange_orders": 0,
+            "official_runtime_bundled": RUNTIME.is_file(),
+            "official_runtime_hash_valid": RUNTIME.is_file()
+            and sha256(RUNTIME.read_bytes()).hexdigest()
+            == json.loads(RUNTIME.with_name("SourceLock.json").read_bytes())["artifact_sha256"],
+            "node_available": shutil.which("node") is not None,
         }
         Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
         app.processEvents()

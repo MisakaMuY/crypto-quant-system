@@ -13,9 +13,6 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
-import ccxt
-
-from exchange.okx import proxy_url
 from execution.controller import (
     AccountObservation,
     DemoController,
@@ -43,17 +40,9 @@ MODEL = {
 
 
 def public_client():
-    options = {
-        "enableRateLimit": True,
-        "timeout": 20_000,
-        "verbose": False,
-        "options": {"maxRetriesOnFailure": 0},
-    }
-    if proxy := proxy_url({}):
-        options["httpsProxy"] = proxy
-    client = ccxt.okx(options)
-    client.set_sandbox_mode(True)
-    return client
+    from exchange.okx import make_client
+
+    return make_client({}, demo=True)
 
 
 class PaperBroker:

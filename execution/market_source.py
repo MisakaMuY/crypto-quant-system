@@ -4,8 +4,6 @@ import time
 
 import ccxt
 
-from exchange.okx import proxy_url
-
 SOURCES = {
     "OKX_DEMO_PUBLIC_V1": {"exchange": "OKX", "environment": "DEMO", "volume_unit": "CONTRACTS"},
     "OKX_PRODUCTION_PUBLIC_V1": {
@@ -35,16 +33,9 @@ class PublicReadClient:
             raise ValueError("Unknown public market data source")
         self.source_id = source_id
         if transport is None:
-            options = {
-                "enableRateLimit": True,
-                "timeout": 20_000,
-                "verbose": False,
-                "options": {"maxRetriesOnFailure": 0},
-            }
-            if proxy := proxy_url({}):
-                options["httpsProxy"] = proxy
-            transport = ccxt.okx(options)
-            transport.set_sandbox_mode(source_id == "OKX_DEMO_PUBLIC_V1")
+            from exchange.okx import make_client
+
+            transport = make_client({}, demo=source_id == "OKX_DEMO_PUBLIC_V1")
         self._transport = transport
         self._methods = {}
         self.verify()
