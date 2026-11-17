@@ -8,7 +8,7 @@ from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 
 from PySide6.QtCore import QProcess, QTimer
-from PySide6.QtWidgets import QComboBox, QLabel, QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import QComboBox, QLabel, QPushButton, QTableWidget, QTableWidgetItem
 
 from app.financial import paint_item, paint_label, signed
 from app.info import explained
@@ -38,6 +38,11 @@ class OkxTradingPage(AutoTradingPage):
         )
         self._follow_service = True
         self.content_layout.itemAt(0).widget().setText("欧易自动交易")
+        self.toolkit_button = QPushButton("OKX 官方工具工作台  →")
+        self.toolkit_button.setToolTip("行情、交易草稿、模拟/实盘账户查询及官方Skills")
+        self.toolkit_button.clicked.connect(self.open_toolkit)
+        self._toolkit_dialog = None
+        self.content_layout.insertWidget(1, self.toolkit_button)
         self.content_layout.insertWidget(
             1,
             explained(
@@ -108,6 +113,15 @@ class OkxTradingPage(AutoTradingPage):
         self._account_timer.timeout.connect(self._refresh_visible_account)
         self._account_timer.start(60_000)
         self.poll_service()
+
+    def open_toolkit(self):
+        from app.pages.okx_toolkit import ToolkitDialog
+
+        if self._toolkit_dialog is None:
+            self._toolkit_dialog = ToolkitDialog(self, env_path=self.env_path)
+        self._toolkit_dialog.show()
+        self._toolkit_dialog.raise_()
+        self._toolkit_dialog.activateWindow()
 
     def _refresh_visible_account(self):
         if self.isVisible() and self.account_read and self.account_read.get("connected"):
