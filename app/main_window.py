@@ -127,7 +127,10 @@ class MainWindow(QMainWindow):
 
     def _load_page(self, spec, index):
         try:
-            if spec.key in {"auto_trading", "okx_trading"} and self.env_path is not None:
+            if (
+                spec.key in {"auto_trading", "okx_trading", "okx_toolkit"}
+                and self.env_path is not None
+            ):
                 return spec.factory(env_path=self.env_path)
             return spec.factory()
         except (sqlite3.Error, OSError) as error:
