@@ -28,9 +28,13 @@ def test_main_window_lists_registered_pages(qapp):
 
 
 def test_start_page_option(qapp):
+    from app.pages.okx_toolkit import ToolkitPage
     from app.pages.okx_trading import OkxTradingPage
 
-    assert isinstance(MainWindow(start_page="okx_trading").stack.currentWidget(), OkxTradingPage)
+    page = MainWindow(start_page="okx_trading").stack.currentWidget()
+    assert isinstance(page, ToolkitPage)
+    assert isinstance(page.automation, OkxTradingPage)
+    assert page.nav.currentRow() == 0
     for legacy in ("relay", "validation", "auto_trading", "nope"):
         assert isinstance(MainWindow(start_page=legacy).stack.currentWidget(), BatchPage)
 

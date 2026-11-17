@@ -81,7 +81,7 @@ def test_no_network_or_process_on_construction(qapp, monkeypatch):
     monkeypatch.setattr(service, "account_report", denied)
     page = ToolkitPage()
     assert page.mode.currentData() == "demo"
-    assert page.stack.count() == 6
+    assert page.stack.count() == 7
     assert "尚未查询" in page.account_summary.text()
 
 

@@ -1,4 +1,4 @@
-"""Official toolkit workbench. Explicit reads and local drafts; no order writes."""
+"""Official-core workspace with the existing controlled demo automation workflow."""
 
 import json
 from collections.abc import Callable
@@ -175,7 +175,9 @@ class CandleChart(QWidget):
 
 
 class ToolkitPage(QWidget):
-    def __init__(self, *, env_path: Path = ENV_FILE):
+    mode_changed = Signal(str)
+
+    def __init__(self, *, env_path: Path = ENV_FILE, start_auto: bool = False):
         super().__init__()
         self.setObjectName("Kit")
         # Offscreen Qt may not enumerate system fallback fonts. Resolve the system
@@ -190,6 +192,7 @@ class ToolkitPage(QWidget):
         self.setFont(QFont("Microsoft YaHei UI", 10))
         self.setStyleSheet(STYLE)
         self.env_path = env_path
+        self.automation = None
         self._generation = 0
         self._pending = None
         self._signals = _Signals(self)
@@ -198,14 +201,22 @@ class ToolkitPage(QWidget):
         self._busy = False
         self.nav = QListWidget()
         self.nav.addItems(
-            ["概览", "市场行情", "交易工作台", "账户与订单", "机器人与策略", "Skills与连接"]
+            [
+                "自动交易",
+                "概览",
+                "市场行情",
+                "订单草稿",
+                "账户与订单",
+                "机器人与策略",
+                "Skills与连接",
+            ]
         )
         self.stack = QStackedWidget()
         self.mode = QComboBox()
         self.mode.addItem("模拟盘 · DEMO", "demo")
         self.mode.addItem("实盘 · LIVE / 只读", "live")
         self.mode.setMinimumWidth(225)
-        self.badge = label("模拟环境 · 交易预览", "KitBadge")
+        self.badge = label("模拟环境 · 官方接口", "KitBadge")
         self.status = label("就绪 · 未发起账户或行情查询", "KitMuted")
         self.query_buttons = []
         root = QHBoxLayout(self)
@@ -216,16 +227,16 @@ class ToolkitPage(QWidget):
         side.setMinimumWidth(200)
         side_layout = QVBoxLayout(side)
         side_layout.setContentsMargins(18, 28, 18, 24)
-        side_layout.addWidget(label("OKX  /  工具工作台", "CardTitle"))
+        side_layout.addWidget(label("OKX  /  自动交易工作台", "CardTitle"))
         side_layout.addWidget(label("AGENT TRADE KIT", "KitMuted"))
         side_layout.addSpacing(30)
         side_layout.addWidget(self.nav, 1)
-        side_layout.addWidget(label("官方能力 · 本地控制\n账户查询与交易草稿分开", "KitMuted"))
+        side_layout.addWidget(label("官方接口 · 策略自动运行\n模拟交易与实盘资金分开", "KitMuted"))
         body = QWidget()
         body_layout = QVBoxLayout(body)
         body_layout.setContentsMargins(30, 24, 30, 18)
         top = QHBoxLayout()
-        top.addWidget(label("官方工具", "KitHeading"))
+        top.addWidget(label("官方接口交易中心", "KitHeading"))
         top.addStretch()
         top.addWidget(self.badge)
         top.addSpacing(12)
@@ -240,6 +251,7 @@ class ToolkitPage(QWidget):
         split.setSizes([220, 1120])
         root.addWidget(split)
         for factory in (
+            self._automatic,
             self._overview,
             self._market,
             self._trade,
@@ -252,14 +264,62 @@ class ToolkitPage(QWidget):
             layout.setContentsMargins(0, 12, 4, 16)
             layout.setSpacing(20)
             factory(layout)
-            layout.addStretch()
+            if factory != self._automatic:
+                layout.addStretch()
             scroll = QScrollArea()
             scroll.setWidgetResizable(True)
             scroll.setWidget(page)
             self.stack.addWidget(scroll)
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
-        self.nav.setCurrentRow(0)
+        self.nav.currentRowChanged.connect(self._select_section)
         self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.nav.setCurrentRow(0 if start_auto else 1)
+
+    def _automatic(self, layout):
+        self.automation_layout = layout
+        layout.addWidget(label("策略自动交易", "KitHeading"))
+        layout.addWidget(
+            label(
+                "OKX 官方 core 1.5.1 · USDT永续 · 使用本地API配置\n"
+                "读取账户 → 设置预算和策略范围 → 启动 → 查看成交、保护、退出与费用。",
+                "KitMuted",
+            )
+        )
+        self.automation_placeholder = label("选择“自动交易”打开控制台；不会自动发单。", "KitMuted")
+        layout.addWidget(self.automation_placeholder)
+
+    def _select_section(self, index):
+        self.stack.setCurrentIndex(index)
+        if index == 0 and self.automation is None:
+            from app.pages.okx_trading import OkxTradingPage
+
+            controller = OkxTradingPage(env_path=self.env_path)
+            controller.toolkit_button.hide()  # The controller is already inside this workspace.
+            controller.exchange_mode.hide()  # One authoritative environment selector above.
+            if hasattr(controller, "content_layout"):
+                controller.exchange_mode.parentWidget().hide()
+                controller.content_layout.itemAt(0).widget().hide()
+                controller.content_layout.setContentsMargins(8, 8, 8, 8)
+            controller.mode_changed.connect(self.mode_changed.emit)
+            controller.exchange_mode.currentIndexChanged.connect(self._controller_mode_changed)
+            self.automation = controller
+            controller.exchange_mode.setCurrentIndex(self.mode.currentIndex())
+            self.automation_placeholder.hide()
+            self.automation_layout.insertWidget(2, controller, 1)
+            # The controller owns its scroll area; avoid nested scrolling here.
+            self.stack.widget(0).takeWidget()
+            holder = QWidget()
+            outer = QVBoxLayout(holder)
+            outer.setContentsMargins(0, 0, 0, 0)
+            page = self.automation_layout.parentWidget()
+            outer.addWidget(page)
+            old = self.stack.widget(0)
+            self.stack.removeWidget(old)
+            self.stack.insertWidget(0, holder)
+            self.stack.setCurrentIndex(0)
+            old.deleteLater()
+
+    def _controller_mode_changed(self):
+        self.mode.setCurrentIndex(self.automation.exchange_mode.currentIndex())
 
     def _overview(self, layout):
         layout.addWidget(label("把官方能力，放进你的交易流程。", "Hero"))
@@ -277,25 +337,25 @@ class ToolkitPage(QWidget):
                     "01  观察市场",
                     "永续行情、15分钟K线与资金费。只显示真实返回的数据。",
                     "打开行情 →",
-                    1,
+                    2,
                 ),
                 (
-                    "02  规划交易",
-                    "做多 / 做空、市价 / 限价、逐仓杠杆、止盈止损与风险预算。",
-                    "创建交易草稿 →",
-                    2,
+                    "02  策略自动运行",
+                    "连接已保存的模拟账户，设置投入、杠杆与策略范围，查看信号和成交。",
+                    "打开自动交易 →",
+                    0,
                 ),
                 (
                     "03  核对账户",
                     "模拟盘及独立实盘只读账户；资金、持仓、挂单与成交。",
                     "查看账户 →",
-                    3,
+                    4,
                 ),
                 (
                     "04  浏览自动化",
                     "了解官方网格、DCA与定投。先整理方案，再核验适用范围。",
                     "查看机器人 →",
-                    4,
+                    5,
                 ),
             ]
         ):
@@ -306,12 +366,14 @@ class ToolkitPage(QWidget):
             grid.addWidget(box, i // 2, i % 2)
         layout.addLayout(grid)
         box, content = card(
-            "与原自动交易系统协作",
-            "原系统继续负责策略运行、风控和执行。"
-            "这个工作台提供官方工具状态、只读查询和交易草稿；不会自动接管已有仓位。",
+            "官方接口与策略自动运行",
+            "行情、账户和订单经固定官方core；策略、保护、订单归属和费用账本保留。"
+            "自动交易在第一个栏目操作，订单草稿仅供计算，不会接管手工仓位。",
         )
         content.addWidget(
-            label("实盘可独立查看 · 下单、撤单、改单、划转及机器人创建尚未接入本工作台", "KitMuted")
+            label(
+                "模拟盘可进入正常自动交易流程 · 实盘当前独立只读，尚未通过自动执行准入", "KitMuted"
+            )
         )
         layout.addWidget(box)
 
@@ -540,6 +602,15 @@ class ToolkitPage(QWidget):
         layout.addWidget(box)
 
     def _mode_changed(self):
+        if self.automation is not None:
+            controller = self.automation
+            if controller._check_process is not None or controller._resume_process is not None:
+                self.mode.blockSignals(True)
+                self.mode.setCurrentIndex(controller.exchange_mode.currentIndex())
+                self.mode.blockSignals(False)
+                self.status.setText("账户核验尚未结束，请完成后再切换环境。")
+                return
+            controller.exchange_mode.setCurrentIndex(self.mode.currentIndex())
         self._generation += 1
         self._draft = None
         self.trade_review.setPlainText("环境已切换。请重新检查参数并生成该环境的交易草稿。")
@@ -547,7 +618,7 @@ class ToolkitPage(QWidget):
         self.account_summary.setText("环境已切换 · 尚未查询该账户")
         self.account_stamp.setText("旧环境查询结果已清除")
         self.badge.setText(
-            "模拟环境 · 交易预览"
+            "模拟环境 · 官方接口"
             if self.mode.currentData() == "demo"
             else "真实资金账户 · 仅查询 / 草稿"
         )
