@@ -136,14 +136,12 @@ class MainWindow(QMainWindow):
     def _wire_mode(self, index: int, page: QWidget) -> None:
         if hasattr(page, "mode_changed"):
             page.mode_changed.connect(
-                lambda text: (
-                    self.mode_label.setText(text) if self.stack.currentIndex() == index else None
-                )
+                lambda text: self.mode_label.setText(text) if self.stack.currentIndex() == index else None
             )
 
     def _load_page(self, spec, index: int) -> QWidget:
         try:
-            if spec.key in {"auto_trader", "okx_trade"} and self.env_path is not None:
+            if spec.key in {"auto_trader", "selector_lab", "okx_trade"} and self.env_path is not None:
                 return spec.factory(env_path=self.env_path)
             return spec.factory()
         except (sqlite3.Error, OSError) as error:
@@ -217,9 +215,7 @@ class MainWindow(QMainWindow):
         collapsed = self.sidebar_collapsed
         self.sidebar.setMinimumWidth(52 if collapsed else 160)
         self.sidebar.setMaximumWidth(52 if collapsed else 320)
-        self.sidebar_layout.setContentsMargins(
-            8 if collapsed else 18, 16, 8 if collapsed else 18, 16
-        )
+        self.sidebar_layout.setContentsMargins(8 if collapsed else 18, 16, 8 if collapsed else 18, 16)
         for widget in self.brand_widgets:
             widget.setVisible(not collapsed)
         self.nav.setVisible(not collapsed)

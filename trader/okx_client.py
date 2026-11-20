@@ -177,16 +177,10 @@ class OkxClient:
             pos_mode = str(cfg.get("posMode", "net_mode"))
             self._pos_mode = pos_mode
             acct_lv = str(cfg.get("acctLv", ""))
-            perms = tuple(
-                sorted(p.strip() for p in str(cfg.get("perm", "")).split(",") if p.strip())
-            )
-            bal_row = self._retry_read(self.client.privateGetAccountBalance, {"ccy": "USDT"})[
-                "data"
-            ][0]
+            perms = tuple(sorted(p.strip() for p in str(cfg.get("perm", "")).split(",") if p.strip()))
+            bal_row = self._retry_read(self.client.privateGetAccountBalance, {"ccy": "USDT"})["data"][0]
             total_eq = Decimal(str(bal_row.get("totalEq") or "0"))
-            usdt_detail = next(
-                (d for d in bal_row.get("details", []) if d.get("ccy") == "USDT"), {}
-            )
+            usdt_detail = next((d for d in bal_row.get("details", []) if d.get("ccy") == "USDT"), {})
             usdt_eq = Decimal(str(usdt_detail.get("eq") or "0"))
             usdt_avail = Decimal(str(usdt_detail.get("availBal") or "0"))
             return AccountSummary(
@@ -234,11 +228,7 @@ class OkxClient:
         specs: dict[str, InstrumentSpec] = {}
         categories: dict[str, str] = {}
         for row in resp.get("data", []):
-            if (
-                row.get("state") != "live"
-                or row.get("settleCcy") != "USDT"
-                or row.get("ctType") != "linear"
-            ):
+            if row.get("state") != "live" or row.get("settleCcy") != "USDT" or row.get("ctType") != "linear":
                 continue
             inst_id = row["instId"]
             categories[inst_id] = str(row.get("instCategory") or "1")
@@ -303,9 +293,7 @@ class OkxClient:
 
     def fetch_price_limit(self, inst_id: str) -> tuple[Decimal, Decimal]:
         """Return (buyLmt, sellLmt) for an instrument."""
-        row = self._retry_read(self.client.publicGetPublicPriceLimit, {"instId": inst_id})["data"][
-            0
-        ]
+        row = self._retry_read(self.client.publicGetPublicPriceLimit, {"instId": inst_id})["data"][0]
         return Decimal(str(row["buyLmt"])), Decimal(str(row["sellLmt"]))
 
     def fetch_ticker(self, inst_id: str) -> dict[str, Any]:
@@ -326,20 +314,14 @@ class OkxClient:
         }
 
     def fetch_mark_price(self, inst_id: str) -> Decimal:
-        row = self._retry_read(
-            self.client.publicGetPublicMarkPrice, {"instType": "SWAP", "instId": inst_id}
-        )["data"][0]
+        row = self._retry_read(self.client.publicGetPublicMarkPrice, {"instType": "SWAP", "instId": inst_id})["data"][0]
         return Decimal(str(row["markPx"]))
 
     def fetch_funding_rate(self, inst_id: str) -> Decimal:
-        row = self._retry_read(self.client.publicGetPublicFundingRate, {"instId": inst_id})["data"][
-            0
-        ]
+        row = self._retry_read(self.client.publicGetPublicFundingRate, {"instId": inst_id})["data"][0]
         return Decimal(str(row.get("fundingRate") or "0"))
 
-    def fetch_closed_bars(
-        self, inst_id: str, timeframe: str = "5m", limit: int = 200
-    ) -> tuple[Bar, ...]:
+    def fetch_closed_bars(self, inst_id: str, timeframe: str = "5m", limit: int = 200) -> tuple[Bar, ...]:
         """Fetch confirmed closed OHLCV bars as validation_core Bar objects."""
         bar_str, step_ms = TIMEFRAME_TO_BAR[timeframe]
         by_start: dict[int, Bar] = {}
@@ -350,11 +332,7 @@ class OkxClient:
             params: dict[str, str] = {"instId": inst_id, "bar": bar_str, "limit": "300"}
             if after is not None:
                 params["after"] = after
-            endpoint = (
-                self.client.publicGetMarketCandles
-                if page == 0
-                else self.client.publicGetMarketHistoryCandles
-            )
+            endpoint = self.client.publicGetMarketCandles if page == 0 else self.client.publicGetMarketHistoryCandles
             rows = self._retry_read(endpoint, params).get("data", [])
             if not rows:
                 break
@@ -408,11 +386,7 @@ class OkxClient:
             if pos == 0:
                 continue
             raw_pos_side = str(r.get("posSide") or "net")
-            side = (
-                "LONG"
-                if (raw_pos_side == "long" or (raw_pos_side == "net" and pos > 0))
-                else "SHORT"
-            )
+            side = "LONG" if (raw_pos_side == "long" or (raw_pos_side == "net" and pos > 0)) else "SHORT"
             active.append(
                 {
                     "instId": r["instId"],
@@ -422,9 +396,7 @@ class OkxClient:
                     "qty": abs(pos),
                     "avgPx": Decimal(str(r.get("avgPx") or "0")),
                     "markPx": Decimal(str(r.get("markPx") or "0")),
-                    "liqPx": Decimal(str(r.get("liqPx") or "0"))
-                    if r.get("liqPx")
-                    else Decimal("0"),
+                    "liqPx": Decimal(str(r.get("liqPx") or "0")) if r.get("liqPx") else Decimal("0"),
                     "upl": Decimal(str(r.get("upl") or "0")),
                     "uplRatio": Decimal(str(r.get("uplRatio") or "0")),
                     "lever": str(r.get("lever") or ""),
@@ -447,9 +419,7 @@ class OkxClient:
             if inst_id:
                 params["instId"] = inst_id
             try:
-                rows = self._retry_read(self.client.privateGetTradeOrdersAlgoPending, params).get(
-                    "data", []
-                )
+                rows = self._retry_read(self.client.privateGetTradeOrdersAlgoPending, params).get("data", [])
                 result.extend(rows)
             except Exception:  # noqa: BLE001
                 continue
@@ -457,16 +427,14 @@ class OkxClient:
 
     def fetch_order(self, inst_id: str, ord_id: str) -> dict[str, Any] | None:
         try:
-            rows = self._retry_read(
-                self.client.privateGetTradeOrder, {"instId": inst_id, "ordId": ord_id}
-            ).get("data", [])
+            rows = self._retry_read(self.client.privateGetTradeOrder, {"instId": inst_id, "ordId": ord_id}).get(
+                "data", []
+            )
             return rows[0] if rows else None
         except Exception:  # noqa: BLE001
             return None
 
-    def fetch_recent_fills(
-        self, inst_id: str | None = None, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def fetch_recent_fills(self, inst_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         params: dict[str, str] = {"instType": "SWAP", "limit": str(limit)}
         if inst_id:
             params["instId"] = inst_id
@@ -588,9 +556,7 @@ class OkxClient:
         resp = self.client.privatePostTradeClosePosition(body)
         rows = resp.get("data", [])
         if resp.get("code") not in (None, "0") or not rows:
-            raise RuntimeError(
-                f"OKX 平仓失败 ({inst_id}): code={resp.get('code')} msg={resp.get('msg')}"
-            )
+            raise RuntimeError(f"OKX 平仓失败 ({inst_id}): code={resp.get('code')} msg={resp.get('msg')}")
         return rows[0]
 
     def cancel_order(self, inst_id: str, ord_id: str) -> None:

@@ -203,9 +203,7 @@ def evaluate_symbol(
         if not bars or len(bars) < entry.min_bars:
             per_strategy[sid] = ("SKIP", f"WARMUP ({len(bars)}/{entry.min_bars})")
             continue
-        if entry.timeframe == "15m" and (
-            decision_at_ms % 900_000 != 0 or bars[-1].end_ms != decision_at_ms
-        ):
+        if entry.timeframe == "15m" and (decision_at_ms % 900_000 != 0 or bars[-1].end_ms != decision_at_ms):
             per_strategy[sid] = ("SKIP", "WAIT_15M_CLOSE")
             continue
         try:
@@ -216,9 +214,7 @@ def evaluate_symbol(
                 parameters=readonly(cleaned),
                 parameter_set_id=digest(cleaned),
                 background=(),
-                last_exit_at_ms=last_exit_at_ms
-                if (last_exit_at_ms and last_exit_at_ms <= decision_at_ms)
-                else None,
+                last_exit_at_ms=last_exit_at_ms if (last_exit_at_ms and last_exit_at_ms <= decision_at_ms) else None,
             )
             plan = entry.plugin.analyze(bars, ctx)
             plans.append(plan)

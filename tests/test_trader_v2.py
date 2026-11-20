@@ -47,9 +47,7 @@ def _sample_plan(side: str = "LONG", entry: str = "60000", stop: str = "59400") 
 
 def test_settings_roundtrip(tmp_path: Path) -> None:
     p = tmp_path / "settings.json"
-    s = TraderSettings(
-        margin_mode="cross", leverage=10, sizing_mode="fixed_usdt", fixed_margin_usdt=50.0
-    )
+    s = TraderSettings(margin_mode="cross", leverage=10, sizing_mode="fixed_usdt", fixed_margin_usdt=50.0)
     s.save(p)
     loaded = TraderSettings.load(p)
     assert loaded.margin_mode == "cross"
@@ -80,9 +78,7 @@ def test_risk_sizing_risk_pct_and_fixed_usdt() -> None:
     assert r1.order.take_profit_price == Decimal("61200.0")
 
     # Fixed margin 100 USDT at 3x = 300 USDT notional -> 300 / 600 = 0.50 contracts
-    s2 = TraderSettings(
-        leverage=3, sizing_mode="fixed_usdt", fixed_margin_usdt=100.0, order_type="market"
-    )
+    s2 = TraderSettings(leverage=3, sizing_mode="fixed_usdt", fixed_margin_usdt=100.0, order_type="market")
     r2 = size_and_check(
         plan=plan,
         spec=spec,
@@ -213,6 +209,50 @@ def test_strategy_runner_synthetic_bars() -> None:
     assert len(outcome.per_strategy) == 3
 
 
+def test_chan_theory_and_adaptive_selector() -> None:
+    import numpy as np
+
+    from strategies_v2.base import MarketContext
+    from strategies_v2.chan import analyze_chan
+    from strategies_v2.registry import ALL_STRATEGIES_V2, fast_strategies_v2
+    from trader.adaptive_selector import select_for_coin
+
+    assert len(ALL_STRATEGIES_V2) == 31
+    assert len(fast_strategies_v2()) == 29
+
+    # Build a synthetic multi-swing 260-bar series (trend + oscillation waves -> produces fractals, strokes, hub)
+    n = 260
+    t = np.arange(n, dtype=np.float64)
+    close = 100.0 + 0.05 * t + 3.0 * np.sin(t / 4.5) + 0.8 * np.cos(t / 2.3)
+    open_ = np.roll(close, 1)
+    open_[0] = close[0]
+    high = np.maximum(open_, close) + 0.4
+    low = np.minimum(open_, close) - 0.4
+    vol = np.full(n, 1000.0, dtype=np.float64)
+    ts = (1_700_000_100_000 - (1_700_000_100_000 % 300_000)) + np.arange(1, n + 1, dtype=np.int64) * 300_000
+
+    ctx = MarketContext(
+        inst_id="SOL-USDT-SWAP",
+        ts_ms=ts,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=vol,
+        funding_rate=0.0001,
+    )
+    ch = analyze_chan(ctx)
+    assert len(ch.fractals) >= 4
+    assert len(ch.strokes) >= 3
+    assert ch.latest_zhongshu is not None
+
+    report = select_for_coin(ctx, top_k=3, lookback_bars=140)
+    assert len(report.selected_strategies) == 3
+    assert len(report.all_scores) == 29
+    assert report.profile.primary_regime in {"TREND", "RANGE", "SQUEEZE", "CROWDED_FUNDING", "TRANSITION"}
+    assert report.consensus_side in {"LONG", "SHORT", "NO_TRADE"}
+
+
 def test_v2_main_window_smoke() -> None:
     import os
 
@@ -223,8 +263,15 @@ def test_v2_main_window_smoke() -> None:
     from app.pages import PAGES
 
     app = QApplication.instance() or QApplication([])
-    assert [p.key for p in PAGES] == ["auto_trader", "okx_trade", "batch", "research", "data"]
+    assert [p.key for p in PAGES] == [
+        "auto_trader",
+        "selector_lab",
+        "okx_trade",
+        "batch",
+        "research",
+        "data",
+    ]
     win = MainWindow(lazy_pages=False)
-    assert win.stack.count() == 5
+    assert win.stack.count() == 6
     win.close()
     app.processEvents()

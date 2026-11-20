@@ -68,6 +68,9 @@ class TraderSettings:
     consec_loss_limit: int = 5
 
     # Universe & strategy selection
+    selection_mode: str = "adaptive"  # "adaptive" (per-coin quant profiler + walk-forward Top-K) | "classic"
+    adaptive_top_k: int = 3  # how many top strategies to select per coin in adaptive mode
+    adaptive_lookback_bars: int = 240  # recent 5m bars used for rolling walk-forward scoring
     fixed_symbols: list[str] = field(default_factory=lambda: ["BTC-USDT-SWAP", "ETH-USDT-SWAP"])
     top_volume_n: int = 10  # auto-add top N 24h volume USDT-SWAP contracts
     enabled_strategies: list[str] = field(default_factory=lambda: list(DEFAULT_ENABLED_STRATEGIES))
@@ -100,6 +103,10 @@ class TraderSettings:
             raise ValueError(f"top_volume_n must be >= 0, got {self.top_volume_n}")
         if self.poll_interval_sec < 3:
             raise ValueError("poll_interval_sec must be >= 3")
+        if self.selection_mode not in {"adaptive", "classic"}:
+            raise ValueError(f"Invalid selection_mode: {self.selection_mode}")
+        if not 1 <= int(self.adaptive_top_k) <= 10:
+            raise ValueError("adaptive_top_k must be 1..10")
 
     def save(self, path: Path = DEFAULT_SETTINGS_PATH) -> None:
         self.validate()

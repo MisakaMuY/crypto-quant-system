@@ -315,6 +315,16 @@ class AutoTraderPage(QWidget):
         g_strat = QGroupBox("交易币池与策略选择")
         v3 = QVBoxLayout(g_strat)
         f3 = QFormLayout()
+        self.cb_sel_mode = QComboBox()
+        self.cb_sel_mode.addItem("智能择策（单币量化画像+29策略滚动实证自动选Top-K）", "adaptive")
+        self.cb_sel_mode.addItem("经典手动勾选（仅用下方勾选的策略）", "classic")
+        f3.addRow("择策模式", self.cb_sel_mode)
+
+        self.sp_top_k = QSpinBox()
+        self.sp_top_k.setRange(1, 8)
+        self.sp_top_k.setSuffix(" 个/币")
+        f3.addRow("智能择策 Top-K", self.sp_top_k)
+
         self.ed_fixed_symbols = QLineEdit()
         self.ed_fixed_symbols.setPlaceholderText("BTC-USDT-SWAP, ETH-USDT-SWAP")
         f3.addRow("固定币种", self.ed_fixed_symbols)
@@ -370,9 +380,7 @@ class AutoTraderPage(QWidget):
         w_orders = QWidget()
         lo = QVBoxLayout(w_orders)
         lo.addWidget(QLabel("普通委托挂单"))
-        self.tbl_orders = self._make_table(
-            ["合约", "方向", "类型", "委托价", "数量", "状态", "委托ID", "操作"]
-        )
+        self.tbl_orders = self._make_table(["合约", "方向", "类型", "委托价", "数量", "状态", "委托ID", "操作"])
         lo.addWidget(self.tbl_orders)
         lo.addWidget(QLabel("交易所端止盈 / 止损条件单"))
         self.tbl_algos = self._make_table(
@@ -382,9 +390,7 @@ class AutoTraderPage(QWidget):
         tabs.addTab(w_orders, "委托与止盈止损 (0)")
 
         # Tab 3: Live Strategy Scan
-        self.tbl_scans = self._make_table(
-            ["合约", "行情状态", "结论", "入选策略", "说明/原因", "更新时间"]
-        )
+        self.tbl_scans = self._make_table(["合约", "行情状态", "结论", "入选策略", "说明/原因", "更新时间"])
         tabs.addTab(self.tbl_scans, "实时策略扫描")
 
         # Tab 4: Closed Trades History
@@ -395,9 +401,7 @@ class AutoTraderPage(QWidget):
         bar_h.addStretch(1)
         btn_csv = QPushButton("打开 trades.csv 目录")
         btn_csv.clicked.connect(
-            lambda: QDesktopServices.openUrl(
-                QUrl.fromLocalFile(str(self.engine.store.db_path.parent))
-            )
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.engine.store.db_path.parent)))
         )
         bar_h.addWidget(btn_csv)
         lh.addLayout(bar_h)
@@ -461,6 +465,8 @@ class AutoTraderPage(QWidget):
         self.sp_daily_stop.setValue(s.daily_loss_limit_pct)
         self.chk_consec_stop.setChecked(s.consec_loss_stop_enabled)
         self.sp_consec_stop.setValue(s.consec_loss_limit)
+        self.cb_sel_mode.setCurrentIndex(0 if s.selection_mode == "adaptive" else 1)
+        self.sp_top_k.setValue(s.adaptive_top_k)
         self.ed_fixed_symbols.setText(", ".join(s.fixed_symbols))
         self.sp_top_n.setValue(s.top_volume_n)
         self.sp_poll.setValue(s.poll_interval_sec)
@@ -470,11 +476,7 @@ class AutoTraderPage(QWidget):
         self._update_mode_badge()
 
     def _read_settings_from_ui(self) -> TraderSettings:
-        fixed = [
-            x.strip().upper()
-            for x in self.ed_fixed_symbols.text().replace("，", ",").split(",")
-            if x.strip()
-        ]
+        fixed = [x.strip().upper() for x in self.ed_fixed_symbols.text().replace("，", ",").split(",") if x.strip()]
         enabled = [sid for sid, chk in self.strategy_checks.items() if chk.isChecked()]
         return TraderSettings(
             mode=self.mode_combo.currentData(),
@@ -496,6 +498,8 @@ class AutoTraderPage(QWidget):
             daily_loss_limit_pct=self.sp_daily_stop.value(),
             consec_loss_stop_enabled=self.chk_consec_stop.isChecked(),
             consec_loss_limit=self.sp_consec_stop.value(),
+            selection_mode=self.cb_sel_mode.currentData(),
+            adaptive_top_k=self.sp_top_k.value(),
             fixed_symbols=fixed or ["BTC-USDT-SWAP", "ETH-USDT-SWAP"],
             top_volume_n=self.sp_top_n.value(),
             enabled_strategies=enabled,
@@ -687,8 +691,8 @@ class AutoTraderPage(QWidget):
             btn_close = QPushButton("市价平仓")
             btn_close.setObjectName("DangerSmall")
             btn_close.clicked.connect(
-                lambda checked=False, i=p["instId"], ps=p["posSide"], mm=p["mgnMode"]: (
-                    self._close_position_clicked(i, ps, mm)
+                lambda checked=False, i=p["instId"], ps=p["posSide"], mm=p["mgnMode"]: self._close_position_clicked(
+                    i, ps, mm
                 )
             )
             self.tbl_positions.setCellWidget(r, 9, btn_close)
@@ -712,9 +716,7 @@ class AutoTraderPage(QWidget):
             ord_val = str(o.get("ordId", ""))
             btn_cxl = QPushButton("撤单")
             btn_cxl.setObjectName("DangerSmall")
-            btn_cxl.clicked.connect(
-                lambda checked=False, i=inst_val, oid=ord_val: self._cancel_order_clicked(i, oid)
-            )
+            btn_cxl.clicked.connect(lambda checked=False, i=inst_val, oid=ord_val: self._cancel_order_clicked(i, oid))
             self.tbl_orders.setCellWidget(r, 7, btn_cxl)
 
         self.tbl_algos.setRowCount(len(snap.algo_orders))
@@ -734,9 +736,7 @@ class AutoTraderPage(QWidget):
             algo_val = str(a.get("algoId", ""))
             btn_acxl = QPushButton("撤单")
             btn_acxl.setObjectName("DangerSmall")
-            btn_acxl.clicked.connect(
-                lambda checked=False, i=ainst_val, aid=algo_val: self._cancel_algo_clicked(i, aid)
-            )
+            btn_acxl.clicked.connect(lambda checked=False, i=ainst_val, aid=algo_val: self._cancel_algo_clicked(i, aid))
             self.tbl_algos.setCellWidget(r, 7, btn_acxl)
 
         # 3. Scans Table

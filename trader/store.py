@@ -143,16 +143,12 @@ class TraderStore:
             qty=Decimal(row["qty"]),
             entry_price=Decimal(row["entry_price"]),
             stop_price=Decimal(row["stop_price"]) if row["stop_price"] else None,
-            take_profit_price=(
-                Decimal(row["take_profit_price"]) if row["take_profit_price"] else None
-            ),
+            take_profit_price=(Decimal(row["take_profit_price"]) if row["take_profit_price"] else None),
             opened_ms=int(row["opened_ms"]),
             valid_until_ms=int(row["valid_until_ms"]),
             hold_ms=int(row["hold_ms"]),
             stagnation_ms=int(row["stagnation_ms"]) if row["stagnation_ms"] is not None else None,
-            stagnation_min_r=(
-                Decimal(row["stagnation_min_r"]) if row["stagnation_min_r"] else None
-            ),
+            stagnation_min_r=(Decimal(row["stagnation_min_r"]) if row["stagnation_min_r"] else None),
             signal_exit=row["signal_exit"],
             closed_ms=int(row["closed_ms"]) if row["closed_ms"] is not None else None,
             exit_price=Decimal(row["exit_price"]) if row["exit_price"] else None,
@@ -196,9 +192,7 @@ class TraderStore:
             )
             return int(cur.lastrowid)
 
-    def mark_open(
-        self, trade_id: int, fill_price: Decimal, fill_qty: Decimal, opened_ms: int
-    ) -> None:
+    def mark_open(self, trade_id: int, fill_price: Decimal, fill_qty: Decimal, opened_ms: int) -> None:
         with closing(self._connect()) as db, db:
             db.execute(
                 "UPDATE trades SET status='OPEN', entry_price=?, qty=?, opened_ms=? WHERE id=?",
@@ -262,9 +256,7 @@ class TraderStore:
     def daily_stats(self, mode: str) -> tuple[Decimal, int]:
         """Return (today_realized_pnl_usdt, consecutive_losses) for optional circuit checks."""
         now_utc = datetime.now(UTC)
-        day_start_ms = int(
-            datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=UTC).timestamp() * 1000
-        )
+        day_start_ms = int(datetime(now_utc.year, now_utc.month, now_utc.day, tzinfo=UTC).timestamp() * 1000)
         with closing(self._connect()) as db:
             rows = db.execute(
                 "SELECT realized_pnl, closed_ms FROM trades WHERE mode=? AND status='CLOSED' "
@@ -313,15 +305,11 @@ class TraderStore:
                 ),
             )
             # Keep scan_log bounded to latest 2000 rows
-            db.execute(
-                "DELETE FROM scan_log WHERE id NOT IN (SELECT id FROM scan_log ORDER BY id DESC LIMIT 2000)"
-            )
+            db.execute("DELETE FROM scan_log WHERE id NOT IN (SELECT id FROM scan_log ORDER BY id DESC LIMIT 2000)")
 
     def recent_scans(self, mode: str, limit: int = 100) -> list[dict[str, Any]]:
         with closing(self._connect()) as db:
-            rows = db.execute(
-                "SELECT * FROM scan_log WHERE mode=? ORDER BY id DESC LIMIT ?", (mode, limit)
-            ).fetchall()
+            rows = db.execute("SELECT * FROM scan_log WHERE mode=? ORDER BY id DESC LIMIT ?", (mode, limit)).fetchall()
         return [dict(r) for r in rows]
 
     def export_csv(self, csv_path: Path | None = None) -> Path:

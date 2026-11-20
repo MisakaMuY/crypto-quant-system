@@ -10,6 +10,7 @@ from app.pages.batch import BatchPage
 from app.pages.data_page import DataPage
 from app.pages.okx_trade import OkxTradePage
 from app.pages.research import ResearchPage
+from app.pages.selector_lab import SelectorLabPage
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,7 @@ class PageSpec:
 
 PAGES: tuple[PageSpec, ...] = (
     PageSpec(key="auto_trader", title="自动交易", factory=AutoTraderPage),
+    PageSpec(key="selector_lab", title="智能择策", factory=SelectorLabPage),
     PageSpec(key="okx_trade", title="行情与下单", factory=OkxTradePage),
     PageSpec(key="batch", title="历史回测", factory=BatchPage),
     PageSpec(key="research", title="策略研究", factory=ResearchPage),

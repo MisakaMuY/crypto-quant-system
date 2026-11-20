@@ -11,6 +11,12 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from strategies_v2.base import MarketContext
+from trader.adaptive_selector import (
+    CoinSelectionReport,
+    select_for_coin,
+    signal_to_frozen_plan,
+)
 from trader.config import TraderSettings
 from trader.okx_client import DEFAULT_ENV_PATH, AccountSummary, OkxClient
 from trader.risk import size_and_check
@@ -184,9 +190,7 @@ class AutoTradingEngine:
                         realized_pnl=pnl,
                         fee=fee,
                     )
-                    self._emit_log(
-                        f"启动对账: {trade.inst_id} {trade.side} 已在离线期间平仓，PnL={pnl:.4f}"
-                    )
+                    self._emit_log(f"启动对账: {trade.inst_id} {trade.side} 已在离线期间平仓，PnL={pnl:.4f}")
 
     def run_one_cycle(self) -> EngineSnapshot:
         """Execute a single management + scan + entry cycle and return fresh snapshot."""
@@ -200,10 +204,7 @@ class AutoTradingEngine:
         algo_orders = client.fetch_algo_orders()
 
         # 2. Refresh universe periodically
-        if (
-            not self._universe
-            or now_ms - self._universe_updated_ms >= self.settings.universe_refresh_min * 60_000
-        ):
+        if not self._universe or now_ms - self._universe_updated_ms >= self.settings.universe_refresh_min * 60_000:
             self._universe = client.fetch_top_volume_swaps(
                 top_n=self.settings.top_volume_n,
                 fixed_symbols=self.settings.fixed_symbols,
@@ -227,14 +228,44 @@ class AutoTradingEngine:
         managed = self.store.active_trades(self.settings.mode)
         open_symbols = {t.inst_id for t in managed}
         today_pnl, consec_losses = self.store.daily_stats(self.settings.mode)
-        daily_loss_pct = (
-            max(Decimal("0"), -today_pnl / equity * Decimal("100")) if equity > 0 else Decimal("0")
-        )
+        daily_loss_pct = max(Decimal("0"), -today_pnl / equity * Decimal("100")) if equity > 0 else Decimal("0")
 
         # 4. Scan symbols for signals & entries
-        need_15m = "STR017_FALSE_BREAK_15M_RESEARCH" in self.settings.enabled_strategies
-        need_p01 = "P01_DUAL_5M" in self.settings.enabled_strategies
-        bars_5m_target = 6100 if need_p01 else 160
+        is_adaptive = self.settings.selection_mode == "adaptive"
+        need_15m = (not is_adaptive) and ("STR017_FALSE_BREAK_15M_RESEARCH" in self.settings.enabled_strategies)
+        need_p01 = (not is_adaptive) and ("P01_DUAL_5M" in self.settings.enabled_strategies)
+        bars_5m_target = (
+            max(340, self.settings.adaptive_lookback_bars + 90) if is_adaptive else (6100 if need_p01 else 160)
+        )
+
+        # Pre-fetch BTC bars + cross-sectional 24-bar returns when in adaptive mode
+        btc_close_arr = None
+        xs_ranks: dict[str, float] = {}
+        if is_adaptive:
+            try:
+                btc_bars = self._fetch_bars_cached(client, "BTC-USDT-SWAP", "5m", bars_5m_target)
+                if btc_bars:
+                    import numpy as np
+
+                    btc_close_arr = np.array([float(b.close) for b in btc_bars], dtype=np.float64)
+            except Exception:  # noqa: BLE001
+                btc_close_arr = None
+            ret_map: dict[str, float] = {}
+            for sym in list(self._universe):
+                try:
+                    sb = self._fetch_bars_cached(client, sym, "5m", bars_5m_target)
+                    if len(sb) >= 26:
+                        c0 = float(sb[-25].close)
+                        c1 = float(sb[-1].close)
+                        if c0 > 0:
+                            ret_map[sym] = (c1 - c0) / c0
+                except Exception:  # noqa: BLE001
+                    continue
+            if len(ret_map) >= 2:
+                ordered_syms = sorted(ret_map.keys(), key=lambda k: ret_map[k])
+                denom = max(1, len(ordered_syms) - 1)
+                for idx_s, sym in enumerate(ordered_syms):
+                    xs_ranks[sym] = idx_s / denom
 
         for inst_id in list(self._universe):
             if self._stop_event.is_set():
@@ -257,8 +288,30 @@ class AutoTradingEngine:
                 cond_plan = self._check_conditional_trigger(inst_id, bars_5m[-1], now_ms)
                 plan_to_execute: FrozenPlan | None = cond_plan
 
-                outcome: EvaluationOutcome | None = None
-                if plan_to_execute is None:
+                if plan_to_execute is None and is_adaptive:
+                    fr = 0.0
+                    try:
+                        fr = float(client.fetch_funding_rate(inst_id))
+                    except Exception:  # noqa: BLE001
+                        fr = 0.0
+                    ctx = MarketContext.from_bars(
+                        inst_id,
+                        bars_5m,
+                        funding_rate=fr,
+                        btc_close=btc_close_arr
+                        if (btc_close_arr is not None and len(btc_close_arr) >= len(bars_5m))
+                        else None,
+                        xs_return_rank=xs_ranks.get(inst_id),
+                    )
+                    report: CoinSelectionReport = select_for_coin(
+                        ctx,
+                        top_k=self.settings.adaptive_top_k,
+                        lookback_bars=self.settings.adaptive_lookback_bars,
+                    )
+                    self._record_adaptive_scan(report)
+                    if report.consensus_signal is not None:
+                        plan_to_execute = signal_to_frozen_plan(inst_id, latest_bar_ms, report.consensus_signal)
+                elif plan_to_execute is None:
                     last_exit = self.store.last_exit_ms(self.settings.mode, inst_id)
                     outcome = evaluate_symbol(
                         inst_id=inst_id,
@@ -330,9 +383,7 @@ class AutoTradingEngine:
                 pass
         return snap
 
-    def _fetch_bars_cached(
-        self, client: OkxClient, inst_id: str, timeframe: str, target_len: int
-    ) -> tuple[Bar, ...]:
+    def _fetch_bars_cached(self, client: OkxClient, inst_id: str, timeframe: str, target_len: int) -> tuple[Bar, ...]:
         cache = self._bars_5m_cache if timeframe == "5m" else self._bars_15m_cache
         existing = cache.get(inst_id, ())
         if len(existing) >= target_len:
@@ -348,9 +399,7 @@ class AutoTradingEngine:
         cache[inst_id] = bars
         return bars
 
-    def _check_conditional_trigger(
-        self, inst_id: str, latest_bar: Bar, now_ms: int
-    ) -> FrozenPlan | None:
+    def _check_conditional_trigger(self, inst_id: str, latest_bar: Bar, now_ms: int) -> FrozenPlan | None:
         plan = self._pending_conditionals.get(inst_id)
         if plan is None:
             return None
@@ -358,31 +407,64 @@ class AutoTradingEngine:
             self._pending_conditionals.pop(inst_id, None)
             self._emit_log(f"条件单过期撤销: {inst_id} {plan.strategy_id}")
             return None
-        if (
-            plan.trigger == "CLOSE_ABOVE"
-            and plan.trigger_price
-            and latest_bar.close > plan.trigger_price
-        ):
+        if plan.trigger == "CLOSE_ABOVE" and plan.trigger_price and latest_bar.close > plan.trigger_price:
             self._pending_conditionals.pop(inst_id, None)
             self._emit_log(f"条件单触发 (CLOSE_ABOVE): {inst_id} close={latest_bar.close}")
             return plan
-        if (
-            plan.trigger == "CLOSE_BELOW"
-            and plan.trigger_price
-            and latest_bar.close < plan.trigger_price
-        ):
+        if plan.trigger == "CLOSE_BELOW" and plan.trigger_price and latest_bar.close < plan.trigger_price:
             self._pending_conditionals.pop(inst_id, None)
             self._emit_log(f"条件单触发 (CLOSE_BELOW): {inst_id} close={latest_bar.close}")
             return plan
         return None
+
+    def _record_adaptive_scan(self, report: CoinSelectionReport) -> None:
+        p = report.profile
+        top_label = ", ".join(r.catalog_ref for r in report.selected_strategies)
+        chan_tag = f" | 缠:{p.chan.bs_point}" if p.chan.bs_point != "NONE" else ""
+        row = {
+            "inst_id": p.inst_id,
+            "regime": f"{p.primary_regime} (ER={p.kaufman_er:.2f}, VR={p.variance_ratio:.2f}{chan_tag})",
+            "decision": report.consensus_side,
+            "strategy_id": top_label,
+            "reason": report.consensus_reason,
+            "per_strategy": {
+                r.strategy_id: (r.live_signal.side, f"score={r.composite_score:.0f}")
+                for r in report.selected_strategies
+            },
+            "ts": datetime.now(UTC).strftime("%H:%M:%S"),
+        }
+        self._latest_scans[p.inst_id] = row
+        self.store.log_scan(
+            mode=self.settings.mode,
+            inst_id=p.inst_id,
+            regime=row["regime"],
+            decision=report.consensus_side,
+            strategy_id=top_label,
+            reason=report.consensus_reason,
+            detail={
+                "er": round(p.kaufman_er, 3),
+                "vr": round(p.variance_ratio, 3),
+                "adx": round(p.adx, 1),
+                "chan_bs": p.chan.bs_point,
+                "selected": [
+                    {
+                        "id": r.strategy_id,
+                        "score": round(r.composite_score, 1),
+                        "trades": r.trades,
+                        "wr": round(r.win_rate, 2),
+                        "exp_r": round(r.expectancy_r, 2),
+                    }
+                    for r in report.selected_strategies
+                ],
+            },
+        )
 
     def _record_scan(self, outcome: EvaluationOutcome) -> None:
         decision = outcome.selected_plan.decision if outcome.selected_plan else "NO_TRADE"
         strategy_id = outcome.selected_plan.strategy_id if outcome.selected_plan else "-"
         row = {
             "inst_id": outcome.inst_id,
-            "regime": outcome.regime
-            + (f" ({outcome.regime_direction})" if outcome.regime_direction else ""),
+            "regime": outcome.regime + (f" ({outcome.regime_direction})" if outcome.regime_direction else ""),
             "decision": decision,
             "strategy_id": strategy_id,
             "reason": outcome.selected_reason,
@@ -429,9 +511,7 @@ class AutoTradingEngine:
             consec_losses=consec_losses,
         )
         if not risk.allowed or risk.order is None:
-            self._emit_log(
-                f"信号未下单 ({inst_id} {plan.strategy_id} {plan.decision}): {risk.reason}"
-            )
+            self._emit_log(f"信号未下单 ({inst_id} {plan.strategy_id} {plan.decision}): {risk.reason}")
             if inst_id in self._latest_scans:
                 self._latest_scans[inst_id]["reason"] = f"BLOCKED: {risk.reason}"
             return False
@@ -511,9 +591,7 @@ class AutoTradingEngine:
             fill_px = Decimal(str(od.get("avgPx") or trade.entry_price))
             fill_qty = Decimal(str(od.get("accFillSz") or trade.qty))
             self.store.mark_open(trade.id, fill_px, fill_qty, now_ms)
-            self._emit_log(
-                f"限价入场成交 #{trade.id} [{trade.inst_id}] {trade.side} {fill_qty}张 @ {fill_px}"
-            )
+            self._emit_log(f"限价入场成交 #{trade.id} [{trade.inst_id}] {trade.side} {fill_qty}张 @ {fill_px}")
         elif state in {"canceled", "mmp_canceled"}:
             self.store.mark_closed(trade.id, exit_price=None, exit_reason="ENTRY_CANCELED")
             self._emit_log(f"限价入场已撤 #{trade.id} [{trade.inst_id}]")
@@ -539,9 +617,7 @@ class AutoTradingEngine:
                     reason = "TAKE_PROFIT_FILLED"
                 else:
                     reason = "STOP_LOSS_FILLED"
-            self.store.mark_closed(
-                trade.id, exit_price=exit_px, exit_reason=reason, realized_pnl=pnl, fee=fee
-            )
+            self.store.mark_closed(trade.id, exit_price=exit_px, exit_reason=reason, realized_pnl=pnl, fee=fee)
             self._emit_log(
                 f"交易所已平仓 #{trade.id} [{trade.inst_id}] {trade.side} | 原因={reason} "
                 f"| 平仓价={exit_px} | 盈亏={pnl:.4f} USDT | 手续费={fee:.4f}"
@@ -573,25 +649,19 @@ class AutoTradingEngine:
 
         if exit_reason is None and self.settings.enable_signal_exit and trade.signal_exit:
             bars_5m = self._bars_5m_cache.get(trade.inst_id, ())
-            if bars_5m and should_signal_exit(
-                signal_exit=trade.signal_exit, side=trade.side, bars_5m=bars_5m
-            ):
+            if bars_5m and should_signal_exit(signal_exit=trade.signal_exit, side=trade.side, bars_5m=bars_5m):
                 exit_reason = f"EXIT_SIGNAL ({trade.signal_exit})"
 
         if exit_reason:
             # Avoid duplicate close orders if a close order is already resting (e.g. demo price limit)
             close_side = "sell" if trade.side == "LONG" else "buy"
-            existing_close = [
-                o for o in client.fetch_open_orders(trade.inst_id) if o.get("side") == close_side
-            ]
+            existing_close = [o for o in client.fetch_open_orders(trade.inst_id) if o.get("side") == close_side]
             if existing_close:
                 self._emit_log(
                     f"平仓委托等待撮合 #{trade.id} [{trade.inst_id}] ({exit_reason}, ordId={existing_close[0].get('ordId')})"
                 )
                 return
-            self._emit_log(
-                f"触发自动平仓 #{trade.id} [{trade.inst_id}] {trade.side}: {exit_reason}"
-            )
+            self._emit_log(f"触发自动平仓 #{trade.id} [{trade.inst_id}] {trade.side}: {exit_reason}")
             client.close_position(
                 inst_id=trade.inst_id,
                 pos_side=live_pos["posSide"],
@@ -605,17 +675,12 @@ class AutoTradingEngine:
                 )
                 return
             pnl, fee, exit_px = self._lookup_close_fill(client, trade)
-            self.store.mark_closed(
-                trade.id, exit_price=exit_px, exit_reason=exit_reason, realized_pnl=pnl, fee=fee
-            )
+            self.store.mark_closed(trade.id, exit_price=exit_px, exit_reason=exit_reason, realized_pnl=pnl, fee=fee)
             self._emit_log(
-                f"已自动平仓 #{trade.id} [{trade.inst_id}] | 平仓价={exit_px} "
-                f"| 盈亏={pnl:.4f} USDT | 手续费={fee:.4f}"
+                f"已自动平仓 #{trade.id} [{trade.inst_id}] | 平仓价={exit_px} | 盈亏={pnl:.4f} USDT | 手续费={fee:.4f}"
             )
 
-    def _lookup_close_fill(
-        self, client: OkxClient, trade: ManagedTrade
-    ) -> tuple[Decimal, Decimal, Decimal | None]:
+    def _lookup_close_fill(self, client: OkxClient, trade: ManagedTrade) -> tuple[Decimal, Decimal, Decimal | None]:
         """Inspect recent OKX fills for this symbol since opened_ms to extract realized PnL & fee."""
         try:
             fills = client.fetch_recent_fills(trade.inst_id, limit=20)
@@ -729,9 +794,7 @@ class AutoTradingEngine:
             if t.inst_id == inst_id and t.status == "OPEN":
                 time.sleep(0.3)
                 pnl, fee, exit_px = self._lookup_close_fill(client, t)
-                self.store.mark_closed(
-                    t.id, exit_price=exit_px, exit_reason="MANUAL_CLOSE", realized_pnl=pnl, fee=fee
-                )
+                self.store.mark_closed(t.id, exit_price=exit_px, exit_reason="MANUAL_CLOSE", realized_pnl=pnl, fee=fee)
         self._emit_log(f"手动平仓完成 [{inst_id}] ({margin_mode}/{pos_side})")
         return res
 
@@ -815,9 +878,7 @@ class AutoTradingEngine:
 
         time.sleep(1.5)
         self._emit_log(f"[管道自测] 3/3 正在市价平仓 {inst_id} 并撤销附带止盈止损...")
-        close_res = client.close_position(
-            inst_id=inst_id, pos_side=pos_side, margin_mode=self.settings.margin_mode
-        )
+        close_res = client.close_position(inst_id=inst_id, pos_side=pos_side, margin_mode=self.settings.margin_mode)
         time.sleep(1.0)
         after_pos = client.fetch_positions(inst_id)
         after_algos = client.fetch_algo_orders(inst_id)
@@ -846,9 +907,7 @@ class AutoTradingEngine:
                 signal_exit=None,
             ),
         )
-        self.store.mark_closed(
-            tid, exit_price=exit_px, exit_reason="PIPELINE_TEST_OK", realized_pnl=pnl, fee=fee
-        )
+        self.store.mark_closed(tid, exit_price=exit_px, exit_reason="PIPELINE_TEST_OK", realized_pnl=pnl, fee=fee)
         self._emit_log(
             f"[管道自测] 全部通过！平仓价={exit_px} | PnL={pnl:.4f} USDT | 手续费={fee:.4f} | "
             f"剩余持仓={len(after_pos)} | 剩余条件单={len(after_algos)}"

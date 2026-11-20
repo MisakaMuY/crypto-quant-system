@@ -89,16 +89,12 @@ def size_and_check(
         return RiskResult(False, "NO_TRADE_SIGNAL")
 
     if open_position_count >= settings.max_positions:
-        return RiskResult(
-            False, f"MAX_POSITIONS_REACHED ({open_position_count}/{settings.max_positions})"
-        )
+        return RiskResult(False, f"MAX_POSITIONS_REACHED ({open_position_count}/{settings.max_positions})")
 
     if settings.one_position_per_symbol and symbol_has_position:
         return RiskResult(False, "SYMBOL_ALREADY_OPEN")
 
-    if settings.daily_loss_stop_enabled and daily_loss_pct >= Decimal(
-        str(settings.daily_loss_limit_pct)
-    ):
+    if settings.daily_loss_stop_enabled and daily_loss_pct >= Decimal(str(settings.daily_loss_limit_pct)):
         return RiskResult(
             False,
             f"DAILY_LOSS_STOP ({daily_loss_pct:.2f}% >= {settings.daily_loss_limit_pct}%)",
@@ -174,9 +170,7 @@ def size_and_check(
 
     notional = qty * notional_per_contract
     margin = notional / lev
-    est_risk = (
-        qty * abs(entry_price - stop_price) * spec.unit_size if stop_price is not None else margin
-    )
+    est_risk = qty * abs(entry_price - stop_price) * spec.unit_size if stop_price is not None else margin
 
     tp_price = (
         compute_take_profit(plan, entry_price, stop_price, spec)
