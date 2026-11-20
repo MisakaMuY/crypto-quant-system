@@ -1,0 +1,24 @@
+name: CI (v2)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Ruff lint
+        run: ruff check trader strategies_v2 app/main_window.py app/pages/__init__.py app/pages/auto_trader.py app/pages/selector_lab.py app/pages/okx_trade.py app/pages/data_page.py app/frozen_entry.py tests/test_trader_v2.py
+      - name: Run v2 tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests/test_trader_v2.py
