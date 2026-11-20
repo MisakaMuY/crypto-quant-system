@@ -74,6 +74,12 @@ class TraderSettings:
     # Exchange-side protection & exit automation
     attach_sl: bool = True  # attach reduce-only stop-loss at order placement
     attach_tp: bool = True  # attach reduce-only take-profit from strategy target_r
+    enable_adaptive_exit: bool = True  # per-coin adaptive TP/SL calibration + fee floor
+    min_fee_multiple: float = 4.0  # TP move must cover >= N * round-trip fee+slippage (~0.56%)
+    enable_breakeven: bool = True  # move protection to breakeven+fee once profit >= breakeven_trigger_r
+    breakeven_trigger_r: float = 0.8
+    enable_trailing_tp: bool = True  # adaptive ATR trailing take-profit once profit >= trailing_trigger_r
+    trailing_trigger_r: float = 1.1
     enable_hold_timeout: bool = True  # close when strategy hold_ms expires
     enable_stagnation_exit: bool = True  # close when position stalls past stagnation_ms
     enable_signal_exit: bool = True  # close on strategy signal_exit trigger

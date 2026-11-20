@@ -43,6 +43,10 @@ class ManagedTrade:
     exit_reason: str = ""
     realized_pnl: Decimal = Decimal("0")
     fee: Decimal = Decimal("0")
+    peak_price: Decimal | None = None
+    trail_stop_price: Decimal | None = None
+    breakeven_armed: bool = False
+    trail_atr_mult: float = 1.0
 
 
 class TraderStore:
@@ -85,10 +89,25 @@ class TraderStore:
                     exit_price TEXT,
                     exit_reason TEXT NOT NULL DEFAULT '',
                     realized_pnl TEXT NOT NULL DEFAULT '0',
-                    fee TEXT NOT NULL DEFAULT '0'
+                    fee TEXT NOT NULL DEFAULT '0',
+                    peak_price TEXT,
+                    trail_stop_price TEXT,
+                    breakeven_armed INTEGER NOT NULL DEFAULT 0,
+                    trail_atr_mult TEXT NOT NULL DEFAULT '1.0'
                 )
                 """
             )
+            # Non-destructive schema migration for existing SQLite databases
+            for col_sql in (
+                "ALTER TABLE trades ADD COLUMN peak_price TEXT",
+                "ALTER TABLE trades ADD COLUMN trail_stop_price TEXT",
+                "ALTER TABLE trades ADD COLUMN breakeven_armed INTEGER NOT NULL DEFAULT 0",
+                "ALTER TABLE trades ADD COLUMN trail_atr_mult TEXT NOT NULL DEFAULT '1.0'",
+            ):
+                try:
+                    db.execute(col_sql)
+                except sqlite3.OperationalError:
+                    pass
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS scan_log (
@@ -155,6 +174,10 @@ class TraderStore:
             exit_reason=row["exit_reason"] or "",
             realized_pnl=Decimal(row["realized_pnl"] or "0"),
             fee=Decimal(row["fee"] or "0"),
+            peak_price=Decimal(row["peak_price"]) if row["peak_price"] else None,
+            trail_stop_price=Decimal(row["trail_stop_price"]) if row["trail_stop_price"] else None,
+            breakeven_armed=bool(row["breakeven_armed"]) if "breakeven_armed" in row.keys() else False,
+            trail_atr_mult=float(row["trail_atr_mult"] or 1.0) if "trail_atr_mult" in row.keys() else 1.0,
         )
 
     def create_trade(self, trade: ManagedTrade) -> int:
@@ -165,8 +188,8 @@ class TraderStore:
                     mode, inst_id, side, pos_side, margin_mode, leverage, strategy_id,
                     status, entry_ord_id, qty, entry_price, stop_price, take_profit_price,
                     opened_ms, valid_until_ms, hold_ms, stagnation_ms, stagnation_min_r,
-                    signal_exit
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    signal_exit, peak_price, trail_stop_price, breakeven_armed, trail_atr_mult
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     trade.mode,
@@ -188,9 +211,32 @@ class TraderStore:
                     trade.stagnation_ms,
                     str(trade.stagnation_min_r) if trade.stagnation_min_r is not None else None,
                     trade.signal_exit,
+                    str(trade.peak_price) if trade.peak_price is not None else None,
+                    str(trade.trail_stop_price) if trade.trail_stop_price is not None else None,
+                    1 if trade.breakeven_armed else 0,
+                    str(trade.trail_atr_mult),
                 ),
             )
             return int(cur.lastrowid)
+
+    def update_trailing_state(
+        self,
+        trade_id: int,
+        *,
+        peak_price: Decimal,
+        trail_stop_price: Decimal | None,
+        breakeven_armed: bool,
+    ) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute(
+                "UPDATE trades SET peak_price=?, trail_stop_price=?, breakeven_armed=? WHERE id=?",
+                (
+                    str(peak_price),
+                    str(trail_stop_price) if trail_stop_price is not None else None,
+                    1 if breakeven_armed else 0,
+                    trade_id,
+                ),
+            )
 
     def mark_open(self, trade_id: int, fill_price: Decimal, fill_qty: Decimal, opened_ms: int) -> None:
         with closing(self._connect()) as db, db:

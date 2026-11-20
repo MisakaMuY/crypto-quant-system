@@ -93,6 +93,157 @@ def test_risk_sizing_risk_pct_and_fixed_usdt() -> None:
     assert r2.order.qty == Decimal("0.50")
 
 
+def test_adaptive_exit_and_trailing_protection(tmp_path: Path) -> None:
+    import numpy as np
+
+    from strategies_v2.base import MarketContext
+    from strategies_v2.chan import ChanAnalysis
+    from trader.adaptive_exit import calibrate_adaptive_exit, evaluate_trailing_protection
+    from trader.adaptive_selector import CoinQuantProfile
+
+    spec = _sample_spec()
+    settings = TraderSettings(
+        enable_adaptive_exit=True,
+        min_fee_multiple=4.0,
+        enable_breakeven=True,
+        breakeven_trigger_r=0.8,
+        enable_trailing_tp=True,
+        trailing_trigger_r=1.1,
+    )
+    # Build synthetic 120-bar wave (~1.5% swings)
+    n = 120
+    t = np.arange(n, dtype=np.float64)
+    close = 60000.0 + 500.0 * np.sin(t / 4.0)
+    open_ = np.roll(close, 1)
+    open_[0] = close[0]
+    high = np.maximum(open_, close) + 120.0
+    low = np.minimum(open_, close) - 120.0
+    ctx = MarketContext(
+        inst_id="BTC-USDT-SWAP",
+        ts_ms=np.arange(1, n + 1, dtype=np.int64) * 300_000,
+        open=open_,
+        high=high,
+        low=low,
+        close=close,
+        volume=np.full(n, 100.0),
+    )
+    empty_chan = ChanAnalysis(0, (), (), (), 0, None, "NONE", "NONE", "NONE", "")
+    range_prof = CoinQuantProfile(
+        "BTC-USDT-SWAP", 60000.0, 0.18, 0.78, 16.0, 0.4, 40.0, False, 1.0, 0.0, empty_chan, "RANGE", ""
+    )
+    trend_prof = CoinQuantProfile(
+        "BTC-USDT-SWAP", 60000.0, 0.70, 1.25, 34.0, 0.4, 70.0, False, 1.0, 0.0, empty_chan, "TREND", ""
+    )
+
+    plan_normal = _sample_plan("LONG", "60000", "59400")  # 1.0% stop
+    cal_range = calibrate_adaptive_exit(
+        plan=plan_normal, profile=range_prof, ctx=ctx, spec=spec, settings=settings, mark_price=Decimal("60000")
+    )
+    cal_trend = calibrate_adaptive_exit(
+        plan=plan_normal, profile=trend_prof, ctx=ctx, spec=spec, settings=settings, mark_price=Decimal("60000")
+    )
+    assert cal_range.fee_floor_ok and cal_trend.fee_floor_ok
+    assert cal_range.target_r < cal_trend.target_r  # Range tightens TP vs Trend
+    assert cal_range.trail_atr_mult < cal_trend.trail_atr_mult
+
+    # Tiny 0.05% stop fails fee-floor check (expected gain too narrow vs OKX taker fee)
+    plan_tiny = _sample_plan("LONG", "60000", "59970")
+    cal_tiny = calibrate_adaptive_exit(
+        plan=plan_tiny, profile=range_prof, ctx=ctx, spec=spec, settings=settings, mark_price=Decimal("60000")
+    )
+    assert not cal_tiny.fee_floor_ok
+    assert "FEE_FLOOR_TOO_NARROW" in cal_tiny.reason
+
+    # Breakeven + Trailing lifecycle on LONG (entry=60000, stop=59400 -> 1R=600)
+    # 1. Hit +0.9R (60540) -> breakeven arms above entry+fee (~60120)
+    td1 = evaluate_trailing_protection(
+        side="LONG",
+        entry_price=Decimal("60000"),
+        stop_price=Decimal("59400"),
+        mark_price=Decimal("60540"),
+        peak_price=Decimal("60000"),
+        current_trail_stop=None,
+        breakeven_armed=False,
+        atr_val=250.0,
+        trail_atr_mult=0.8,
+        settings=settings,
+    )
+    assert td1.breakeven_armed and td1.newly_armed_breakeven
+    assert td1.trail_stop_price is not None and td1.trail_stop_price > Decimal("60000")
+    assert not td1.should_close
+
+    # 2. Surge to +1.6R (60960) -> trailing line ratchets higher (~60760)
+    td2 = evaluate_trailing_protection(
+        side="LONG",
+        entry_price=Decimal("60000"),
+        stop_price=Decimal("59400"),
+        mark_price=Decimal("60960"),
+        peak_price=td1.peak_price,
+        current_trail_stop=td1.trail_stop_price,
+        breakeven_armed=td1.breakeven_armed,
+        atr_val=250.0,
+        trail_atr_mult=0.8,
+        settings=settings,
+    )
+    assert td2.trail_stop_price is not None and td2.trail_stop_price > td1.trail_stop_price
+    assert not td2.should_close
+
+    # 3. Pull back below trailing line (60700) -> triggers EXIT_TRAILING_TP locking +1.17R profit!
+    td3 = evaluate_trailing_protection(
+        side="LONG",
+        entry_price=Decimal("60000"),
+        stop_price=Decimal("59400"),
+        mark_price=Decimal("60700"),
+        peak_price=td2.peak_price,
+        current_trail_stop=td2.trail_stop_price,
+        breakeven_armed=td2.breakeven_armed,
+        atr_val=250.0,
+        trail_atr_mult=0.8,
+        settings=settings,
+    )
+    assert td3.should_close
+    assert "EXIT_TRAILING_TP" in td3.close_reason
+
+    # SQLite trailing state persistence roundtrip
+    store = TraderStore(tmp_path / "trail.sqlite3")
+    tid = store.create_trade(
+        ManagedTrade(
+            id=0,
+            mode="demo",
+            inst_id="BTC-USDT-SWAP",
+            side="LONG",
+            pos_side="net",
+            margin_mode="isolated",
+            leverage=10,
+            strategy_id="TEST",
+            status="OPEN",
+            entry_ord_id="o1",
+            qty=Decimal("1"),
+            entry_price=Decimal("60000"),
+            stop_price=Decimal("59400"),
+            take_profit_price=Decimal("61000"),
+            opened_ms=1000,
+            valid_until_ms=5000,
+            hold_ms=60_000,
+            stagnation_ms=None,
+            stagnation_min_r=None,
+            signal_exit=None,
+            peak_price=Decimal("60000"),
+            trail_stop_price=None,
+            breakeven_armed=False,
+            trail_atr_mult=0.8,
+        )
+    )
+    store.update_trailing_state(
+        tid, peak_price=Decimal("60960"), trail_stop_price=Decimal("60760"), breakeven_armed=True
+    )
+    reloaded = store.active_trades("demo")[0]
+    assert reloaded.peak_price == Decimal("60960")
+    assert reloaded.trail_stop_price == Decimal("60760")
+    assert reloaded.breakeven_armed is True
+    assert reloaded.trail_atr_mult == 0.8
+
+
 def test_auto_leverage_scaling_for_wide_stop() -> None:
     spec = _sample_spec()
     # 8% wide stop at 100x would exceed isolated liquidation (0.9%) -> auto steps down to 10x
@@ -295,9 +446,7 @@ def test_chan_theory_and_adaptive_selector() -> None:
     fast_report = evaluate_selected_only(ctx, dyn_report)
     assert len(fast_report.selected_strategies) == len(dyn_report.selected_strategies)
     # Regime shift triggers immediate rescan
-    shifted = dyn_report.profile.__class__(
-        **{**dyn_report.profile.__dict__, "primary_regime": "CROWDED_FUNDING"}
-    )
+    shifted = dyn_report.profile.__class__(**{**dyn_report.profile.__dict__, "primary_regime": "CROWDED_FUNDING"})
     if dyn_report.profile.primary_regime != "CROWDED_FUNDING":
         assert needs_immediate_rescan(dyn_report.profile, shifted, ctx) is not None
 
@@ -630,4 +779,92 @@ def test_exit_confirm_dialog_choices() -> None:
     assert dlg_run.choice == ExitConfirmDialog.ACTION_QUIT
     dlg_idle.deleteLater()
     dlg_run.deleteLater()
+    app.processEvents()
+
+
+def test_quant_forecast_and_live_tick_rendering(tmp_path: Path) -> None:
+    import math
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from app.observations import ConnectionIndicator
+    from app.pages.auto_trader import AutoTraderPage
+    from app.pages.okx_trade import OkxTradePage
+    from app.quant_forecast import build_quant_forecast
+
+    app = QApplication.instance() or QApplication([])
+
+    # 1. Build 140 realistic bars and verify QuantForecast math + chart rendering
+    bars = []
+    start = 1_700_000_100_000
+    for i in range(140):
+        t0 = start + i * 300_000
+        t1 = t0 + 300_000
+        base = 60000.0 + i * 14.0 + 350.0 * math.sin(i / 5.5)
+        o = Decimal(f"{base:.2f}")
+        c = Decimal(f"{base + 25.0 * math.cos(i / 3.0):.2f}")
+        hi = max(o, c) + Decimal("40.00")
+        lo = min(o, c) - Decimal("40.00")
+        bars.append(
+            Bar(
+                start_ms=t0,
+                end_ms=t1,
+                open=o,
+                high=hi,
+                low=lo,
+                close=c,
+                volume=Decimal(str(120 + (i % 13) * 20)),
+                available_at_ms=t1 if i < 139 else None,
+            )
+        )
+
+    fc = build_quant_forecast("BTC-USDT-SWAP", bars, funding_rate=0.0001, top_k=4, in_candidate_pool=True)
+    assert fc.in_candidate_pool is True
+    assert fc.top_k == 4
+    assert len(fc.expected_path) == 18
+    assert len(fc.upper_band) == 18
+    assert len(fc.lower_band) == 18
+    assert all(lo <= ex <= hi for lo, ex, hi in zip(fc.lower_band, fc.expected_path, fc.upper_band, strict=True))
+
+    # 2. OkxTradePage: candidate vs non-candidate Top-K controls + live tick + forecast painting
+    settings_path = tmp_path / "trader_settings.json"
+    TraderSettings(fixed_symbols=["BTC-USDT-SWAP"], adaptive_top_k=5).save(settings_path)
+    trade_page = OkxTradePage(settings_path=settings_path)
+    trade_page.cb_symbol.setCurrentText("BTC-USDT-SWAP")
+    trade_page._sync_forecast_candidate_controls()
+    assert not trade_page.sp_forecast_k.isEnabled()
+    assert trade_page.sp_forecast_k.value() == 5
+
+    trade_page.cb_symbol.setCurrentText("DOGE-USDT-SWAP")
+    trade_page._sync_forecast_candidate_controls()
+    assert trade_page.sp_forecast_k.isEnabled()
+
+    trade_page.chart.set_data("BTC-USDT-SWAP", "5m", bars, funding_rate=0.0001)
+    trade_page.chart.apply_live_tick(float(bars[-1].close) + 18.5, funding_rate=0.0001)
+    trade_page.chart.set_forecast(fc, enabled=True)
+    trade_page.chart.resize(980, 620)
+    pix = trade_page.chart.grab()
+    assert not pix.isNull()
+    trade_page.close()
+    trade_page.deleteLater()
+
+    # 3. AutoTraderPage: scan loading spinner & progress overlay when running with 0 rows
+    at_page = AutoTraderPage(settings_path=settings_path)
+    at_page._starting = True
+    at_page._on_scan_progress(3, 12, "评估策略 (3/12) SOL-USDT-SWAP")
+    assert at_page.scan_stack.currentIndex() == 1
+    assert at_page.scan_big_spinner.is_spinning()
+    assert at_page.scan_bar.value() == 3
+    at_page._ui_timer.stop()
+    at_page.close()
+    at_page.deleteLater()
+
+    # 4. ConnectionIndicator: manual refresh button & spinner present
+    ind = ConnectionIndicator()
+    assert ind.btn_refresh.text() == "↻"
+    ind.timer.stop()
+    ind.close()
+    ind.deleteLater()
     app.processEvents()

@@ -12,6 +12,11 @@ from pathlib import Path
 from typing import Any
 
 from strategies_v2.base import MarketContext
+from trader.adaptive_exit import (
+    calibrate_adaptive_exit,
+    evaluate_trailing_protection,
+    latest_atr_from_bars,
+)
 from trader.adaptive_selector import (
     CoinSelectionReport,
     evaluate_selected_only,
@@ -66,12 +71,14 @@ class AutoTradingEngine:
         store: TraderStore | None = None,
         on_log: Callable[[str], None] | None = None,
         on_snapshot: Callable[[EngineSnapshot], None] | None = None,
+        on_scan_progress: Callable[[int, int, str], None] | None = None,
     ) -> None:
         self.settings = settings
         self.env_path = env_path
         self.store = store or TraderStore()
         self.on_log = on_log
         self.on_snapshot = on_snapshot
+        self.on_scan_progress = on_scan_progress
 
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
@@ -93,6 +100,24 @@ class AutoTradingEngine:
     @property
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def candidate_universe(self) -> list[str]:
+        with self._lock:
+            return list(self._universe) if self._universe else list(self.settings.fixed_symbols)
+
+    def selected_strategy_ids(self, inst_id: str) -> tuple[str, ...] | None:
+        with self._lock:
+            cached = self._adaptive_cache.get(inst_id.strip().upper())
+            if not cached:
+                return None
+            return tuple(r.strategy_id for r in cached[1].selected_strategies)
+
+    def _emit_scan_progress(self, done: int, total: int, message: str) -> None:
+        if self.on_scan_progress:
+            try:
+                self.on_scan_progress(done, total, message)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _emit_log(self, msg: str) -> None:
         stamp = datetime.now(UTC).strftime("%H:%M:%S")
@@ -246,12 +271,28 @@ class AutoTradingEngine:
             max(340, self.settings.adaptive_lookback_bars + 90) if is_adaptive else (6100 if need_p01 else 160)
         )
 
-        # Pre-fetch BTC bars + cross-sectional 24-bar returns when in adaptive mode
+        # Pre-fetch bars ONCE per cycle (avoiding redundant double-fetches) & emit live scan progress
+        universe_list = list(self._universe)
+        total_syms = len(universe_list)
+        bars_5m_map: dict[str, tuple[Bar, ...]] = {}
         btc_close_arr = None
         xs_ranks: dict[str, float] = {}
         if is_adaptive:
+            self._emit_scan_progress(0, max(1, total_syms), "正在拉取币池 K 线行情...")
+            for idx_f, sym in enumerate(universe_list, 1):
+                if self._stop_event.is_set():
+                    break
+                try:
+                    sb = self._fetch_bars_cached(client, sym, "5m", bars_5m_target)
+                    if sb:
+                        bars_5m_map[sym] = sb
+                except Exception:  # noqa: BLE001
+                    pass
+                self._emit_scan_progress(idx_f, max(1, total_syms), f"拉取 K 线 ({idx_f}/{total_syms}) {sym}")
             try:
-                btc_bars = self._fetch_bars_cached(client, "BTC-USDT-SWAP", "5m", bars_5m_target)
+                btc_bars = bars_5m_map.get("BTC-USDT-SWAP") or self._fetch_bars_cached(
+                    client, "BTC-USDT-SWAP", "5m", bars_5m_target
+                )
                 if btc_bars:
                     import numpy as np
 
@@ -259,27 +300,24 @@ class AutoTradingEngine:
             except Exception:  # noqa: BLE001
                 btc_close_arr = None
             ret_map: dict[str, float] = {}
-            for sym in list(self._universe):
-                try:
-                    sb = self._fetch_bars_cached(client, sym, "5m", bars_5m_target)
-                    if len(sb) >= 26:
-                        c0 = float(sb[-25].close)
-                        c1 = float(sb[-1].close)
-                        if c0 > 0:
-                            ret_map[sym] = (c1 - c0) / c0
-                except Exception:  # noqa: BLE001
-                    continue
+            for sym, sb in bars_5m_map.items():
+                if len(sb) >= 26:
+                    c0 = float(sb[-25].close)
+                    c1 = float(sb[-1].close)
+                    if c0 > 0:
+                        ret_map[sym] = (c1 - c0) / c0
             if len(ret_map) >= 2:
                 ordered_syms = sorted(ret_map.keys(), key=lambda k: ret_map[k])
                 denom = max(1, len(ordered_syms) - 1)
                 for idx_s, sym in enumerate(ordered_syms):
                     xs_ranks[sym] = idx_s / denom
 
-        for inst_id in list(self._universe):
+        for idx_u, inst_id in enumerate(universe_list, 1):
             if self._stop_event.is_set():
                 break
+            self._emit_scan_progress(idx_u, max(1, total_syms), f"评估策略 ({idx_u}/{total_syms}) {inst_id}")
             try:
-                bars_5m = self._fetch_bars_cached(client, inst_id, "5m", bars_5m_target)
+                bars_5m = bars_5m_map.get(inst_id) or self._fetch_bars_cached(client, inst_id, "5m", bars_5m_target)
                 if not bars_5m:
                     continue
                 latest_bar_ms = bars_5m[-1].end_ms
@@ -357,6 +395,11 @@ class AutoTradingEngine:
             except Exception as exc:  # noqa: BLE001
                 self._emit_log(f"扫描 {inst_id} 失败（已跳过）: {exc}")
 
+        self._emit_scan_progress(
+            total_syms,
+            max(1, total_syms),
+            f"本轮扫描完成（已评估 {len(self._latest_scans)} 个合约）· 等待下轮",
+        )
         # 5. Build & broadcast fresh snapshot
         positions = client.fetch_positions()
         open_orders = client.fetch_open_orders()
@@ -429,9 +472,7 @@ class AutoTradingEngine:
             self._rescan_dirty_symbols.update(self._universe)
         self._emit_log("已请求立即全币池动态重扫与策略重选。")
 
-    def _run_dynamic_adaptive_eval(
-        self, inst_id: str, ctx: MarketContext, now_ms: int
-    ) -> CoinSelectionReport:
+    def _run_dynamic_adaptive_eval(self, inst_id: str, ctx: MarketContext, now_ms: int) -> CoinSelectionReport:
         """Dynamically re-select strategies on schedule (default 30m) OR immediately on regime/vol/loss shifts."""
         rescan_interval_ms = max(5, int(self.settings.adaptive_rescan_min)) * 60_000
         cached = self._adaptive_cache.get(inst_id)
@@ -572,6 +613,34 @@ class AutoTradingEngine:
     ) -> bool:
         spec = client.get_spec(inst_id)
         mark_px = client.fetch_mark_price(inst_id)
+
+        # Optional per-coin adaptive TP/SL calibration + round-trip fee floor gate
+        trail_atr_mult = 1.0
+        adaptive_tp_override: Decimal | None = None
+        if self.settings.enable_adaptive_exit and plan.stop_price is not None:
+            bars_5m = self._bars_5m_cache.get(inst_id, ())
+            if len(bars_5m) >= 40:
+                ctx_exit = MarketContext.from_bars(inst_id, bars_5m)
+                cached_rep = self._adaptive_cache.get(inst_id)
+                prof = cached_rep[1].profile if cached_rep is not None else profile_coin(ctx_exit)
+                cal = calibrate_adaptive_exit(
+                    plan=plan,
+                    profile=prof,
+                    ctx=ctx_exit,
+                    spec=spec,
+                    settings=self.settings,
+                    mark_price=mark_px,
+                )
+                trail_atr_mult = cal.trail_atr_mult
+                if not cal.fee_floor_ok:
+                    self._emit_log(f"信号未下单 ({inst_id} {plan.strategy_id} {plan.decision}): {cal.reason}")
+                    if inst_id in self._latest_scans:
+                        self._latest_scans[inst_id]["reason"] = f"BLOCKED: {cal.reason}"
+                    return False
+                if self.settings.attach_tp and cal.take_profit_price > 0:
+                    adaptive_tp_override = cal.take_profit_price
+                self._emit_log(f"[自适应止盈] {inst_id}: {cal.reason}")
+
         risk = size_and_check(
             plan=plan,
             spec=spec,
@@ -591,6 +660,7 @@ class AutoTradingEngine:
             return False
 
         order = risk.order
+        effective_tp = adaptive_tp_override if adaptive_tp_override is not None else order.take_profit_price
         pos_side = client.resolve_pos_side(order.side, self.settings.pos_mode)
         if order.leverage_adjusted_from is not None:
             self._emit_log(
@@ -612,7 +682,7 @@ class AutoTradingEngine:
             margin_mode=self.settings.margin_mode,
             pos_mode=self.settings.pos_mode,
             stop_loss=order.stop_price,
-            take_profit=order.take_profit_price,
+            take_profit=effective_tp,
         )
 
         # Check immediate fill for market orders (keep PENDING_ENTRY if still resting, e.g. OKX demo price band)
@@ -644,18 +714,22 @@ class AutoTradingEngine:
             qty=fill_qty,
             entry_price=fill_px,
             stop_price=order.stop_price,
-            take_profit_price=order.take_profit_price,
+            take_profit_price=effective_tp,
             opened_ms=now_ms,
             valid_until_ms=plan.valid_until_ms,
             hold_ms=plan.hold_ms,
             stagnation_ms=plan.stagnation_ms,
             stagnation_min_r=plan.stagnation_min_r,
             signal_exit=signal_exit,
+            peak_price=fill_px,
+            trail_stop_price=None,
+            breakeven_armed=False,
+            trail_atr_mult=trail_atr_mult,
         )
         tid = self.store.create_trade(trade)
         self._emit_log(
             f"已下单 #{tid} [{inst_id}] {order.side} {fill_qty}张 @ {fill_px} "
-            f"| 策略={plan.strategy_id} | SL={order.stop_price} | TP={order.take_profit_price} "
+            f"| 策略={plan.strategy_id} | SL={order.stop_price} | TP={effective_tp} "
             f"| ordId={placed['ordId']}"
         )
         return True
@@ -705,11 +779,50 @@ class AutoTradingEngine:
             )
             return
 
-        # Active position: check time / stagnation / signal exits
+        # Active position: check breakeven / adaptive trailing take-profit / time / stagnation / signal exits
         held_ms = now_ms - trade.opened_ms
         exit_reason: str | None = None
 
-        if self.settings.enable_hold_timeout and trade.hold_ms > 0 and held_ms >= trade.hold_ms:
+        if (self.settings.enable_breakeven or self.settings.enable_trailing_tp) and trade.stop_price is not None:
+            bars_5m = self._bars_5m_cache.get(trade.inst_id, ())
+            atr_val = latest_atr_from_bars(MarketContext.from_bars(trade.inst_id, bars_5m)) if bars_5m else 0.0
+            td = evaluate_trailing_protection(
+                side=trade.side,
+                entry_price=trade.entry_price,
+                stop_price=trade.stop_price,
+                mark_price=live_pos["markPx"],
+                peak_price=trade.peak_price,
+                current_trail_stop=trade.trail_stop_price,
+                breakeven_armed=trade.breakeven_armed,
+                atr_val=atr_val,
+                trail_atr_mult=trade.trail_atr_mult,
+                settings=self.settings,
+            )
+            if (
+                td.peak_price != trade.peak_price
+                or td.trail_stop_price != trade.trail_stop_price
+                or td.breakeven_armed != trade.breakeven_armed
+            ):
+                self.store.update_trailing_state(
+                    trade.id,
+                    peak_price=td.peak_price,
+                    trail_stop_price=td.trail_stop_price,
+                    breakeven_armed=td.breakeven_armed,
+                )
+            if td.newly_armed_breakeven and td.trail_stop_price is not None:
+                self._emit_log(
+                    f"[移动保本] #{trade.id} [{trade.inst_id}] {trade.side} 浮盈达 +{td.peak_r:.2f}R，"
+                    f"保本保护线已推至 {td.trail_stop_price:.4f}（锁死不亏）"
+                )
+            elif td.newly_raised_trail and td.trail_stop_price is not None:
+                self._emit_log(
+                    f"[追踪锁利] #{trade.id} [{trade.inst_id}] {trade.side} 峰+{td.peak_r:.2f}R，"
+                    f"追踪止盈线跟进至 {td.trail_stop_price:.4f}"
+                )
+            if td.should_close:
+                exit_reason = td.close_reason
+
+        if exit_reason is None and self.settings.enable_hold_timeout and trade.hold_ms > 0 and held_ms >= trade.hold_ms:
             exit_reason = "EXIT_HOLD_TIMEOUT"
 
         if (
@@ -844,6 +957,40 @@ class AutoTradingEngine:
             latest_scans=dict(self._latest_scans),
             updated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
         )
+
+    def refresh_live_account_fast(self) -> EngineSnapshot:
+        """Fast lightweight live refresh of balance, positions, orders & SL/TP using reused client."""
+        client = self._ensure_client()
+        if not client.has_credentials():
+            return self.refresh_snapshot()
+        try:
+            if not client._specs:
+                client.load_instruments()
+            equity, avail = client.fetch_balance()
+            positions = client.fetch_positions()
+            open_orders = client.fetch_open_orders()
+            algo_orders = client.fetch_algo_orders()
+            today_pnl, consec_losses = self.store.daily_stats(self.settings.mode)
+            return EngineSnapshot(
+                running=self.running,
+                mode=self.settings.mode,
+                connected=True,
+                pos_mode=client.pos_mode,
+                equity_usdt=equity,
+                avail_usdt=avail,
+                today_pnl_usdt=today_pnl,
+                consec_losses=consec_losses,
+                universe=list(self._universe),
+                positions=positions,
+                open_orders=open_orders,
+                algo_orders=algo_orders,
+                managed_trades=self.store.active_trades(self.settings.mode),
+                closed_trades=self.store.recent_closed_trades(self.settings.mode, 100),
+                latest_scans=dict(self._latest_scans),
+                updated_at=datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC"),
+            )
+        except Exception:  # noqa: BLE001
+            return self.refresh_snapshot()
 
     def manual_order(
         self,
