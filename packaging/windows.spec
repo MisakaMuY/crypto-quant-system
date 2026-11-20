@@ -13,7 +13,18 @@ for name in tracked:
     if path.is_file():
         datas.append((str(path), str(Path(name).parent)))
 hidden = []
-for package in ["app", "data", "exchange", "execution", "relay", "research", "risk", "validation_core", "validation_strategies"]:
+for package in [
+    "app",
+    "data",
+    "exchange",
+    "execution",
+    "research",
+    "risk",
+    "strategies_v2",
+    "trader",
+    "validation_core",
+    "validation_strategies",
+]:
     hidden += collect_submodules(package)
 a = Analysis([str(root / "app/frozen_entry.py")], pathex=[str(root)], datas=datas,
              hiddenimports=hidden, excludes=["pytest", "IPython", "tkinter"], noarchive=False)

@@ -3,12 +3,32 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SETTINGS_PATH = REPO_ROOT / "config" / "trader_settings.json"
-DEFAULT_RUNTIME_DIR = REPO_ROOT / "data_runtime"
+
+
+def _default_settings_path() -> Path:
+    if env_dir := os.environ.get("CRYPTOQUANT_SETTINGS_DIR"):
+        return Path(env_dir) / "trader_settings.json"
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "Settings" / "trader_settings.json"
+    return REPO_ROOT / "config" / "trader_settings.json"
+
+
+def _default_runtime_dir() -> Path:
+    if env_dir := os.environ.get("CRYPTOQUANT_RUNTIME_DIR"):
+        return Path(env_dir)
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "Runtime"
+    return REPO_ROOT / "data_runtime"
+
+
+DEFAULT_SETTINGS_PATH = _default_settings_path()
+DEFAULT_RUNTIME_DIR = _default_runtime_dir()
 
 ALL_STRATEGY_IDS: tuple[str, ...] = (
     "P01_DUAL_5M",

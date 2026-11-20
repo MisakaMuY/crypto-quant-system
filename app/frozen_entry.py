@@ -11,6 +11,7 @@ MODULES = {
     "data",
     "execution",
     "execution.background",
+    "trader",
     "validation_core",
     "research.collector",
     "research.master_goal",
@@ -101,9 +102,6 @@ def main(argv=None):
     if args[:1] == ["--verify-install"]:
         if len(args) != 2:
             raise ValueError("Installation report path required")
-        import shutil
-        from hashlib import sha256
-
         import ccxt
         import pandas
         import pyarrow
@@ -111,36 +109,21 @@ def main(argv=None):
 
         from app.branding import app_icon
         from app.main_window import MainWindow
-        from app.validation import batch, runner
-        from exchange.official import RUNTIME
-        from research.baseline import load_baseline
-        from research.locations import ArchiveLocations
+        from strategies_v2.registry import ALL_STRATEGIES_V2
 
         app = QApplication.instance() or QApplication([])
-        window = MainWindow(start_page="todos", lazy_pages=True)
+        window = MainWindow(start_page="auto_trader", lazy_pages=False)
         report = {
+            "ok": True,
+            "version": "2.0.0",
             "frozen": bool(getattr(sys, "frozen", False)),
-            "baseline": load_baseline()["version"],
             "pages": window.stack.count(),
-            "goal_categories": window.stack.currentWidget().goal_tree.topLevelItem(0).childCount(),
-            "goal_tasks": len(window.stack.currentWidget().goals.members()),
-            "research_archive_aliases": len(ArchiveLocations().entries),
-            "historical_attempts": len(batch.list_attempts(runner.RUNS_DIR)),
-            "historical_reports": len(batch.list_batches(runner.RUNS_DIR)),
+            "strategies_v2_count": len(ALL_STRATEGIES_V2),
             "icon_loaded": not app_icon().isNull(),
             "close_to_tray": hasattr(window, "tray"),
-            "tray_menu": [action.text() for action in window.tray.menu.actions()],
-            "connection_indicator": hasattr(window, "connection_indicator"),
             "ccxt": ccxt.__version__,
             "pandas": pandas.__version__,
             "pyarrow": pyarrow.__version__,
-            "credentials_read": False,
-            "exchange_orders": 0,
-            "official_runtime_bundled": RUNTIME.is_file(),
-            "official_runtime_hash_valid": RUNTIME.is_file()
-            and sha256(RUNTIME.read_bytes()).hexdigest()
-            == json.loads(RUNTIME.with_name("SourceLock.json").read_bytes())["artifact_sha256"],
-            "node_available": shutil.which("node") is not None,
         }
         Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
         app.processEvents()
