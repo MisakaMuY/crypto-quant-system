@@ -1,0 +1,121 @@
+"""User-selectable trading & risk settings, aligned with OKX App controls."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_SETTINGS_PATH = REPO_ROOT / "config" / "trader_settings.json"
+DEFAULT_RUNTIME_DIR = REPO_ROOT / "data_runtime"
+
+ALL_STRATEGY_IDS: tuple[str, ...] = (
+    "P01_DUAL_5M",
+    "STR004_TREND_PULLBACK_5M_RESEARCH",
+    "STR005_BREAKOUT_PULLBACK_5M_RESEARCH",
+    "STR011_RANGE_5M_RESEARCH",
+    "STR017_FALSE_BREAK_15M_RESEARCH",
+    "STR023_NR7_BREAKOUT_5M_RESEARCH",
+    "STR036_SHORT_HORIZON_5M_RESEARCH",
+)
+
+# Fast strategies need <= 200 bars (~1 API call per symbol).
+# P01_DUAL_5M needs 6048 5m bars (21 days), enabled on demand or with cache.
+DEFAULT_ENABLED_STRATEGIES: list[str] = [
+    "STR004_TREND_PULLBACK_5M_RESEARCH",
+    "STR005_BREAKOUT_PULLBACK_5M_RESEARCH",
+    "STR011_RANGE_5M_RESEARCH",
+    "STR017_FALSE_BREAK_15M_RESEARCH",
+    "STR023_NR7_BREAKOUT_5M_RESEARCH",
+    "STR036_SHORT_HORIZON_5M_RESEARCH",
+]
+
+
+@dataclass
+class TraderSettings:
+    """All trading & risk options controlled by the user."""
+
+    # Environment: "demo" (OKX simulated trading) or "live" (real funds, explicit confirmation)
+    mode: str = "demo"
+
+    # OKX App-aligned contract & order controls
+    margin_mode: str = "isolated"  # "isolated" | "cross"
+    leverage: int = 3  # 1 .. 100
+    pos_mode: str = "auto"  # "auto" | "net" | "long_short"
+    order_type: str = "market"  # "market" | "limit"
+
+    # Position sizing
+    sizing_mode: str = "risk_pct"  # "risk_pct" | "fixed_usdt"
+    risk_pct: float = 1.0  # % of account equity risked to stop-loss
+    fixed_margin_usdt: float = 20.0  # margin USDT per trade when sizing_mode == "fixed_usdt"
+    max_order_notional_usdt: float = 0.0  # 0 = unlimited (bounded by available margin)
+
+    # Exchange-side protection & exit automation
+    attach_sl: bool = True  # attach reduce-only stop-loss at order placement
+    attach_tp: bool = True  # attach reduce-only take-profit from strategy target_r
+    enable_hold_timeout: bool = True  # close when strategy hold_ms expires
+    enable_stagnation_exit: bool = True  # close when position stalls past stagnation_ms
+    enable_signal_exit: bool = True  # close on strategy signal_exit trigger
+
+    # Portfolio & optional risk circuit toggles (off by default unless user enables)
+    max_positions: int = 3
+    one_position_per_symbol: bool = True
+    check_sl_before_liq: bool = True
+    daily_loss_stop_enabled: bool = False
+    daily_loss_limit_pct: float = 3.0
+    consec_loss_stop_enabled: bool = False
+    consec_loss_limit: int = 5
+
+    # Universe & strategy selection
+    fixed_symbols: list[str] = field(default_factory=lambda: ["BTC-USDT-SWAP", "ETH-USDT-SWAP"])
+    top_volume_n: int = 10  # auto-add top N 24h volume USDT-SWAP contracts
+    enabled_strategies: list[str] = field(default_factory=lambda: list(DEFAULT_ENABLED_STRATEGIES))
+    use_regime_routing: bool = True  # True: route via regime.py + selector.py; False: first signal
+
+    # Loop cadence
+    poll_interval_sec: int = 15
+    universe_refresh_min: int = 15
+
+    def validate(self) -> None:
+        if self.mode not in {"demo", "live"}:
+            raise ValueError(f"Invalid mode: {self.mode}")
+        if self.margin_mode not in {"isolated", "cross"}:
+            raise ValueError(f"Invalid margin_mode: {self.margin_mode}")
+        if not 1 <= int(self.leverage) <= 100:
+            raise ValueError(f"Leverage must be 1..100, got {self.leverage}")
+        if self.pos_mode not in {"auto", "net", "long_short"}:
+            raise ValueError(f"Invalid pos_mode: {self.pos_mode}")
+        if self.order_type not in {"market", "limit"}:
+            raise ValueError(f"Invalid order_type: {self.order_type}")
+        if self.sizing_mode not in {"risk_pct", "fixed_usdt"}:
+            raise ValueError(f"Invalid sizing_mode: {self.sizing_mode}")
+        if self.risk_pct <= 0 or self.risk_pct > 100:
+            raise ValueError(f"risk_pct must be in (0, 100], got {self.risk_pct}")
+        if self.fixed_margin_usdt <= 0:
+            raise ValueError(f"fixed_margin_usdt must be > 0, got {self.fixed_margin_usdt}")
+        if self.max_positions < 1:
+            raise ValueError(f"max_positions must be >= 1, got {self.max_positions}")
+        if self.top_volume_n < 0:
+            raise ValueError(f"top_volume_n must be >= 0, got {self.top_volume_n}")
+        if self.poll_interval_sec < 3:
+            raise ValueError("poll_interval_sec must be >= 3")
+
+    def save(self, path: Path = DEFAULT_SETTINGS_PATH) -> None:
+        self.validate()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    @classmethod
+    def load(cls, path: Path = DEFAULT_SETTINGS_PATH) -> TraderSettings:
+        if not path.exists():
+            return cls()
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        valid_fields = cls.__dataclass_fields__.keys()
+        filtered = {k: v for k, v in raw.items() if k in valid_fields}
+        settings = cls(**filtered)
+        settings.validate()
+        return settings

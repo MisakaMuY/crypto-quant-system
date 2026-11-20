@@ -1,4 +1,6 @@
-"""主窗口：左侧导航 + 右侧页面区 + 底部状态栏。"""
+"""主窗口：左侧扁平导航 + 右侧页面区 + 底部状态栏（v2 整修版）。"""
+
+from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
@@ -27,18 +29,21 @@ from app.observations import ConnectionIndicator
 from app.pages import PAGES
 from app.tray import WindowTray
 
-# 对应 AGENTS.md 第 3 节第 7 条：默认模拟盘。接入实盘前这里必须改为醒目警告。
-MODE_TEXT = "模拟模式 · 未连接交易所"
+MODE_TEXT = "模拟盘 DEMO · 已停止"
 
 
 class MainWindow(QMainWindow):
     def __init__(
-        self, start_page: str | None = None, *, env_path: Path | None = None, lazy_pages=False
+        self,
+        start_page: str | None = None,
+        *,
+        env_path: Path | None = None,
+        lazy_pages: bool = False,
     ) -> None:
         super().__init__()
         self.setWindowTitle(f"{APP_NAME} · {APP_SUBTITLE}")
-        self.setMinimumSize(1100, 700)
-        self.resize(1440, 920)
+        self.setMinimumSize(1120, 720)
+        self.resize(1460, 920)
         self.setWindowIcon(app_icon())
 
         self.nav = QListWidget()
@@ -48,16 +53,12 @@ class MainWindow(QMainWindow):
 
         self.env_path = env_path
         self.sidebar_collapsed = False
-        self._unloaded_pages = set()
-        self._queued_pages = set()
+        self._unloaded_pages: set[int] = set()
+        self._queued_pages: set[int] = set()
+
         keys = [spec.key for spec in PAGES]
-        initial = (
-            keys.index(start_page)
-            if start_page in keys
-            else keys.index("okx_toolkit")
-            if start_page is None and "okx_toolkit" in keys
-            else 0
-        )
+        initial = keys.index(start_page) if start_page in keys else 0
+
         for spec in PAGES:
             item = QListWidgetItem(spec.title)
             item.setData(Qt.ItemDataRole.UserRole, spec.key)
@@ -66,7 +67,7 @@ class MainWindow(QMainWindow):
             if lazy_pages and index != initial:
                 page = QWidget()
                 page.setObjectName("DeferredPage")
-                QVBoxLayout(page).addWidget(QLabel("正在打开" + spec.title + "…"))
+                QVBoxLayout(page).addWidget(QLabel("正在打开 " + spec.title + "…"))
                 self._unloaded_pages.add(index)
             else:
                 page = self._load_page(spec, index)
@@ -81,13 +82,14 @@ class MainWindow(QMainWindow):
         layout.setSpacing(0)
         sidebar = self._build_sidebar()
         sidebar.setMinimumWidth(160)
-        sidebar.setMaximumWidth(480)
+        sidebar.setMaximumWidth(320)
+
         self.workspace_split = QSplitter(Qt.Orientation.Horizontal)
-        self.workspace_split.setHandleWidth(8)
+        self.workspace_split.setHandleWidth(6)
         self.workspace_split.setChildrenCollapsible(False)
         self.workspace_split.addWidget(sidebar)
         self.workspace_split.addWidget(self.stack)
-        self.workspace_split.setSizes([232, 1208])
+        self.workspace_split.setSizes([210, 1250])
         layout.addWidget(self.workspace_split)
         self.setCentralWidget(root)
 
@@ -96,20 +98,18 @@ class MainWindow(QMainWindow):
         self.statusBar().setSizeGripEnabled(False)
         self.statusBar().addPermanentWidget(self.mode_label)
         for index in range(self.stack.count()):
-            page = self.stack.widget(index)
-            self._wire_mode(index, page)
+            self._wire_mode(index, self.stack.widget(index))
         self.tray = WindowTray(self)
 
-    def _select_page(self, index):
-        if hasattr(self, "legacy_group") and PAGES[index].key != "okx_toolkit":
-            self.legacy_group.setChecked(True)
+    def _select_page(self, index: int) -> None:
+        if index < 0:
+            return
         self.stack.setCurrentIndex(index)
         if index in self._unloaded_pages and index not in self._queued_pages:
             self._queued_pages.add(index)
-            # Show a loading surface before constructing Qt widgets on the UI thread.
             QTimer.singleShot(0, self, lambda: self._materialize_page(index))
 
-    def _materialize_page(self, index):
+    def _materialize_page(self, index: int) -> None:
         self._queued_pages.discard(index)
         if index not in self._unloaded_pages:
             return
@@ -122,13 +122,18 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(self.nav.currentRow())
         old.deleteLater()
 
-    def closeEvent(self, event):
+    def closeEvent(self, event) -> None:
         if not self.tray.exiting and self.tray.hide_window():
             event.ignore()
             return
+        # Stop trading loop cleanly on actual exit
+        for i in range(self.stack.count()):
+            w = self.stack.widget(i)
+            if hasattr(w, "engine") and getattr(w.engine, "running", False):
+                w.engine.stop()
         event.accept()
 
-    def _wire_mode(self, index, page):
+    def _wire_mode(self, index: int, page: QWidget) -> None:
         if hasattr(page, "mode_changed"):
             page.mode_changed.connect(
                 lambda text: (
@@ -136,24 +141,18 @@ class MainWindow(QMainWindow):
                 )
             )
 
-    def _load_page(self, spec, index):
+    def _load_page(self, spec, index: int) -> QWidget:
         try:
-            if (
-                spec.key in {"auto_trading", "okx_trading", "okx_toolkit"}
-                and self.env_path is not None
-            ):
+            if spec.key in {"auto_trader", "okx_trade"} and self.env_path is not None:
                 return spec.factory(env_path=self.env_path)
             return spec.factory()
         except (sqlite3.Error, OSError) as error:
             page = QWidget()
             page.setObjectName("StorageErrorPage")
             layout = QVBoxLayout(page)
-            title = QLabel(f"{spec.title}暂时无法读取")
+            title = QLabel(f"{spec.title} 暂时无法读取")
             title.setWordWrap(True)
             layout.addWidget(title)
-            message = QLabel("本地数据访问失败。请检查数据目录权限或文件占用后重试。")
-            message.setWordWrap(True)
-            layout.addWidget(message)
             details = QPlainTextEdit(f"{type(error).__name__}: {error}")
             details.setReadOnly(True)
             layout.addWidget(details)
@@ -162,7 +161,7 @@ class MainWindow(QMainWindow):
             layout.addWidget(retry)
             return page
 
-    def _retry_page(self, spec, index, old):
+    def _retry_page(self, spec, index: int, old: QWidget) -> None:
         page = self._load_page(spec, index)
         current = self.stack.currentIndex()
         self.stack.removeWidget(old)
@@ -175,95 +174,57 @@ class MainWindow(QMainWindow):
         sidebar = QFrame()
         self.sidebar = sidebar
         sidebar.setObjectName("Sidebar")
-        sidebar.setMinimumWidth(160)
 
         brand = QLabel(APP_NAME)
         brand.setObjectName("Brand")
-        subtitle = QLabel(APP_SUBTITLE)
+        subtitle = QLabel("v2 自动化交易工作台")
         subtitle.setObjectName("BrandSub")
 
         layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(20, 28, 20, 20)
+        layout.setContentsMargins(18, 22, 18, 18)
         self.sidebar_layout = layout
-        layout.setSpacing(4)
+        layout.setSpacing(6)
+
         self.sidebar_toggle = QToolButton()
-        self.sidebar_toggle.setIcon(QIcon(str(Path(__file__).parent / "assets/sidebar-toggle.svg")))
-        self.sidebar_toggle.setAccessibleName("收起侧边栏")
+        icon_path = Path(__file__).parent / "assets/sidebar-toggle.svg"
+        if icon_path.exists():
+            self.sidebar_toggle.setIcon(QIcon(str(icon_path)))
+        else:
+            self.sidebar_toggle.setText("≡")
         self.sidebar_toggle.setToolTip("收起侧边栏")
-        self.sidebar_toggle.setFixedSize(32, 32)
+        self.sidebar_toggle.setFixedSize(30, 30)
         self.sidebar_toggle.clicked.connect(self.toggle_sidebar)
         layout.addWidget(self.sidebar_toggle)
+
         logo = QLabel()
-        logo.setPixmap(app_icon().pixmap(46, 46))
+        logo.setPixmap(app_icon().pixmap(42, 42))
         layout.addWidget(logo)
-        layout.addSpacing(10)
+        layout.addSpacing(6)
         layout.addWidget(brand)
         layout.addWidget(subtitle)
-        layout.addSpacing(28)
+        layout.addSpacing(18)
         self.brand_widgets = [logo, brand, subtitle]
-        self.official_index = next(
-            (i for i, spec in enumerate(PAGES) if spec.key == "okx_toolkit"), None
-        )
-        self.official_button = QPushButton("OKX 官方版")
-        self.official_button.setToolTip("打开官方工具入口；独立版不调用旧交易控制器")
-        self.official_button.clicked.connect(
-            lambda: (
-                self.nav.setCurrentRow(self.official_index)
-                if self.official_index is not None
-                else None
-            )
-        )
-        layout.addWidget(self.official_button)
-        if self.official_index is None:
-            self.official_button.hide()
-        else:
-            self.nav.item(self.official_index).setHidden(True)
-        self.legacy_group = QToolButton()
-        self.legacy_group.setText("我们原来的系统")
-        self.legacy_group.setToolTip("展开历史回溯、策略研发、项目待办和旧交易界面")
-        self.legacy_group.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.legacy_group.setCheckable(True)
-        self.legacy_group.setArrowType(Qt.ArrowType.RightArrow)
-        self.legacy_group.toggled.connect(self._expand_legacy)
-        self.legacy_group.clicked.connect(
-            lambda: self.toggle_sidebar() if self.sidebar_collapsed else None
-        )
-        layout.addWidget(self.legacy_group)
-        layout.addWidget(self.nav)
-        layout.addStretch(1)
-        self._expand_legacy(PAGES[self.nav.currentRow()].key != "okx_toolkit")
+
+        layout.addWidget(self.nav, 1)
         self.connection_indicator = ConnectionIndicator(sidebar)
         layout.addWidget(self.connection_indicator)
         return sidebar
 
-    def _expand_legacy(self, expanded):
-        self.legacy_group.setChecked(expanded)
-        self.legacy_group.setArrowType(
-            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
-        )
-        self.nav.setVisible(expanded and not self.sidebar_collapsed)
-        rows = sum(not self.nav.item(i).isHidden() for i in range(self.nav.count()))
-        self.nav.setMaximumHeight(rows * 54 + 8)
-
-    def toggle_sidebar(self):
+    def toggle_sidebar(self) -> None:
         if not self.sidebar_collapsed:
             self._sidebar_expanded_size = self.workspace_split.sizes()[0]
         self.sidebar_collapsed = not self.sidebar_collapsed
         collapsed = self.sidebar_collapsed
-        self.sidebar.setMinimumWidth(58 if collapsed else 160)
-        self.sidebar.setMaximumWidth(58 if collapsed else 480)
+        self.sidebar.setMinimumWidth(52 if collapsed else 160)
+        self.sidebar.setMaximumWidth(52 if collapsed else 320)
         self.sidebar_layout.setContentsMargins(
-            8 if collapsed else 20, 16, 8 if collapsed else 20, 16
+            8 if collapsed else 18, 16, 8 if collapsed else 18, 16
         )
         for widget in self.brand_widgets:
             widget.setVisible(not collapsed)
+        self.nav.setVisible(not collapsed)
         self.connection_indicator.setVisible(not collapsed)
-        self.official_button.setText("OKX" if collapsed else "OKX 官方版")
-        self.official_button.setStyleSheet("padding:4px; min-width:0px;" if collapsed else "")
-        self.legacy_group.setText("" if collapsed else "我们原来的系统")
-        self.nav.setVisible(not collapsed and self.legacy_group.isChecked())
-        self.sidebar_toggle.setAccessibleName("展开侧边栏" if collapsed else "收起侧边栏")
-        self.sidebar_toggle.setToolTip(self.sidebar_toggle.accessibleName())
-        expanded = max(160, min(480, getattr(self, "_sidebar_expanded_size", 232)))
-        width = 58 if collapsed else expanded
+        self.sidebar_toggle.setToolTip("展开侧边栏" if collapsed else "收起侧边栏")
+        expanded = max(160, min(320, getattr(self, "_sidebar_expanded_size", 210)))
+        width = 52 if collapsed else expanded
         self.workspace_split.setSizes([width, max(500, self.width() - width)])
