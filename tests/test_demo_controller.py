@@ -109,7 +109,7 @@ def test_timeout_does_not_allow_flat_account_to_hide_unresolved_submission(tmp_p
     engine, broker = controller(tmp_path, broker)
     assert engine.submit(intent(), 1000) == "RECONCILE"
     assert engine.reconcile(1000) == "HALTED_WITH_EXPOSURE"
-    assert broker.account_reads == 1  # order proof failed before another account read
+    assert broker.account_reads == 2  # fresh account fact cannot override the unknown order
     assert engine.submit(replace(intent(), client_id="different"), 1000) == "NOT_READY"
     assert broker.submissions == 1
     broker.order_known = True

@@ -113,9 +113,17 @@ def research_venue_allowed(venue):
 
 class LiveDemoEngine:
     def __init__(
-        self, client, scanner, store, investment, leverage, *, ignore_simulation_circuit=False
+        self,
+        client,
+        scanner,
+        store,
+        investment,
+        leverage,
+        *,
+        ignore_simulation_circuit=False,
+        read_client_factory=None,
     ):
-        self.clock = lambda: time.time_ns() // 1_000_000
+        self.clock = getattr(scanner, "exchange_clock", lambda: time.time_ns() // 1_000_000)
         self.scanner, self.store = scanner, store
         self.investment, self.leverage = investment, leverage
         self.permits = {}
@@ -125,10 +133,15 @@ class LiveDemoEngine:
             risk_snapshot=self._risk_permit,
             entry_quote_check=self._fresh_quote,
             simulation_policy=self.simulation_policy,
+            clock=self.clock,
+            read_client_factory=read_client_factory,
         )
         self.circuit = CircuitLedger(store.path)
         self.controller = DemoController(
-            store.history, self.broker, research_authorization=self._research_permit
+            store.history,
+            self.broker,
+            research_authorization=self._research_permit,
+            clock=self.clock,
         )
 
     def _research_permit(self, intent):
@@ -158,12 +171,14 @@ class LiveDemoEngine:
             raise ValueError("Trusted risk permit missing or stale")
         return intent.risk
 
-    def record(self, event, reason, *, symbol=None, evidence=None):
+    def record(self, event, reason, *, symbol=None, evidence=None, event_id=None):
         with self.controller._exclusive():
+            if event_id is not None and self.store.history.find_event(event_id):
+                return
             state, _ = self.store.history.snapshot()
             self.store.history.append(
                 AuditEvent(
-                    uuid4().hex,
+                    event_id or uuid4().hex,
                     state,
                     event,
                     self.clock(),
@@ -341,8 +356,9 @@ class LiveDemoEngine:
             completed_trades=audit.completed,
         )
 
-    def manual_resume(self, note):
+    def manual_resume(self, note, *, clear_circuit=True):
         with self.controller._exclusive():
+            self._settle_confirmed_stop_locked()
             events = self.store.history.events()
             reservations = [
                 i for i, e in enumerate(events) if e["event"] == "ENTRY_INTENT_RESERVED"
@@ -362,6 +378,12 @@ class LiveDemoEngine:
                         or order.status not in {"FILLED", "CANCELLED", "REJECTED"}
                         or order.remaining != 0
                     ):
+                        if getattr(self.broker, "exit_is_quarantined", lambda _id: False)(
+                            identifier
+                        ):
+                            # The attempt is NOT declared rejected/filled. Its
+                            # instrument remains prohibited at the broker edge.
+                            continue
                         raise ValueError("Attempted order unresolved")
             account = self.broker.reconcile_account()
             if (
@@ -383,16 +405,18 @@ class LiveDemoEngine:
             if self.simulation_policy.ignore_loss_limits:
                 if account_state.daily_loss_fraction is None:
                     raise ValueError("Fresh verified daily baseline required")
-            else:
+            elif clear_circuit:
                 self.circuit.manual_resume(
                     self.clock(), confirmed_flat=True, data_complete=True, note=note
                 )
+            elif account_state.daily_loss_fraction is None or account_state.latched:
+                raise ValueError("Circuit remains latched; manual recovery required")
             state, _ = self.store.history.snapshot()
             self.store.history.append(
                 AuditEvent(
                     uuid4().hex,
                     state,
-                    "MANUAL_DEMO_RESUME",
+                    "MANUAL_DEMO_RESUME" if clear_circuit else "EXPLICIT_START_RECHECKED",
                     self.clock(),
                     "READY",
                     "ACCOUNT_AND_COSTS_RECHECKED",
@@ -428,6 +452,14 @@ class LiveDemoEngine:
         }
         for row in scan["rows"]:
             publish()
+            if row["symbol"] in getattr(self.broker, "quarantined_symbols", lambda: set())():
+                row.update(
+                    decision="NO_TRADE",
+                    analysis_status="EXECUTION_BLOCKED",
+                    reason="本合约旧减仓请求仍待核对；原仓位已由交易所止损平仓结算，暂不重开此合约。",
+                    execution_result="UNRESOLVED_EXIT_SYMBOL_QUARANTINED",
+                )
+                continue
             row["strategy_checks"] = []
             blocked, armed_display = None, None
             versions = (
@@ -527,6 +559,11 @@ class LiveDemoEngine:
         return self.store.history.snapshot()[0]
 
     def submit_plan(self, plan, instrument, *, expires_at_ms=None):
+        if (
+            instrument["instId"].replace("-USDT-SWAP", "/USDT:USDT")
+            in getattr(self.broker, "quarantined_symbols", lambda: set())()
+        ):
+            return "UNRESOLVED_EXIT_SYMBOL_QUARANTINED"
         control = self.store.snapshot()
         if control and (control["pause_requested"] or control["stop_requested"]):
             return "USER_PAUSED_NEW_ENTRIES"
@@ -535,12 +572,22 @@ class LiveDemoEngine:
         if not decision.allowed:
             self.record("LIVE_RESEARCH_RISK_REJECTED", decision.reason, symbol=instrument["instId"])
             return decision.reason
-        from risk.signal_reward import reward_rejection
+        from risk.signal_reward import cost_observation_allowed, reward_rejection
 
         reward_reason = reward_rejection(plan, risk)
         if reward_reason:
-            self.record("LIVE_RESEARCH_RISK_REJECTED", reward_reason, symbol=instrument["instId"])
-            return reward_reason
+            policy = json.loads(RESEARCH_PATH.read_text(encoding="utf-8"))
+            observe = cost_observation_allowed(
+                reward_reason, risk.execution_venue, policy.get("cost_observation", {})
+            )
+            self.record(
+                "SIMULATION_COST_OBSERVATION" if observe else "LIVE_RESEARCH_RISK_REJECTED",
+                reward_reason,
+                symbol=instrument["instId"],
+                evidence={"plan_hash": digest(plan), "costs_still_in_risk_budget": True},
+            )
+            if not observe:
+                return reward_reason
         identifier = digest(("research-demo", plan.case_id, digest(plan)))[:32]
         symbol = instrument["instId"].replace("-USDT-SWAP", "/USDT:USDT")
         intent = EntryIntent(
@@ -629,6 +676,94 @@ class LiveDemoEngine:
         self.store.rolling_cache("live-armed", armed)
         return self.store.history.snapshot()[0]
 
+    def _settle_confirmed_stop_locked(self) -> bool:
+        """Execution lock is held; stop proof never resolves an absent order.
+
+        An unresolved reduce-only request cannot open exposure, but could close
+        a future position in the same symbol. Quarantine that symbol durably
+        before allowing the rest of the account to resume normal checks.
+        """
+        events = self.store.history.events()
+        reservations = [e for e in events if e["event"] == "ENTRY_INTENT_RESERVED"]
+        if not reservations or not hasattr(self.broker, "confirmed_stop_settlement"):
+            return False
+        reservation = reservations[-1]
+        subsequent = events[events.index(reservation) + 1 :]
+        if any(e["event"] == "LIVE_POSITION_SETTLED" for e in subsequent):
+            return False
+        data = json.loads(reservation["evidence_json"])["intent"]
+        proof = self.broker.confirmed_stop_settlement(data["client_id"])
+        if proof is None:
+            return False
+        account = self.broker.reconcile_account()
+        if (
+            not account.complete
+            or account.positions_open is not False
+            or account.orders_open is not False
+            or not 0 <= self.clock() - account.known_at_ms <= 10_000
+        ):
+            return False
+        for e in subsequent:
+            if e["event"] != "EMERGENCY_CLOSE_RESERVED":
+                continue
+            identifier = e["order_ids"][-1]
+            if not self.store.history.find_event("transport:CREATE_EMERGENCY_EXIT:" + identifier):
+                continue
+            order = self.broker.reconcile_order(identifier)
+            if order.known and order.status in {"FILLED", "CANCELLED", "REJECTED"}:
+                continue
+            identity = "exit-quarantine:" + identifier
+            if self.store.history.find_event(identity):
+                continue
+            state = self.store.history.snapshot()[0]
+            self.store.history.append(
+                AuditEvent(
+                    identity,
+                    state,
+                    "UNRESOLVED_REDUCE_ONLY_EXIT_QUARANTINED",
+                    self.clock(),
+                    state,
+                    "OWNED_POSITION_CLOSED_BY_CONFIRMED_STOP_EXIT_ATTEMPT_STILL_UNKNOWN",
+                    "FLAT",
+                    (identifier,),
+                    data["symbol"],
+                    data["strategy_version"],
+                    canonical(
+                        {
+                            "entry_client_id": data["client_id"],
+                            "stop_proof": proof,
+                            "future_entry_for_symbol_prohibited": True,
+                        }
+                    ),
+                )
+            )
+        state = self.store.history.snapshot()[0]
+        self.store.history.append(
+            AuditEvent(
+                "stop-settlement:" + data["client_id"],
+                state,
+                "LIVE_POSITION_SETTLED",
+                self.clock(),
+                "HALTED",
+                "EXCHANGE_PROTECTIVE_STOP_FILLED_AND_COSTS_RECONCILED",
+                "FLAT",
+                (data["client_id"], proof["stop_order_id"], proof["exit_order_id"]),
+                data["symbol"],
+                data["strategy_version"],
+                canonical(
+                    {
+                        "settlement": proof["settlement"],
+                        "intent": data,
+                        "stop_proof": proof,
+                        "formal_admission": False,
+                        "entry_order_id": data["client_id"],
+                        "exit_reasons": ["EXCHANGE_STOP"],
+                    }
+                ),
+            )
+        )
+        return True
+
     def manage(self):
         events = self.store.history.events()
         reservations = [e for e in events if e["event"] == "ENTRY_INTENT_RESERVED"]
@@ -638,7 +773,13 @@ class LiveDemoEngine:
         reservation = reservations[-1]
         data = json.loads(reservation["evidence_json"])["intent"]
         subsequent = events[events.index(reservation) + 1 :]
-        if any(e["event"] == "LIVE_POSITION_SETTLED" for e in subsequent):
+        settled = [e for e in subsequent if e["event"] == "LIVE_POSITION_SETTLED"]
+        if settled:
+            if (
+                state == "HALTED"
+                and settled[-1]["reason"] == "EXCHANGE_PROTECTIVE_STOP_FILLED_AND_COSTS_RECONCILED"
+            ):
+                return self.controller.reconcile(self.clock())
             return state
         if not any(
             e["event"] in {"EXCHANGE_STOP_CONFIRMED", "EMERGENCY_CLOSE_RESERVED"}
@@ -661,6 +802,14 @@ class LiveDemoEngine:
                         reason,
                         symbol=data["symbol"],
                         evidence={"plan_hash": data["plan_hash"]},
+                        event_id="strategy-exit:"
+                        + digest(
+                            {
+                                "entry": data["client_id"],
+                                "plan": data["plan_hash"],
+                                "reason": reason,
+                            }
+                        ),
                     )
             except Exception:
                 # Unknown strategy exit data cannot erase the exchange stop or
@@ -673,6 +822,10 @@ class LiveDemoEngine:
             state = self.controller.monitor(self.clock(), exit_signal=exit_signal)
         if state not in {"HALTED", "HALTED_WITH_EXPOSURE", "EXIT_PENDING", "RECONCILE"}:
             return state
+        with self.controller._exclusive():
+            stop_settled = self._settle_confirmed_stop_locked()
+        if stop_settled:
+            return self.controller.reconcile(self.clock())
         self.broker.cleanup_flat_stop(data["client_id"])
         account = self.broker.reconcile_account()
         if (
@@ -745,7 +898,7 @@ class LiveDemoEngine:
     def position_exit(self, manifest, plan, data, reserved_at_ms):
         order = self.broker.reconcile_order(data["client_id"])
         if not order.known or order.average_price is None:
-            return True, "ACTUAL_FILL_PRICE_UNKNOWN"
+            raise ValueError("ACTUAL_FILL_PRICE_UNKNOWN")
         identifier = data["symbol"].replace("/USDT:USDT", "-USDT-SWAP")
         books = self._rows(
             self.broker.client.publicGetMarketBooks, {"instId": identifier, "sz": "1"}

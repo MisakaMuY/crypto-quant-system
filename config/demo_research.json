@@ -42,5 +42,13 @@
       "0.1.0"
     ]
   ],
-  "local_paper_candidates": []
+  "local_paper_candidates": [],
+  "cost_observation": {
+    "enabled": true,
+    "venues": [
+      "OKX_DEMO"
+    ],
+    "authorized_on": "2026-11-12",
+    "purpose": "COLLECT_LOSSES_AND_COST_FAILURES_NOT_PROFITABILITY_ADMISSION"
+  }
 }

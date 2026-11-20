@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -65,16 +66,18 @@ class BatchPage(QWidget):
         notice.setObjectName("Notice")
         notice.setWordWrap(True)
 
-        body = QHBoxLayout()
-        body.setSpacing(16)
+        body = QSplitter(Qt.Orientation.Horizontal)
+        body.setHandleWidth(8)
+        body.setChildrenCollapsible(False)
         form_card = self._build_form()
         self.form_scroll = QScrollArea()
         self.form_scroll.setWidgetResizable(True)
-        self.form_scroll.setFixedWidth(450)
+        self.form_scroll.setMinimumWidth(280)
         self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.form_scroll.setWidget(form_card)
-        body.addWidget(self.form_scroll, 0)
-        body.addWidget(self._build_results(), 1)
+        body.addWidget(self.form_scroll)
+        body.addWidget(self._build_results())
+        body.setSizes([450, 900])
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(48, 32, 48, 32)
@@ -83,7 +86,7 @@ class BatchPage(QWidget):
         layout.addWidget(desc)
         layout.addWidget(notice)
         layout.addSpacing(8)
-        layout.addLayout(body, 1)
+        layout.addWidget(body, 1)
         self.reload_batches()
 
     # ---------- 新建批次 ----------
@@ -494,7 +497,13 @@ class BatchPage(QWidget):
         return card
 
     def reload_batches(self, select: Path | None = None) -> None:
-        paths = batch.list_attempts(self._runs_dir)
+        try:
+            paths = batch.list_attempts(self._runs_dir)
+        except (OSError, ValueError) as exc:
+            self.batches.clear()
+            self.show_batch(None)
+            self.summary.setText(f"历史资料定位未通过核对：{exc}。原始记录未修改。")
+            return
         self.batches.blockSignals(True)
         self.batches.clear()
         for p in paths:
@@ -573,6 +582,8 @@ class BatchPage(QWidget):
         ]  # fmt: skip
 
     def _fill_table(self) -> None:
+        from app.financial import paint_item
+
         shown = self.visible_cases()
         self.table.setSortingEnabled(False)
         self.table.setRowCount(len(shown))
@@ -587,8 +598,21 @@ class BatchPage(QWidget):
                 SortItem(f"{c.pnl:+.2f}" if c.pnl is not None else "—", _num(c.pnl)),
                 SortItem(f"{c.r:+.2f}" if c.r is not None else "—", _num(c.r)),
                 SortItem(c.note, c.note),
+                SortItem(
+                    f"{c.modeled_return_percent:+.2f}%"
+                    if c.modeled_return_percent is not None
+                    else "—",
+                    _num(c.modeled_return_percent),
+                ),
             )
-            cells[-1].setToolTip(c.note)
+            cells[8].setToolTip(c.note)
+            cells[9].setToolTip(
+                "该案例模型收益率=ReplayResult.modeled_return×100；按案例冻结初始权益计算。"
+                "成本不完整时不能视为净收益；未完成交易不计算。"
+            )
+            paint_item(cells[6], c.pnl)
+            paint_item(cells[7], c.r)
+            paint_item(cells[9], c.modeled_return_percent)
             for col, item in enumerate(cells):
                 self.table.setItem(r, col, item)
         self.table.setSortingEnabled(True)
@@ -598,7 +622,7 @@ class BatchPage(QWidget):
 
 
 COLUMNS = ("币种", "系统挑的时间 T（UTC）", "方式", "策略判断时刻", "判断", "结果",
-           "盈亏（USDT）", "R", "说明")  # fmt: skip
+           "模型盈亏（USDT）", "R", "说明", "模型收益率 %")  # fmt: skip
 SHOW_FILTERS = {
     "全部": None,
     "只看成交的": lambda c: c.outcome == "已平仓",

@@ -164,20 +164,22 @@ def parse_progress(text: str) -> tuple[int, int] | None:
 
 def list_batches(root: Path) -> list[Path]:
     """有完整报告的批次目录，最新的在前。"""
-    if not root.exists():
-        return []
-    done = [p for p in root.iterdir() if (p / "run" / "BatchReport.json").exists()]
+    from research.locations import ArchiveLocations
+
+    done = [
+        p for p in ArchiveLocations().catalogue(root) if (p / "run" / "BatchReport.json").exists()
+    ]
     return sorted(done, key=lambda p: (p / "run" / "BatchReport.json").stat().st_mtime,
                   reverse=True)  # fmt: skip
 
 
 def list_attempts(root: Path) -> list[Path]:
     """Preserve visibility of rejected, interrupted and completed attempts alike."""
-    if not root.is_dir():
-        return []
+    from research.locations import ArchiveLocations
+
     paths = [
         p
-        for p in root.iterdir()
+        for p in ArchiveLocations().catalogue(root)
         if p.is_dir()
         and any(
             (p / name).is_file()
@@ -236,6 +238,14 @@ def summarize(rows: list[dict]) -> list[ModeSummary]:
 
 
 def load_report(batch_dir: Path) -> dict:
+    from research.locations import ArchiveLocations
+
+    batch_dir = ArchiveLocations().resolve(batch_dir)
+    spec = batch_dir / "run" / "GenerationSpec.json"
+    if spec.is_file() and any(
+        job.get("split") == "SEALED_OOS" for job in json.loads(spec.read_bytes())["jobs"]
+    ):
+        raise ValueError("封存批次不能通过研究页面打开")
     return json.loads((batch_dir / "run" / "BatchReport.json").read_text(encoding="utf-8"))
 
 
@@ -310,6 +320,7 @@ class CaseRow:
     pnl: Decimal | None  # 本金 100 USDT 的模型盈亏
     r: Decimal | None
     note: str
+    modeled_return_percent: Decimal | None = None
 
 
 def _utc(ms: int | None) -> datetime | None:
@@ -365,10 +376,15 @@ def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
         if row.get("mode") == "SCAN":
             decided = (row.get("scan") or {}).get("signal_at_ms")
         pnl = None
+        modeled_return_percent = None
         result = run / row["artifact_dir"] / "results" / "ReplayResult.json"
         if row["status"] == "CLOSED" and result.exists():
-            modeled = json.loads(result.read_text(encoding="utf-8")).get("modeled_pnl")
+            replay = json.loads(result.read_text(encoding="utf-8"))
+            modeled = replay.get("modeled_pnl")
             pnl = Decimal(modeled) if modeled is not None else None
+            if replay.get("modeled_return") is not None:
+                ratio = Decimal(replay["modeled_return"])
+                modeled_return_percent = ratio * 100 if ratio.is_finite() else None
         rows.append(
             CaseRow(
                 symbol=row.get("symbol") or job.get("symbol", "?"),
@@ -380,6 +396,7 @@ def case_rows(batch_dir: Path, report: dict) -> list[CaseRow]:
                 pnl=pnl,
                 r=Decimal(row["r_multiple"]) if row.get("r_multiple") is not None else None,
                 note=_note(row),
+                modeled_return_percent=modeled_return_percent,
             )
         )
     return rows

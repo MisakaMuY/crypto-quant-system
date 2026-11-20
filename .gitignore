@@ -1,7 +1,9 @@
-# 密钥：任何 .env 都不准进仓库（AGENTS.md 第 3 节）；.env.example 例外
+# 密钥：任何 .env 都不准进仓库；.env.example 例外
 .env
 .env.*
 !.env.example
+data_runtime/
+config/trader_settings.json
 
 # Python
 __pycache__/

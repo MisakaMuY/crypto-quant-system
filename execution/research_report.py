@@ -7,6 +7,11 @@ from decimal import Decimal
 from validation_core.contracts import digest
 
 KNOWN_REASONS = {
+    "Unsupported live history request": ("DATA", "HISTORY_REQUEST_UNSUPPORTED"),
+    "Execution state was not available at the decision cutoff": (
+        "EXECUTION",
+        "DECISION_PRECEDES_LAST_EXIT",
+    ),
     "Required OKX risk field unknown": ("RISK", "RISK_FIELD_UNKNOWN"),
     "Complete live strategy history unavailable": ("DATA", "HISTORY_INCOMPLETE"),
     "Previously cached confirmed candle changed": ("DATA", "CANDLE_REVISION_CONFLICT"),

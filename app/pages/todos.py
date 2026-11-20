@@ -2,18 +2,24 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from app.goal_tree import GoalTree
+from app.roadmap_panel import RoadmapPanel
+from research.master_goal import CATEGORIES, GoalStore
 from research.todos import TodoStore
 
 
@@ -21,17 +27,48 @@ class TodoPage(QWidget):
     def __init__(self):
         super().__init__()
         self.store = TodoStore()
+        self.goals = GoalStore(self.store.path)
+        self.goals.ensure_seed()
+        self.goals.ensure_roadmap()
         self.show_completed = False
-        layout = QVBoxLayout(self)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        self.scroll_area.setWidget(content)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.scroll_area)
         title = QLabel("项目待办与完成记录")
         title.setObjectName("PageTitle")
         layout.addWidget(title)
         note = QLabel(
             "聊天中的新要求由Codex整理登记；也可在这里直接添加。勾选完成后点击刷新，"
-            "事项移入完成记录。勾选只表示你确认完成，不会启动交易或改变策略准入。"
+            "事项移入完成记录。Codex可凭实际完成证据勾选，你也可勾选或重新打开；不会启动交易或改变策略准入。"
         )
         note.setWordWrap(True)
         layout.addWidget(note)
+        self.goal_tree = GoalTree(self.goals)
+        self.roadmap = RoadmapPanel(self.goals)
+        self.goal_tree.changed_progress.connect(self.reload)
+        self.roadmap.changed.connect(self.reload)
+        self.goal_split = QSplitter(Qt.Orientation.Horizontal)
+        self.goal_split.setChildrenCollapsible(False)
+        self.goal_split.setHandleWidth(8)
+        self.goal_split.setMinimumHeight(540)
+        self.goal_tree.setMinimumWidth(260)
+        self.roadmap.setMinimumWidth(280)
+        self.goal_split.addWidget(self.goal_tree)
+        self.goal_split.addWidget(self.roadmap)
+        self.goal_split.setSizes([800, 500])
+        layout.addWidget(self.goal_split, 2)
+        self.category = QComboBox()
+        self.category.addItem("独立待办（不归入总体目标1）", None)
+        for name in CATEGORIES:
+            self.category.addItem("总体目标1 · " + name, name)
+        layout.addWidget(self.category)
         self.title = QLineEdit()
         self.title.setPlaceholderText("新增待办事项")
         layout.addWidget(self.title)
@@ -58,16 +95,21 @@ class TodoPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.itemChanged.connect(self.check_task)
+        self.table.setMinimumHeight(230)
+        layout.addWidget(QLabel("独立待办 / 完成记录"))
         layout.addWidget(self.table, 1)
         self.history_text = QPlainTextEdit()
         self.history_text.setReadOnly(True)
         self.history_text.setMaximumHeight(160)
         layout.addWidget(self.history_text)
+        self.history_text.hide()
         self.refresh_pending()
 
     def add_task(self):
         try:
-            self.store.add(self.title.text(), self.detail.toPlainText())
+            identity = self.store.add(self.title.text(), self.detail.toPlainText())
+            if self.category.currentData():
+                self.goals.attach(identity, self.category.currentData())
             self.title.clear()
             self.detail.clear()
             self.refresh_pending()
@@ -83,7 +125,10 @@ class TodoPage(QWidget):
         self.reload()
 
     def reload(self):
-        rows = self.store.rows(completed=self.show_completed)
+        self.goal_tree.reload()
+        self.roadmap.reload()
+        members = self.goals.members()
+        rows = [r for r in self.store.rows(completed=self.show_completed) if r["id"] not in members]
         self.table.blockSignals(True)
         self.table.setRowCount(len(rows))
         for i, row in enumerate(rows):
@@ -119,6 +164,7 @@ class TodoPage(QWidget):
             self.status.setText("已保存；点击刷新更新列表，完成事项保留在记录中。")
 
     def show_history(self):
+        self.history_text.show()
         self.history_text.setPlainText(
             "\n".join(
                 f"{x['at_utc']}  {x['action']}  {x['todo_id']}  {x['payload']}"

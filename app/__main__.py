@@ -15,7 +15,7 @@ from exchange.okx import ENV_FILE
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="python -m app")
-    parser.add_argument("--page", help="启动后直接打开的页面，例如 relay（转达板）")
+    parser.add_argument("--page", help="启动后直接打开的页面，例如 okx_trading（欧易模拟交易）")
     parser.add_argument("--env-file", type=Path, default=ENV_FILE, help="本机模拟账户设置文件")
     args, qt_args = parser.parse_known_args()  # 其余参数留给 Qt
 
@@ -28,7 +28,7 @@ def main() -> int:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CryptoQuantSystem.Desktop")
     apply_theme(qt_app)
 
-    window = MainWindow(start_page=args.page, env_path=args.env_file)
+    window = MainWindow(start_page=args.page, env_path=args.env_file, lazy_pages=True)
     window.show()
     return qt_app.exec()
 

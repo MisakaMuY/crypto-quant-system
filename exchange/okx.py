@@ -1,4 +1,4 @@
-"""欧易（OKX）接入：经 ccxt，默认模拟盘（AGENTS.md 第 3 节红线 6、7；决策 0006）。
+"""欧易接入：默认官方Agent Trade Kit，显式旧版回退；模拟盘与风险约束继续保留。
 
 这里只做只读的连通检查，不下单。密钥只从本地 .env 读取，任何输出都不显示密钥原文。
 """
@@ -51,6 +51,14 @@ def proxy_url(env: dict[str, str]) -> str | None:
 
 def make_client(env: dict[str, str], demo: bool | None = None):
     """demo=None 按 LIVE_TRADING 决定；诊断时可显式指定模拟盘 / 实盘（只用于只读查询）。"""
+    selected_demo = not live_trading(env) if demo is None else demo
+    backend = env.get("OKX_TRANSPORT", "official")
+    if backend == "official":
+        from exchange.official import OfficialClient
+
+        return OfficialClient(env, demo=selected_demo, allow_writes=selected_demo and has_keys(env))
+    if backend != "legacy_ccxt":
+        raise ValueError("Unknown OKX transport")
     import ccxt
 
     options = {"enableRateLimit": True, "timeout": 20_000}
@@ -113,6 +121,9 @@ def shape_report(env: dict[str, str]) -> list[str]:
 
 
 def _code(error: Exception) -> str | None:
+    code = getattr(error, "exchange_code", None)
+    if isinstance(code, str) and re.fullmatch(r"[0-9]{3,6}", code):
+        return code
     found = re.search(r'"code"\s*:\s*"(\d+)"', str(error))
     return found.group(1) if found else None
 

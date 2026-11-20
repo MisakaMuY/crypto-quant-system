@@ -46,8 +46,12 @@ def main(argv=None) -> int:
             "resume",
             "report",
             "okx-account",
+            "okx-view",
+            "okx-network",
+            "okx-recover-owned-exit",
             "okx-run",
             "okx-resume",
+            "okx-stop",
             "feedback-review",
         ],
     )
@@ -65,7 +69,62 @@ def main(argv=None) -> int:
     parser.add_argument("--note", default="Misaka 在本机手动请求恢复研究模拟")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--batch", type=Path)
+    parser.add_argument("--entry-client-id")
+    parser.add_argument("--activate-after-check", action="store_true")
+    parser.add_argument("--apply", action="store_true", help="Explicit bounded owned-exit recovery")
     args = parser.parse_args(argv)
+    if args.activate_after_check and (
+        args.command != "okx-run" or args.mode != "demo" or args.once
+    ):
+        parser.error("Explicit start activation is only for the ordinary demo service")
+    if args.apply and args.command != "okx-recover-owned-exit":
+        parser.error("--apply is only for bounded owned demo exit recovery")
+    if args.command == "okx-recover-owned-exit":
+        if args.mode != "demo" or not args.entry_client_id:
+            parser.error("Owned recovery requires demo and an explicit original entry client ID")
+        from execution.okx_account import read_rows
+        from execution.okx_demo import account_history_path
+        from execution.owned_exit_recovery import RecoveryRefusal, recover_owned_exit
+        from execution.service import okx_history_path
+
+        try:
+            client = client_from_local_env(args.env_file)
+            configs = read_rows(client.privateGetAccountConfig)
+            if (
+                len(configs) != 1
+                or account_history_path(configs[0].get("uid")).resolve() != okx_history_path()
+            ):
+                raise RecoveryRefusal("ACTIVE_ACCOUNT_LEDGER_MISMATCH")
+            broker = OkxDemoBroker(client)
+            report = recover_owned_exit(broker, args.entry_client_id, apply=args.apply)
+        except Exception as error:
+            report = {
+                "ok": False,
+                "reason": str(error)
+                if type(error) is RecoveryRefusal
+                else "OWNED_RECOVERY_NOT_COMPLETED",
+                "trading_resumed": False,
+            }
+        text = json.dumps(report, default=str, ensure_ascii=False)
+        if args.output:
+            with args.output.open("x", encoding="utf-8") as stream:
+                stream.write(text)
+        print(text)
+        return 0 if report.get("state") else 1
+    if args.command == "okx-stop":
+        if args.mode != "demo":
+            print(json.dumps({"ok": False, "reason": "LIVE_TRADING_FORBIDDEN"}))
+            return 1
+        from execution.runtime_store import RuntimeStore
+        from execution.service import okx_history_path
+
+        path = okx_history_path()
+        if path is None:
+            print(json.dumps({"ok": False, "reason": "DEMO_SESSION_MISSING"}))
+            return 1
+        RuntimeStore(path).control(stop=True)
+        print(json.dumps({"ok": True, "reason": "STOP_AFTER_FLAT_REQUESTED"}))
+        return 0
     if args.ignore_simulation_circuit is not None and (
         args.mode == "live"
         or args.command not in {"run", "okx-run"}
@@ -95,10 +154,17 @@ def main(argv=None) -> int:
         except (OSError, ValueError, KeyError) as error:
             print(json.dumps({"ok": False, "reason": type(error).__name__}))
             return 1
-    if args.command == "okx-account":
+    if args.command == "okx-network":
+        from execution.okx_account import network_report
+
+        report = network_report()
+        print(json.dumps(report))
+        return 0 if report["connected"] else 1
+    if args.command in {"okx-account", "okx-view"}:
         from execution.okx_account import account_report
 
-        report = account_report(args.env_file, args.mode)
+        options = {"display_only": True} if args.command == "okx-view" else {}
+        report = account_report(args.env_file, args.mode, **options)
         print(json.dumps(report, ensure_ascii=False))
         return 0 if report["connected"] else 1
     if args.command in {"okx-run", "okx-resume"}:
@@ -108,6 +174,7 @@ def main(argv=None) -> int:
                 json.dumps({"ok": False, "reason": "LIVE_EXECUTION_NOT_IMPLEMENTED_OR_AUTHORIZED"})
             )
             return 1
+        from execution.launch_checks import StorageUnavailable
         from execution.okx_account import credentials_path
         from execution.service import connect_store, run_service
 
@@ -132,6 +199,7 @@ def main(argv=None) -> int:
                     args.leverage,
                     once=args.once,
                     universe_mode=args.universe_mode,
+                    **({"activate_after_check": True} if args.activate_after_check else {}),
                     **(
                         {"ignore_simulation_circuit": True}
                         if args.ignore_simulation_circuit == "true"
@@ -173,6 +241,9 @@ def main(argv=None) -> int:
                     )
                 )
             return 0
+        except StorageUnavailable as error:
+            print(json.dumps(error.report()))
+            return 1
         except Exception as error:
             if args.command == "okx-resume":
                 print(json.dumps(resume_failure(error)))

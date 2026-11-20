@@ -49,8 +49,27 @@ class TradeOverview(QFrame):
             state, reason = "正在停止", "停止新开仓，已有仓位继续按原规则管理。"
         elif snapshot.get("pause_requested"):
             state, reason = "开仓已暂停", "已有仓位继续管理；需先通过恢复检查。"
+        elif snapshot.get("controller_state") == "HALTED_WITH_EXPOSURE":
+            state, reason = (
+                "持仓/订单核对异常",
+                "后台仍运行，但存在未确认的仓位或退出订单；当前不能继续开仓。",
+            )
+        elif snapshot.get("controller_state") == "HALTED":
+            state, reason = "交易已暂停", "后台仍运行，交易状态需核对；服务运行不等于交易已恢复。"
+        elif snapshot.get("controller_state") in {"ENTRY_PENDING", "EXIT_PENDING", "RECONCILE"}:
+            state, reason = "订单核对中", "正在确认原订单状态；不会重复发送同一笔交易。"
         elif snapshot.get("blockers"):
-            state, reason = "存在开仓阻塞", "、".join(snapshot["blockers"])
+            state, reason = (
+                "存在开仓阻塞",
+                "、".join(
+                    {
+                        "USER_PAUSED_NEW_ENTRIES": "新开仓暂停",
+                        "ACCOUNT_MODE_NOT_SUPPORTED": "账户模式不兼容",
+                        "NO_ADMITTED_STRATEGY": "没有已接入的策略",
+                    }.get(code, code)
+                    for code in snapshot["blockers"]
+                ),
+            )
         else:
             state, reason = "运行中", "正在分析行情；是否开仓以信号和执行检查为准。"
         if active and snapshot.get("pause_requested") and "尚未分类" in resume:

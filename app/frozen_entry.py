@@ -11,8 +11,10 @@ MODULES = {
     "data",
     "execution",
     "execution.background",
+    "trader",
     "validation_core",
     "research.collector",
+    "research.master_goal",
     "research.multifactor_paper",
     "research.multifactor_regression",
 }
@@ -49,6 +51,7 @@ def main(argv=None):
             for key, variable in (
                 ("history_file", "CRYPTOQUANT_LOCAL_HISTORY"),
                 ("research_runs", "CRYPTOQUANT_RUNS_DIR"),
+                ("research_locations", "CRYPTOQUANT_RESEARCH_LOCATIONS"),
                 ("data_store", "CRYPTOQUANT_DATA_STORE"),
             ):
                 if install_settings.get(key):
@@ -59,6 +62,43 @@ def main(argv=None):
         sys.argv = [args[1], *args[2:]]
         runpy.run_module(args[1], run_name="__main__")
         return 0
+    if args[:1] == ["--check-storage"]:
+        if len(args) != 2:
+            raise ValueError("Storage report path required")
+        from execution.launch_checks import StorageUnavailable
+        from execution.service import check_startup_storage
+
+        try:
+            check_startup_storage()
+            report = {"ok": True, "ledger_rows_changed": False, "orders_submitted": 0}
+        except StorageUnavailable as exc:
+            report = exc.report()
+        Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return 0 if report["ok"] else 1
+    if args[:1] == ["--verify-official-public"]:
+        if len(args) != 2:
+            raise ValueError("Official public report path required")
+        from exchange.official import OfficialClient
+
+        client = OfficialClient({}, demo=True, allow_writes=False)
+        try:
+            stamp = client.fetch_time()
+            report = {
+                "ok": stamp > 0,
+                "transport": client.transport_id,
+                "demo": True,
+                "public_time_received": stamp > 0,
+                "credentials_read": False,
+                "orders_submitted": 0,
+            }
+        except Exception as error:
+            from execution.transport_diagnostics import failure_category
+
+            report = {"ok": False, "reason": failure_category(error), "orders_submitted": 0}
+        finally:
+            client.close()
+        Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return 0 if report["ok"] else 1
     if args[:1] == ["--verify-install"]:
         if len(args) != 2:
             raise ValueError("Installation report path required")
@@ -69,20 +109,21 @@ def main(argv=None):
 
         from app.branding import app_icon
         from app.main_window import MainWindow
-        from research.baseline import load_baseline
+        from strategies_v2.registry import ALL_STRATEGIES_V2
 
         app = QApplication.instance() or QApplication([])
-        window = MainWindow(start_page="todos")
+        window = MainWindow(start_page="auto_trader", lazy_pages=False)
         report = {
+            "ok": True,
+            "version": "2.0.0",
             "frozen": bool(getattr(sys, "frozen", False)),
-            "baseline": load_baseline()["version"],
             "pages": window.stack.count(),
+            "strategies_v2_count": len(ALL_STRATEGIES_V2),
             "icon_loaded": not app_icon().isNull(),
+            "close_to_tray": hasattr(window, "tray"),
             "ccxt": ccxt.__version__,
             "pandas": pandas.__version__,
             "pyarrow": pyarrow.__version__,
-            "credentials_read": False,
-            "exchange_orders": 0,
         }
         Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
         app.processEvents()

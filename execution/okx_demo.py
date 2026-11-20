@@ -25,6 +25,7 @@ from execution.controller import (
     PositionObservation,
 )
 from execution.history import AuditEvent, DemoHistory
+from execution.transport_diagnostics import failure_category
 from risk.pretrade import PretradeRequest, assess_pretrade
 from risk.simulation_circuit import SimulationCircuitPolicy
 from validation_core.contracts import digest
@@ -96,8 +97,12 @@ class OkxDemoBroker:
         sleeper: Callable[[float], None] = time.sleep,
         entry_quote_check: Callable[[EntryIntent], dict] | None = None,
         simulation_policy: SimulationCircuitPolicy | None = None,
+        read_client_factory=None,
     ):
         self.client, self.clock, self.sleeper = client, clock, sleeper
+        self._read_client_factory = read_client_factory
+        self._last_read_failure = None
+        self._last_read_reconnect_ms = None
         self.risk_snapshot = risk_snapshot
         self.entry_quote_check = entry_quote_check
         self.simulation_policy = simulation_policy or SimulationCircuitPolicy("OKX_DEMO")
@@ -132,17 +137,130 @@ class OkxDemoBroker:
             raise DemoTransportError("DEMO_TRANSPORT_NOT_VERIFIED")
 
     def _read(self, method, *args):
+        self._last_read_failure = None
         for attempt in range(3):
             self._check_transport()
             try:
                 return self._call(method, *args)
-            except (ccxt.NetworkError, ccxt.RateLimitExceeded):
+            except (ccxt.NetworkError, ccxt.RateLimitExceeded) as error:
+                self._last_read_failure = failure_category(error)
                 if attempt == 2:
                     break
                 self.sleeper(0.25 * (attempt + 1))
-            except Exception:
+            except Exception as error:
+                self._last_read_failure = failure_category(error)
                 break
         raise DemoTransportError("EXCHANGE_READ_UNKNOWN") from None
+
+    def _record_failure(self, client_id, phase, category):
+        """Record the first distinct failure; a diagnostic can never authorize a retry."""
+        try:
+            key = "transport-failure:" + client_id + ":" + phase + ":" + category
+            if self.history.find_event(key):
+                return
+            event = self._tracked(client_id)
+            state = self.history.snapshot()[0]
+            self.history.append(
+                AuditEvent(
+                    key,
+                    state,
+                    "TRANSPORT_FAILURE_OBSERVED",
+                    self.clock(),
+                    state,
+                    category,
+                    "UNKNOWN",
+                    (client_id,),
+                    event["symbol"],
+                    evidence_json=json.dumps(
+                        {
+                            "phase": phase,
+                            "failure_category": category,
+                            "order_rejected": False,
+                            "automatic_write_retry": False,
+                        }
+                    ),
+                )
+            )
+        except Exception:
+            pass  # Logging failure must not change the execution decision.
+
+    def _renew_read_client(self):
+        factory = getattr(self, "_read_client_factory", None)
+        now = self.clock()
+        prior_at = getattr(self, "_last_read_reconnect_ms", None)
+        if factory is None or prior_at is not None and now - prior_at < 30_000:
+            return False
+        self._last_read_reconnect_ms = now
+        prior = self.client
+        try:
+            self.client = factory()
+            self._check_transport()
+            # _configuration requires the exact original UID, mode and permissions.
+            self._configuration()
+            return True
+        except Exception:
+            self.client = prior
+            return False
+
+    def _record_entry_ack(self, intent, response):
+        """Keep a bound locator only; an acknowledgement proves neither fill nor stop."""
+        if not isinstance(response, dict):
+            return
+        order_id = response.get("id")
+        if (
+            not isinstance(order_id, str)
+            or re.fullmatch(r"[0-9]{1,32}", order_id) is None
+            or response.get("clientOrderId") != intent.client_id
+            or response.get("symbol") != intent.symbol
+        ):
+            return
+        try:
+            state = self.history.snapshot()[0]
+            self.history.append(
+                AuditEvent(
+                    "entry-ack:" + intent.client_id,
+                    state,
+                    "ENTRY_ACK_LOCATOR_RECORDED",
+                    self.clock(),
+                    state,
+                    "ACK_REQUIRES_INDEPENDENT_ORDER_AND_STOP_READS",
+                    "UNKNOWN",
+                    (intent.client_id,),
+                    intent.symbol,
+                    evidence_json=json.dumps(
+                        {
+                            "exchange_order_id": order_id,
+                            "locator_only": True,
+                            "fill_confirmed": False,
+                            "protection_confirmed": False,
+                        }
+                    ),
+                )
+            )
+        except Exception:
+            # The create already happened. Failure to save a locator cannot retry it.
+            self._record_failure(intent.client_id, "ACK_PERSISTENCE", "LOCAL_PROTOCOL_FAILURE")
+
+    def _entry_order_locator(self, client_id, event):
+        if event["event"] != "ENTRY_INTENT_RESERVED":
+            return None
+        ack = self.history.find_event("entry-ack:" + client_id)
+        if (
+            not ack
+            or ack["event"] != "ENTRY_ACK_LOCATOR_RECORDED"
+            or ack["symbol"] != event["symbol"]
+            or ack["order_ids"] != [client_id]
+        ):
+            return None
+        evidence = json.loads(ack["evidence_json"])
+        order_id = evidence.get("exchange_order_id")
+        if (
+            evidence.get("locator_only") is True
+            and isinstance(order_id, str)
+            and re.fullmatch(r"[0-9]{1,32}", order_id) is not None
+        ):
+            return order_id
+        return None
 
     @staticmethod
     def _call(method, *args):
@@ -224,10 +342,106 @@ class OkxDemoBroker:
         for event in reversed(self.history.events()):
             if event["event"] not in {"ENTRY_INTENT_RESERVED", "EMERGENCY_CLOSE_RESERVED"}:
                 continue
-            if client_id not in event["order_ids"]:
+            # An exit reservation also references its entry; it must not shadow
+            # that entry's identity or discard its intent/protection evidence.
+            if not event["order_ids"] or client_id != event["order_ids"][-1]:
                 continue
             return event
         raise DemoTransportError("ORDER_NOT_IN_ACCOUNT_JOURNAL")
+
+    def quarantined_symbols(self) -> set[str]:
+        return {
+            e["symbol"]
+            for e in self.history.events()
+            if e["event"] == "UNRESOLVED_REDUCE_ONLY_EXIT_QUARANTINED"
+        }
+
+    def exit_is_quarantined(self, client_id: str) -> bool:
+        """Unknown exit stays unknown, with its entire instrument excluded."""
+        return any(
+            e["event"] == "UNRESOLVED_REDUCE_ONLY_EXIT_QUARANTINED"
+            and e["order_ids"][-1:] == [client_id]
+            for e in self.history.events()
+        )
+
+    def confirmed_stop_settlement(self, client_id: str) -> dict | None:
+        from execution.stop_reconciliation import verified_stop_settlement
+
+        try:
+            self._configuration()
+            event = self.history.find_event("intent:" + client_id)
+            if not event or event["event"] != "ENTRY_INTENT_RESERVED":
+                return None
+            intent = json.loads(event["evidence_json"])["intent"]
+            proofs = [
+                e
+                for e in self.history.events()
+                if e["event"] == "EXCHANGE_STOP_CONFIRMED" and e["order_ids"][:1] == [client_id]
+            ]
+            if len(proofs) != 1:
+                return None
+            confirmed = json.loads(proofs[0]["evidence_json"])["order_observation"]
+            stop_id = confirmed["stop_order_id"]
+            instrument = intent["symbol"].replace("/USDT:USDT", "-USDT-SWAP")
+            entry = self._rows(
+                self._read(
+                    self.client.privateGetTradeOrder, {"instId": instrument, "clOrdId": client_id}
+                )
+            )
+            stop = self._rows(self._read(self.client.privateGetTradeOrderAlgo, {"algoId": stop_id}))
+            if len(entry) != 1 or len(stop) != 1 or stop[0].get("state") != "effective":
+                return None
+            if _decimal(confirmed["filled"], positive=True) != _decimal(
+                entry[0].get("accFillSz"), positive=True
+            ):
+                return None
+            closing = self._rows(
+                self._read(
+                    self.client.privateGetTradeOrder,
+                    {"instId": instrument, "ordId": stop[0]["ordId"]},
+                )
+            )
+            if len(closing) != 1:
+                return None
+            rows = self._rows(
+                self._read(
+                    self.client.privateGetAccountPositionsHistory,
+                    {"instType": "SWAP", "instId": instrument, "limit": "100"},
+                )
+            )
+            fills = None
+            if entry[0].get("fillTime") not in (None, ""):
+                fills = self._rows(
+                    self._read(
+                        self.client.privateGetTradeFillsHistory,
+                        {
+                            "instType": "SWAP",
+                            "instId": instrument,
+                            "begin": str(event["known_at_ms"]),
+                            "end": str(self.clock()),
+                            "limit": "100",
+                        },
+                    )
+                )
+            proof = verified_stop_settlement(
+                intent,
+                event["known_at_ms"],
+                stop_id,
+                entry[0],
+                stop[0],
+                closing[0],
+                rows,
+                self.clock(),
+                fills=fills,
+            )
+            if proof is None or stop[0].get("algoClOrdId") != self.stop_client_id(client_id):
+                return None
+            position = self.observe_position(intent["symbol"])
+            if not position.complete or position.quantity != 0:
+                return None
+            return proof
+        except Exception:
+            return None
 
     def _reserve_write(self, client_id, operation, symbol):
         """Durable once-only transport attempt, including crashes before send."""
@@ -268,6 +482,8 @@ class OkxDemoBroker:
             raise DemoTransportError("QUANTITY_PRECISION_MISMATCH")
 
     def submit_protected_entry(self, intent: EntryIntent, quantity: Decimal) -> OrderObservation:
+        if intent.symbol in self.quarantined_symbols():
+            raise DemoTransportError("UNRESOLVED_EXIT_SYMBOL_QUARANTINED")
         if intent.risk.execution_venue != "OKX_DEMO":
             raise DemoTransportError("PAPER_REQUEST_CANNOT_REACH_OKX")
         self._check_transport()
@@ -318,22 +534,20 @@ class OkxDemoBroker:
                 intent.symbol,
                 {"marginMode": "isolated", "posSide": "net"},
             )
+            if not self._leverage_matches(result, market["id"], actual.leverage):
+                raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
         except Exception:
-            raise DemoTransportError("LEVERAGE_WRITE_UNKNOWN") from None
-        rows = self._rows(result)
-        if (
-            len(rows) != 1
-            or any(
-                rows[0].get(key) != value
-                for key, value in {
-                    "instId": market["id"],
-                    "mgnMode": "isolated",
-                    "posSide": "net",
-                }.items()
-            )
-            or _decimal(rows[0].get("lever")) != actual.leverage
-        ):
-            raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
+            # A write acknowledgement is not the state. Never resend the write;
+            # a fresh, exact readback can independently confirm the target state.
+            try:
+                result = self._read(
+                    self.client.privateGetAccountLeverageInfo,
+                    {"instId": market["id"], "mgnMode": "isolated"},
+                )
+                if not self._leverage_matches(result, market["id"], actual.leverage):
+                    raise DemoTransportError("LEVERAGE_NOT_CONFIRMED")
+            except Exception:
+                raise DemoTransportError("LEVERAGE_WRITE_UNKNOWN") from None
         quote_known_at = intent.quote_observed_at_ms
         if self.entry_quote_check is not None:
             quote = self.entry_quote_check(intent)
@@ -395,11 +609,30 @@ class OkxDemoBroker:
             ],
         }
         self._check_transport()
+        state = self.history.snapshot()[0]
+        self.history.append(
+            AuditEvent(
+                "entry-deadline:" + intent.client_id,
+                state,
+                "ENTRY_REQUEST_DEADLINE_RESERVED",
+                self.clock(),
+                state,
+                "EXCHANGE_REQUEST_DEADLINE_NOT_ORDER_TERMINAL_PROOF",
+                "UNKNOWN",
+                (intent.client_id,),
+                intent.symbol,
+                evidence_json=json.dumps({"expTime": str(intent.expires_at_ms)}),
+            ),
+            require_new=True,
+        )
         self._reserve_write(intent.client_id, "CREATE_ENTRY", intent.symbol)
+        original_headers = self.client.headers
         try:
-            # Acknowledgement deliberately ignored. Never retry a create, even if
-            # the transport fails before an acknowledgement reaches this process.
-            self._call(
+            # OKX REST expects a header, not a create-order JSON parameter.
+            # The controller's execution lock covers this synchronous call.
+            self.client.headers = {**original_headers, "expTime": str(intent.expires_at_ms)}
+            # Never retry a create, even when no acknowledgement reaches us.
+            acknowledgement = self._call(
                 self.client.create_order,
                 intent.symbol,
                 "limit",
@@ -408,25 +641,67 @@ class OkxDemoBroker:
                 str(actual.entry_limit),
                 params,
             )
-        except Exception:
+        except Exception as error:
+            self._record_failure(intent.client_id, "ENTRY_SUBMISSION", failure_category(error))
             raise DemoTransportError("ORDER_SUBMISSION_UNKNOWN_QUERY_CLIENT_ID") from None
+        finally:
+            self.client.headers = original_headers
+        self._record_entry_ack(intent, acknowledgement)
         return self.reconcile_order(intent.client_id)
 
+    def _leverage_matches(self, response, instrument, leverage):
+        rows = self._rows(response)
+        return (
+            len(rows) == 1
+            and rows[0].get("instId") == instrument
+            and rows[0].get("mgnMode") == "isolated"
+            and rows[0].get("posSide") == "net"
+            and _decimal(rows[0].get("lever")) == leverage
+        )
+
     def reconcile_order(self, client_id: str) -> OrderObservation:
+        observation = self._reconcile_order_once(client_id)
+        if observation.failure_code and self._last_read_failure and self._renew_read_client():
+            # Only repeat the original GETs; no CREATE/CANCEL/LEVERAGE call is retried.
+            return self._reconcile_order_once(client_id)
+        return observation
+
+    def _reconcile_order_once(self, client_id: str) -> OrderObservation:
+        phase = "JOURNAL_IDENTITY"
         try:
             event = self._tracked(client_id)
+            if (
+                event["event"] == "ENTRY_INTENT_RESERVED"
+                and self.history.find_event("transport:SET_LEVERAGE:" + client_id) is not None
+                and self.history.find_event("transport:CREATE_ENTRY:" + client_id) is None
+            ):
+                # Modern broker writes CREATE_ENTRY durably before any send.
+                # Controller reconciliation holds the same execution lock as
+                # submission. A leverage-only attempt cannot be a missing order.
+                # Legacy intents without this phase journal remain unknown.
+                return OrderObservation(True, "NOT_SUBMITTED", ZERO, ZERO)
+            phase = "ACCOUNT_CONFIGURATION"
             self._configuration()
+            phase = "INSTRUMENT_READ"
             market = self._market(event["symbol"])
+            phase = "ORDER_READ"
+            order_id = self._entry_order_locator(client_id, event)
+            locator = {"ordId": order_id} if order_id else {"clOrdId": client_id}
             rows = self._rows(
                 self._read(
                     self.client.privateGetTradeOrder,
-                    {"instId": market["id"], "clOrdId": client_id},
+                    {"instId": market["id"], **locator},
                 )
             )
             if len(rows) != 1:
                 raise DemoTransportError("ORDER_NOT_FOUND_IS_NOT_A_REJECTION")
             order = rows[0]
-            if order.get("clOrdId") != client_id or order.get("instId") != market["id"]:
+            if (
+                order.get("clOrdId") != client_id
+                or order.get("instId") != market["id"]
+                or order_id is not None
+                and order.get("ordId") != order_id
+            ):
                 raise DemoTransportError("ORDER_IDENTITY_MISMATCH")
             size = _decimal(order.get("sz"), positive=True)
             filled = _decimal(order.get("accFillSz"))
@@ -458,10 +733,12 @@ class OkxDemoBroker:
                         {"instId": market["id"], "ordType": "conditional", "limit": "100"},
                     )
                 )
-            except Exception:
+            except Exception as error:
                 # The fill is known even when the protection read fails. Keep
                 # that fact so the controller attempts a reduce-only exit.
-                return observation
+                category = self._last_read_failure or failure_category(error)
+                self._record_failure(client_id, "PROTECTION_READ", category)
+                return replace(observation, failure_code=category)
             stops = [s for s in pending if s.get("algoClOrdId") == self.stop_client_id(client_id)]
             if len(stops) != 1:
                 return observation
@@ -488,8 +765,10 @@ class OkxDemoBroker:
                 stop_reduce_only=True,
                 stop_reference="MARK",
             )
-        except Exception:
-            return OrderObservation(False, "UNKNOWN", ZERO, ZERO)
+        except Exception as error:
+            category = self._last_read_failure or failure_category(error)
+            self._record_failure(client_id, phase, category)
+            return OrderObservation(False, "UNKNOWN", ZERO, ZERO, failure_code=category)
 
     def cancel_and_reconcile(self, client_id: str) -> OrderObservation:
         event = self._tracked(client_id)
@@ -579,7 +858,8 @@ class OkxDemoBroker:
                 self.client.privatePostTradeCancelAlgos,
                 [{"algoId": str(own[0]["algoId"]), "instId": market["id"]}],
             )
-        except Exception:
+        except Exception as error:
+            self._record_failure(client_id, "FLAT_STOP_CANCEL", failure_category(error))
             return False
         remaining = self._rows(
             self._read(
@@ -625,7 +905,8 @@ class OkxDemoBroker:
                     "clientOrderId": client_id,
                 },
             )
-        except Exception:
+        except Exception as error:
+            self._record_failure(client_id, "EXIT_SUBMISSION", failure_category(error))
             return False
         order = self.reconcile_order(client_id)
         if not order.known or order.status != "FILLED" or order.remaining != 0:

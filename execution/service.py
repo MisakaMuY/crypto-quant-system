@@ -149,8 +149,15 @@ def run_service(
     once=False,
     universe_mode="NORMAL",
     ignore_simulation_circuit=False,
+    activate_after_check=False,
 ) -> dict:
+    if type(activate_after_check) is not bool:
+        raise ValueError("Explicit activation boolean required")
     validate_settings(investment, leverage)
+    check_startup_storage()
+    from research.baseline import load_baseline
+
+    baseline = load_baseline()
     from risk.simulation_circuit import SimulationCircuitPolicy
 
     policy = SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit)
@@ -167,6 +174,16 @@ def run_service(
     with exclusive_file(store.path.with_suffix(".service.lock")):
         payload = {
             "kind": "DEMO_RUNTIME_V1",
+            "runtime_baseline": {
+                "id": baseline["baseline_id"],
+                "version": baseline["version"],
+                "research_generation": baseline["research_generation"],
+                "execution_sources": {
+                    source["path"]: source["sha256"]
+                    for source in baseline["sources"]
+                    if source["path"].startswith("execution/")
+                },
+            },
             "pid": os.getpid(),
             "started_at_ms": now(),
             "heartbeat_ms": now(),
@@ -180,7 +197,7 @@ def run_service(
             "blockers": [],
             "ignore_simulation_circuit": policy.ignore_loss_limits,
         }
-        store.begin(owner, payload)
+        activation_revision = store.begin(owner, payload, paused=activate_after_check)
         from execution.simulation_policy import record_policy
 
         record_policy(store, policy, now())
@@ -188,6 +205,9 @@ def run_service(
 
         def publish(progress=None):
             payload["heartbeat_ms"] = now()
+            payload["quarantined_symbols"] = sorted(
+                getattr(getattr(engine, "broker", None), "quarantined_symbols", lambda: set())()
+            )
             payload["positions"] = journal_positions(store.history)
             payload["max_positions"] = 1
             if progress is not None:
@@ -229,10 +249,17 @@ def run_service(
                         store,
                         investment,
                         leverage,
+                        read_client_factory=lambda: client_from_local_env(env_path),
                         **(
                             {"ignore_simulation_circuit": True} if policy.ignore_loss_limits else {}
                         ),
                     )
+                    if activate_after_check:
+                        from execution.start_activation import checked_start_activation
+
+                        payload["start_check"] = checked_start_activation(
+                            engine, store, owner, activation_revision
+                        )
                 payload["execution_enabled"] = engine is not None
                 if engine is not None and store.history.snapshot()[0] in {
                     "OPEN",
@@ -436,8 +463,12 @@ def spawn_okx_service(
     *,
     universe_mode="NORMAL",
     ignore_simulation_circuit=False,
+    activate_after_check=False,
 ) -> int:
+    if type(activate_after_check) is not bool:
+        raise ValueError("Explicit activation boolean required")
     validate_settings(investment, leverage)
+    check_startup_storage()
     args = [
         sys.executable,
         "-m",
@@ -456,6 +487,14 @@ def spawn_okx_service(
     ]
     from risk.simulation_circuit import SimulationCircuitPolicy
 
+    if activate_after_check:
+        args.append("--activate-after-check")
     if SimulationCircuitPolicy("OKX_DEMO", ignore_simulation_circuit).ignore_loss_limits:
         args.extend(["--ignore-simulation-circuit", "true"])
     return spawn_detached(args)
+
+
+def check_startup_storage() -> None:
+    from execution.launch_checks import require_writable_storage
+
+    require_writable_storage(OKX_LATEST.parent, okx_history_path())

@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -54,7 +56,16 @@ def request_groups(rows: list[dict]) -> list[dict]:
 class ResearchPage(QWidget):
     def __init__(self):
         super().__init__()
-        layout = QVBoxLayout(self)
+        self.scroll_area = QScrollArea()
+        self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        self.scroll_area.setWidget(content)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.scroll_area)
         layout.setContentsMargins(48, 32, 48, 32)
         title = QLabel("量策策略与技术库")
         title.setObjectName("PageTitle")
@@ -78,7 +89,7 @@ class ResearchPage(QWidget):
         self.collect_button.clicked.connect(self.start_collection)
         self.pause_collect_button = QPushButton("暂停收集")
         self.pause_collect_button.clicked.connect(lambda: self.collector.update(enabled=False))
-        self.help_button = QPushButton("请求 Codex 排查问题")
+        self.help_button = QPushButton("请求 DeepSeek 排查问题")
         self.help_button.setToolTip("提交界面、数据或服务异常的排查请求，不直接升级模型。")
         self.help_button.clicked.connect(self.request_help)
         self.upgrade_button = QPushButton("请求 Codex 升级量策（先复盘）")
@@ -107,7 +118,7 @@ class ResearchPage(QWidget):
         requests.addWidget(integrated)
         layout.addLayout(requests)
         self.contact_note = QLabel(
-            "点击按钮会把请求登记到本机队列，由本聊天的定时任务每小时检查。"
+            "点击按钮会把请求登记到本机队列，工程排查交DeepSeek，量策复盘交Codex；启动协作时处理，不设置定时任务。"
             "这不是即时通话；本机文件和任务可用时才能处理。"
             "下面显示真实提交与处理状态，提交不代表已经升级或开启交易。"
         )
@@ -121,7 +132,7 @@ class ResearchPage(QWidget):
             ["提交时间（UTC）", "用途", "问题", "处理状态", "请求编号"]
         )
         self.request_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.request_table.setMaximumHeight(160)
+        self.request_table.setMinimumHeight(180)
         self.request_table.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents
         )
@@ -138,12 +149,19 @@ class ResearchPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.cellClicked.connect(self.show_strategy_details)
-        layout.addWidget(self.table, 1)
+        self.library_split = QSplitter(Qt.Orientation.Vertical)
+        self.library_split.setChildrenCollapsible(False)
+        self.library_split.setHandleWidth(8)
+        self.library_split.setMinimumHeight(460)
+        self.table.setMinimumHeight(220)
+        self.library_split.addWidget(self.table)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
-        self.details.setMaximumHeight(160)
+        self.details.setMinimumHeight(130)
         self.details.setPlaceholderText("点选上方条目，查看所需数据、失败风险和验证要求。")
-        layout.addWidget(self.details)
+        self.library_split.addWidget(self.details)
+        self.library_split.setSizes([300, 160])
+        layout.addWidget(self.library_split, 1)
         self.note = QLabel(
             "S1 是统一研究基线，不是把90种方法一起下单。实际研究运行只调用明确登记的插件；"
             "参数规则不等于训练出的预测模型。数据或费用不完整时禁止晋级，正式准入目前为空。"
@@ -189,8 +207,9 @@ class ResearchPage(QWidget):
     def submit_request(self, reason, category):
         try:
             request = self.collector.request_review(reason, category=category)
+            owner = "DeepSeek" if category == "ENGINEERING_HELP" else "Codex"
             self.request_receipt.setText(
-                f"请求已登记，编号 {request['id']}。等待Codex检查；"
+                f"请求已登记，编号 {request['id']}。等待{owner}检查；"
                 "重复点击同一待处理事项不会产生多个请求。可复制待处理请求发到当前聊天以便立即处理。"
             )
         except (OSError, ValueError, sqlite3.Error):
@@ -233,7 +252,7 @@ class ResearchPage(QWidget):
             + f"待处理请求 {len(state['pending_requests'])} 条。"
             + "旧资料作为背景，不重复计数；普通空仓扫描不凑数量。达到门槛后请求复盘，不自动改模型。"
             + (
-                "已登记本聊天定时检查配置；是否已处理以下方数据库状态为准。"
+                "已有联系配置；工程排查由DeepSeek在启动协作时处理，以下方数据库状态为准。"
                 if (self.collector.folder / "CodexConnection.json").is_file()
                 else "自动联系尚未配置，可复制请求发到当前聊天。"
             )

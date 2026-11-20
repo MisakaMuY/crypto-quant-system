@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from PySide6.QtCore import QProcess, QSignalBlocker, QTimer, Signal
+from PySide6.QtCore import QProcess, QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSpinBox,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -231,6 +232,7 @@ class AutoTradingPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
         self.scroll_area = QScrollArea()
         self.scroll_area.setWidgetResizable(True)
+        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
         content = QWidget()
         layout = QVBoxLayout(content)
@@ -267,38 +269,48 @@ class AutoTradingPage(QWidget):
         layout.addLayout(controls)
         layout.addWidget(self.runtime_status)
         self._zoom_dialogs = {}
-        layout.addLayout(
-            self.table_heading(
+        self.reads = QHBoxLayout()
+        self.reads.addWidget(self.check_button)
+        self.reads.addWidget(self.refresh_button)
+        layout.addLayout(self.reads)
+        self.data_split = QSplitter(Qt.Orientation.Vertical)
+        self.data_split.setChildrenCollapsible(False)
+        self.data_split.setHandleWidth(8)
+        self.data_split.setMinimumHeight(660)
+        self.table_panels = {}
+        for key, heading, table, explanation in (
+            (
                 "positions",
                 "程序跟踪的持仓",
                 self.positions,
                 "只显示程序账本跟踪的仓位，不代表交易所没有其他手动仓位。",
-            )
-        )
-        layout.addWidget(self.positions)
-        layout.addLayout(
-            self.table_heading(
+            ),
+            (
                 "candidates",
                 "候选合约与策略判断",
                 self.candidates,
                 "当前扫描和量策检查，不是成交记录；具体未通过条件在原因列。",
-            )
-        )
-        layout.addWidget(self.candidates)
-        reads = QHBoxLayout()
-        reads.addWidget(self.check_button)
-        reads.addWidget(self.refresh_button)
-        layout.addLayout(reads)
-        layout.addLayout(
-            self.table_heading(
+            ),
+            (
                 "history",
                 "运行事件记录（含未交易的判断）",
                 self.table,
                 "LIVE_RESEARCH_PLAN是研究判断；READY是控制器状态，不表示买入。"
                 "订单列为空表示本事件无关联订单。UTC加8小时为北京时间。",
-            )
-        )
-        layout.addWidget(self.table)
+            ),
+        ):
+            panel = QWidget()
+            panel.setMinimumHeight(170)
+            panel_layout = QVBoxLayout(panel)
+            panel_layout.setContentsMargins(0, 4, 0, 4)
+            panel_layout.addLayout(self.table_heading(key, heading, table, explanation))
+            table.setMinimumHeight(110)
+            table.setVerticalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+            panel_layout.addWidget(table, 1)
+            self.data_split.addWidget(panel)
+            self.table_panels[key] = panel
+        self.data_split.setSizes([180, 250, 230])
+        layout.addWidget(self.data_split)
         self.refresh_history()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.poll_service)
@@ -526,8 +538,12 @@ class AutoTradingPage(QWidget):
             self.stop_button.setEnabled(active)
             for control in self.setting_controls():
                 control.setEnabled(control is not self.allocation_mode or control.count() > 1)
+            runtime_version = (snapshot.get("runtime_baseline") or {}).get(
+                "version", "旧记录未标明"
+            )
             self.running_settings.setText(
-                f"后台实际设置：总投入 {snapshot.get('investment', '未知')} USDT；"
+                f"后台实际设置：版本 {runtime_version}；"
+                f"总投入 {snapshot.get('investment', '未知')} USDT；"
                 f"杠杆 {snapshot.get('leverage', '未知')} 倍；"
                 f"最多 {snapshot.get('max_positions', 1)} 仓；"
                 + (
@@ -582,6 +598,9 @@ class AutoTradingPage(QWidget):
                         else "含估算平仓费和资金费。"
                     )
                 )
+                from app.financial import paint_label
+
+                paint_label(self.pnl_label, pnl.get("total_net_pnl") if pnl.get("fresh") else None)
             if active and not self._editing_settings:
                 with (
                     QSignalBlocker(self.amount),
@@ -815,6 +834,7 @@ class AutoTradingPage(QWidget):
             pnl=self.pnl_label.text(),
             resume=self.resume_result_label.text(),
         )
+        self.overview.values[1].setStyleSheet(self.pnl_label.styleSheet())
         if hasattr(self, "runtime_status"):
             self.runtime_status.setVisible(True)
             if self.runtime_status.parentWidget() is not self.details_panel:

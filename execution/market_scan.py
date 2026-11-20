@@ -33,6 +33,8 @@ class PublicScanner:
         self.client, self.store, self.progress = client, store, progress
         self._source = None
         self.clock = clock or (lambda: time.time_ns() // 1_000_000)
+        self._exchange_offset = 0
+        self._last_exchange_clock = 0
         with POLICY_PATH.open(encoding="utf-8") as stream:
             policy = yaml.safe_load(stream)
         self.policy = {key: policy[key] for key in ("top_n", "volume_days", "min_age_days")}
@@ -74,18 +76,41 @@ class PublicScanner:
         raise DemoTransportError("PUBLIC_DATA_UNKNOWN") from None
 
     def server_time(self) -> int:
-        rows = self.read(self.client.publicGetPublicTime)
-        if len(rows) != 1:
-            raise ValueError("Server time unknown")
-        stamp = int(rows[0]["ts"])
-        if abs(stamp - self.clock()) > 5_000:
-            raise ValueError("Local and exchange clocks disagree")
+        for _attempt in range(3):
+            before = self.clock()
+            rows = self.read(self.client.publicGetPublicTime)
+            after = self.clock()
+            if len(rows) != 1:
+                raise ValueError("Server time unknown")
+            stamp = int(rows[0]["ts"])
+            if abs(stamp - after) > 5_000 or not 0 <= after - before <= 5_000:
+                raise ValueError("Local and exchange clocks disagree")
+            if after - before <= 1_000:
+                break
+        else:
+            raise ValueError("Exchange clock roundtrip too uncertain")
+        # Server generated its timestamp between send and receive. stamp-before
+        # is an upper bound on its offset, not a midpoint guess. Biasing age
+        # upward preserves TTL rejection; never move the execution clock back.
+        self._exchange_offset = max(0, stamp - before)
         return stamp
+
+    def exchange_clock(self):
+        value = self.clock() + self._exchange_offset
+        self._last_exchange_clock = max(value, self._last_exchange_clock)
+        return self._last_exchange_clock
 
     def history(
         self, instrument: str, interval_ms: int, count: int, cutoff: int
     ) -> tuple[Bar, ...]:
-        if interval_ms not in {STEP, 900_000} or cutoff % interval_ms or not 70 <= count <= 6500:
+        # Strategy warmup belongs to each plugin; regime classification's 70-bar
+        # requirement must not reject valid 30/40/60-bar signal requests.
+        if (
+            interval_ms not in {STEP, 900_000}
+            or cutoff % interval_ms
+            or type(count) is not int
+            or not 1 <= count <= 6500
+        ):
             raise ValueError("Unsupported live history request")
         key = f"market:{self.source['id']}:rolling-history:{instrument}:{interval_ms}"
         saved = self.store.cached(key) or {"rows": []}

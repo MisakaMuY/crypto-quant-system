@@ -270,14 +270,24 @@ class Collector:
 
 
 def observations(runs: Path = RUNS, paper_path: Path | None = None) -> list[dict]:
+    from research.locations import ArchiveLocations
+
     results = []
-    for receipt in sorted(runs.glob("*/run/BatchReceipt.json")):
+    receipts = sorted(
+        path / "run/BatchReceipt.json" for path in ArchiveLocations().catalogue(runs)
+        if (path / "run/BatchReceipt.json").is_file()
+    )
+    seen_receipts = set()
+    for receipt in receipts:
         root = receipt.parent
         metadata = json.loads((root / "GenerationSpec.json").read_bytes())
         if any(j["split"] == "SEALED_OOS" for j in metadata["jobs"]):
             continue  # Do not open sealed report bytes, even for collection.
         _spec, report = load_previous(root)
         receipt_hash = digest(json.loads(receipt.read_bytes()))
+        if receipt_hash in seen_receipts:
+            continue
+        seen_receipts.add(receipt_hash)
         for row in report["rows"]:
             if row["status"] == "NO_TRADE":
                 continue  # Repeated empty scans cannot manufacture sufficient evidence.
