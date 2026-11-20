@@ -62,6 +62,20 @@ DARK_STYLE = """
 #AutoTrader QPushButton:disabled { background: #26282c; color: #757a82; border-color: #35383e; }
 #AutoTrader QPushButton#StartBtn { background: #1d8f68; border-color: #25a87b; color: #ffffff; }
 #AutoTrader QPushButton#StartBtn:hover { background: #23a478; }
+#AutoTrader QPushButton#StartBtn[state="starting"],
+#AutoTrader QPushButton#StartBtn[state="starting"]:disabled {
+    background: #1b5e47; border-color: #257a5d; color: #c7f0df;
+}
+#AutoTrader QPushButton#StartBtn[state="running"],
+#AutoTrader QPushButton#StartBtn[state="running"]:disabled {
+    background: #194d3a; border-color: #2db884; color: #7ee2b8;
+}
+#AutoTrader QPushButton#SaveBtn[saved="true"] {
+    background: #1f4033; border-color: #2db884; color: #7ee2b8;
+}
+#AutoTrader QPushButton#SaveBtn[saved="true"]:hover {
+    background: #244d3d; border-color: #3bd198;
+}
 #AutoTrader QPushButton#StopBtn { background: #b83b3b; border-color: #d14b4b; color: #ffffff; }
 #AutoTrader QPushButton#StopBtn:hover { background: #cc4444; }
 #AutoTrader QPushButton#DangerSmall {
@@ -115,12 +129,22 @@ class _Worker(QRunnable):
 class AutoTraderPage(QWidget):
     mode_changed = Signal(str)
 
-    def __init__(self, env_path: Path = DEFAULT_ENV_PATH) -> None:
+    def __init__(
+        self,
+        env_path: Path = DEFAULT_ENV_PATH,
+        settings_path: Path = DEFAULT_SETTINGS_PATH,
+    ) -> None:
         super().__init__()
         self.setObjectName("AutoTrader")
         self.setStyleSheet(DARK_STYLE)
         self.env_path = env_path
-        self.settings = TraderSettings.load(DEFAULT_SETTINGS_PATH)
+        self.settings_path = settings_path
+        self._settings_saved = self.settings_path.exists()
+        self._loading_settings = False
+        self._applied_ui_snapshot: TraderSettings | None = None
+        self._starting = False
+        self._stopping = False
+        self.settings = TraderSettings.load(self.settings_path)
 
         self._bridge = _Bridge()
         self._bridge.log_received.connect(self._append_log)
@@ -136,6 +160,7 @@ class AutoTraderPage(QWidget):
         )
 
         self._build_ui()
+        self._connect_settings_dirty_signals()
         self._load_settings_into_ui()
 
         # Periodic light UI refresh when engine is idle (only updates when user clicks refresh or running)
@@ -350,9 +375,10 @@ class AutoTraderPage(QWidget):
             v3.addWidget(chk)
         lay.addWidget(g_strat)
 
-        btn_save = QPushButton("保存并应用设置")
-        btn_save.clicked.connect(self._save_settings_from_ui)
-        lay.addWidget(btn_save)
+        self.btn_save = QPushButton("保存并应用设置")
+        self.btn_save.setObjectName("SaveBtn")
+        self.btn_save.clicked.connect(self._save_settings_from_ui)
+        lay.addWidget(self.btn_save)
         lay.addStretch(1)
         return panel
 
@@ -442,38 +468,97 @@ class AutoTraderPage(QWidget):
 
     # ---------- Settings Sync ----------
 
+    def _connect_settings_dirty_signals(self) -> None:
+        for cb in (self.cb_margin, self.cb_order_type, self.cb_sizing, self.cb_sel_mode):
+            cb.currentIndexChanged.connect(self._on_settings_edited)
+        for sp in (
+            self.sp_leverage,
+            self.sp_risk_pct,
+            self.sp_fixed_margin,
+            self.sp_max_pos,
+            self.sp_daily_stop,
+            self.sp_consec_stop,
+            self.sp_top_k,
+            self.sp_top_n,
+            self.sp_poll,
+        ):
+            sp.valueChanged.connect(self._on_settings_edited)
+        self.ed_fixed_symbols.textChanged.connect(self._on_settings_edited)
+        for chk in (
+            self.chk_sl,
+            self.chk_tp,
+            self.chk_sl_liq,
+            self.chk_hold,
+            self.chk_stag,
+            self.chk_sig_exit,
+            self.chk_one_per_sym,
+            self.chk_daily_stop,
+            self.chk_consec_stop,
+            self.chk_regime,
+            *self.strategy_checks.values(),
+        ):
+            chk.toggled.connect(self._on_settings_edited)
+
+    @staticmethod
+    def _set_widget_prop(widget: QWidget, name: str, value: str) -> None:
+        if widget.property(name) != value:
+            widget.setProperty(name, value)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+
+    def _on_settings_edited(self, *_args: object) -> None:
+        if self._loading_settings:
+            return
+        self._sync_save_button()
+
+    def _sync_save_button(self) -> None:
+        is_saved = (
+            self._settings_saved
+            and self._applied_ui_snapshot is not None
+            and self._read_settings_from_ui() == self._applied_ui_snapshot
+        )
+        self.btn_save.setText("✓ 已设置好" if is_saved else "保存并应用设置")
+        self._set_widget_prop(self.btn_save, "saved", "true" if is_saved else "false")
+
     def _load_settings_into_ui(self) -> None:
         s = self.settings
-        self.mode_combo.blockSignals(True)
-        self.mode_combo.setCurrentIndex(0 if s.mode == "demo" else 1)
-        self.mode_combo.blockSignals(False)
-        self.cb_margin.setCurrentIndex(0 if s.margin_mode == "isolated" else 1)
-        self.sp_leverage.setValue(s.leverage)
-        self.cb_order_type.setCurrentIndex(0 if s.order_type == "market" else 1)
-        self.cb_sizing.setCurrentIndex(0 if s.sizing_mode == "risk_pct" else 1)
-        self.sp_risk_pct.setValue(s.risk_pct)
-        self.sp_fixed_margin.setValue(s.fixed_margin_usdt)
-        self.sp_max_pos.setValue(s.max_positions)
-        self.chk_sl.setChecked(s.attach_sl)
-        self.chk_tp.setChecked(s.attach_tp)
-        self.chk_sl_liq.setChecked(s.check_sl_before_liq)
-        self.chk_hold.setChecked(s.enable_hold_timeout)
-        self.chk_stag.setChecked(s.enable_stagnation_exit)
-        self.chk_sig_exit.setChecked(s.enable_signal_exit)
-        self.chk_one_per_sym.setChecked(s.one_position_per_symbol)
-        self.chk_daily_stop.setChecked(s.daily_loss_stop_enabled)
-        self.sp_daily_stop.setValue(s.daily_loss_limit_pct)
-        self.chk_consec_stop.setChecked(s.consec_loss_stop_enabled)
-        self.sp_consec_stop.setValue(s.consec_loss_limit)
-        self.cb_sel_mode.setCurrentIndex(0 if s.selection_mode == "adaptive" else 1)
-        self.sp_top_k.setValue(s.adaptive_top_k)
-        self.ed_fixed_symbols.setText(", ".join(s.fixed_symbols))
-        self.sp_top_n.setValue(s.top_volume_n)
-        self.sp_poll.setValue(s.poll_interval_sec)
-        self.chk_regime.setChecked(s.use_regime_routing)
-        for sid, chk in self.strategy_checks.items():
-            chk.setChecked(sid in s.enabled_strategies)
-        self._update_mode_badge()
+        self._loading_settings = True
+        try:
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(0 if s.mode == "demo" else 1)
+            self.mode_combo.blockSignals(False)
+            self.cb_margin.setCurrentIndex(0 if s.margin_mode == "isolated" else 1)
+            self.sp_leverage.setValue(s.leverage)
+            self.cb_order_type.setCurrentIndex(0 if s.order_type == "market" else 1)
+            self.cb_sizing.setCurrentIndex(0 if s.sizing_mode == "risk_pct" else 1)
+            self.sp_risk_pct.setValue(s.risk_pct)
+            self.sp_fixed_margin.setValue(s.fixed_margin_usdt)
+            self.sp_max_pos.setValue(s.max_positions)
+            self.chk_sl.setChecked(s.attach_sl)
+            self.chk_tp.setChecked(s.attach_tp)
+            self.chk_sl_liq.setChecked(s.check_sl_before_liq)
+            self.chk_hold.setChecked(s.enable_hold_timeout)
+            self.chk_stag.setChecked(s.enable_stagnation_exit)
+            self.chk_sig_exit.setChecked(s.enable_signal_exit)
+            self.chk_one_per_sym.setChecked(s.one_position_per_symbol)
+            self.chk_daily_stop.setChecked(s.daily_loss_stop_enabled)
+            self.sp_daily_stop.setValue(s.daily_loss_limit_pct)
+            self.chk_consec_stop.setChecked(s.consec_loss_stop_enabled)
+            self.sp_consec_stop.setValue(s.consec_loss_limit)
+            self.cb_sel_mode.setCurrentIndex(0 if s.selection_mode == "adaptive" else 1)
+            self.sp_top_k.setValue(s.adaptive_top_k)
+            self.ed_fixed_symbols.setText(", ".join(s.fixed_symbols))
+            self.sp_top_n.setValue(s.top_volume_n)
+            self.sp_poll.setValue(s.poll_interval_sec)
+            self.chk_regime.setChecked(s.use_regime_routing)
+            for sid, chk in self.strategy_checks.items():
+                chk.setChecked(sid in s.enabled_strategies)
+        finally:
+            self._loading_settings = False
+        self._applied_ui_snapshot = self._read_settings_from_ui()
+        self._sync_save_button()
+        self._sync_running_buttons()
 
     def _read_settings_from_ui(self) -> TraderSettings:
         fixed = [x.strip().upper() for x in self.ed_fixed_symbols.text().replace("，", ",").split(",") if x.strip()]
@@ -513,9 +598,12 @@ class AutoTraderPage(QWidget):
             if not new_settings.enabled_strategies:
                 QMessageBox.warning(self, "设置提示", "请至少勾选 1 个策略。")
                 return False
-            new_settings.save(DEFAULT_SETTINGS_PATH)
+            new_settings.save(self.settings_path)
             self.settings = new_settings
             self.engine.update_settings(new_settings)
+            self._settings_saved = True
+            self._applied_ui_snapshot = new_settings
+            self._sync_save_button()
             self._append_log("设置已保存并应用。")
             self._update_mode_badge()
             return True
@@ -537,19 +625,23 @@ class AutoTraderPage(QWidget):
                 self.mode_combo.blockSignals(True)
                 self.mode_combo.setCurrentIndex(0)
                 self.mode_combo.blockSignals(False)
+                self._sync_save_button()
                 return
         if self.engine.running:
             self.engine.stop()
         self._save_settings_from_ui()
+        self._sync_running_buttons()
 
     def _update_mode_badge(self) -> None:
         is_live = self.settings.mode == "live"
         running_str = "运行中" if self.engine.running else "已停止"
         text = ("实盘 LIVE · " if is_live else "模拟盘 DEMO · ") + running_str
         self.mode_badge.setText(text)
-        self.mode_badge.setObjectName("BadgeLive" if is_live else "BadgeDemo")
-        self.mode_badge.style().unpolish(self.mode_badge)
-        self.mode_badge.style().polish(self.mode_badge)
+        target_name = "BadgeLive" if is_live else "BadgeDemo"
+        if self.mode_badge.objectName() != target_name:
+            self.mode_badge.setObjectName(target_name)
+            self.mode_badge.style().unpolish(self.mode_badge)
+            self.mode_badge.style().polish(self.mode_badge)
         self.btn_test.setEnabled(not is_live and not self.engine.running)
         self.mode_changed.emit(text)
 
@@ -575,11 +667,13 @@ class AutoTraderPage(QWidget):
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
-        self.btn_start.setEnabled(False)
+        self._starting = True
+        self._sync_running_buttons()
         self._run_bg("start", self.engine.start)
 
     def _stop_engine(self) -> None:
-        self.btn_stop.setEnabled(False)
+        self._stopping = True
+        self._sync_running_buttons()
         self._run_bg("stop", self.engine.stop)
 
     def _run_pipeline_test(self) -> None:
@@ -627,6 +721,10 @@ class AutoTraderPage(QWidget):
     # ---------- Signal Handlers ----------
 
     def _on_action_done(self, tag: str, result: object) -> None:
+        if tag == "start":
+            self._starting = False
+        elif tag == "stop":
+            self._stopping = False
         self.btn_refresh.setEnabled(True)
         self._sync_running_buttons()
         if isinstance(result, EngineSnapshot):
@@ -635,6 +733,10 @@ class AutoTraderPage(QWidget):
             self._refresh_account()
 
     def _on_action_failed(self, tag: str, err: str) -> None:
+        if tag == "start":
+            self._starting = False
+        elif tag == "stop":
+            self._stopping = False
         self.btn_refresh.setEnabled(True)
         self._sync_running_buttons()
         self._append_log(f"[{tag} 失败] {err}")
@@ -643,9 +745,32 @@ class AutoTraderPage(QWidget):
 
     def _sync_running_buttons(self) -> None:
         running = self.engine.running
-        self.btn_start.setEnabled(not running)
-        self.btn_stop.setEnabled(running)
-        self.mode_combo.setEnabled(not running)
+        if running:
+            self._starting = False
+        else:
+            self._stopping = False
+
+        if running:
+            self.btn_start.setText("✓ 已启动")
+            self.btn_start.setEnabled(False)
+            self._set_widget_prop(self.btn_start, "state", "running")
+        elif self._starting:
+            self.btn_start.setText("启动中...")
+            self.btn_start.setEnabled(False)
+            self._set_widget_prop(self.btn_start, "state", "starting")
+        else:
+            self.btn_start.setText("▶ 启动自动交易")
+            self.btn_start.setEnabled(True)
+            self._set_widget_prop(self.btn_start, "state", "idle")
+
+        if self._stopping:
+            self.btn_stop.setText("停止中...")
+            self.btn_stop.setEnabled(False)
+        else:
+            self.btn_stop.setText("⏹ 停止")
+            self.btn_stop.setEnabled(running)
+
+        self.mode_combo.setEnabled(not running and not self._starting)
         self._update_mode_badge()
 
     def _append_log(self, line: str) -> None:

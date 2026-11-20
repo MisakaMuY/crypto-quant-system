@@ -275,3 +275,80 @@ def test_v2_main_window_smoke() -> None:
     assert win.stack.count() == 6
     win.close()
     app.processEvents()
+
+
+def test_auto_trader_button_status_labels(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from app.pages.auto_trader import AutoTraderPage
+
+    app = QApplication.instance() or QApplication([])
+    settings_path = tmp_path / "trader_settings.json"
+
+    # 1. Unsaved initial state -> shows "保存并应用设置"
+    page = AutoTraderPage(settings_path=settings_path)
+    assert page.btn_save.text() == "保存并应用设置"
+    assert page.btn_save.property("saved") == "false"
+    assert page.btn_start.text() == "▶ 启动自动交易"
+    assert page.btn_start.isEnabled()
+    assert page.btn_start.property("state") == "idle"
+    assert not page.btn_stop.isEnabled()
+
+    # 2. Save settings -> shows "✓ 已设置好"
+    assert page._save_settings_from_ui() is True
+    assert settings_path.exists()
+    assert page.btn_save.text() == "✓ 已设置好"
+    assert page.btn_save.property("saved") == "true"
+
+    # 3. Modify any setting -> reverts to "保存并应用设置"
+    original_leverage = page.sp_leverage.value()
+    page.sp_leverage.setValue(original_leverage + 2)
+    assert page.btn_save.text() == "保存并应用设置"
+    assert page.btn_save.property("saved") == "false"
+
+    # 4. Revert back to saved value -> back to "✓ 已设置好"
+    page.sp_leverage.setValue(original_leverage)
+    assert page.btn_save.text() == "✓ 已设置好"
+    assert page.btn_save.property("saved") == "true"
+
+    # 5. Modify and save -> "✓ 已设置好"
+    page.sp_leverage.setValue(original_leverage + 3)
+    assert page.btn_save.text() == "保存并应用设置"
+    assert page._save_settings_from_ui() is True
+    assert page.btn_save.text() == "✓ 已设置好"
+
+    # 6. Start / Running / Stop button transitions
+    running_state = {"value": False}
+    monkeypatch.setattr(type(page.engine), "running", property(lambda self: running_state["value"]))
+
+    page._starting = True
+    page._sync_running_buttons()
+    assert page.btn_start.text() == "启动中..."
+    assert not page.btn_start.isEnabled()
+    assert page.btn_start.property("state") == "starting"
+
+    running_state["value"] = True
+    page._sync_running_buttons()
+    assert page.btn_start.text() == "✓ 已启动"
+    assert not page.btn_start.isEnabled()
+    assert page.btn_start.property("state") == "running"
+    assert page.btn_stop.isEnabled()
+
+    running_state["value"] = False
+    page._sync_running_buttons()
+    assert page.btn_start.text() == "▶ 启动自动交易"
+    assert page.btn_start.isEnabled()
+    assert page.btn_start.property("state") == "idle"
+    assert not page.btn_stop.isEnabled()
+
+    page.close()
+
+    # 7. Reloading existing saved settings -> starts as "✓ 已设置好"
+    page2 = AutoTraderPage(settings_path=settings_path)
+    assert page2.btn_save.text() == "✓ 已设置好"
+    assert page2.btn_save.property("saved") == "true"
+    page2.close()
+    app.processEvents()
