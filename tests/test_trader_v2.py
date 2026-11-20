@@ -344,11 +344,15 @@ def test_auto_trader_button_status_labels(tmp_path: Path, monkeypatch) -> None:
     assert page.btn_start.property("state") == "idle"
     assert not page.btn_stop.isEnabled()
 
+    page._ui_timer.stop()
     page.close()
+    page.deleteLater()
 
     # 7. Reloading existing saved settings -> starts as "✓ 已设置好"
     page2 = AutoTraderPage(settings_path=settings_path)
     assert page2.btn_save.text() == "✓ 已设置好"
     assert page2.btn_save.property("saved") == "true"
+    page2._ui_timer.stop()
     page2.close()
+    page2.deleteLater()
     app.processEvents()
