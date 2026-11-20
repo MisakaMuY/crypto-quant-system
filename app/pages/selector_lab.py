@@ -89,10 +89,12 @@ class SelectorLabPage(QWidget):
         )
         bl.addWidget(self.cb_symbol)
 
-        bl.addWidget(QLabel("自动选出策略数 Top-K"))
+        bl.addWidget(QLabel("策略数"))
         self.sp_topk = QSpinBox()
-        self.sp_topk.setRange(1, 8)
-        self.sp_topk.setValue(3)
+        self.sp_topk.setRange(0, 8)
+        self.sp_topk.setSpecialValueText("自动动态")
+        self.sp_topk.setValue(0)
+        self.sp_topk.setToolTip("0=按单币行情状态与回测质量自动动态决定选0~8个策略；1~8=固定选Top-K")
         bl.addWidget(self.sp_topk)
 
         bl.addWidget(QLabel("滚动实证窗口 (5m根数)"))

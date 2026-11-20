@@ -252,6 +252,20 @@ def test_chan_theory_and_adaptive_selector() -> None:
     assert report.profile.primary_regime in {"TREND", "RANGE", "SQUEEZE", "CROWDED_FUNDING", "TRANSITION"}
     assert report.consensus_side in {"LONG", "SHORT", "NO_TRADE"}
 
+    # Dynamic Top-K (top_k=0) adapts count cleanly to 0..8 and supports fast intermediate refresh
+    from trader.adaptive_selector import evaluate_selected_only, needs_immediate_rescan
+
+    dyn_report = select_for_coin(ctx, top_k=0, lookback_bars=140)
+    assert 0 <= len(dyn_report.selected_strategies) <= 8
+    fast_report = evaluate_selected_only(ctx, dyn_report)
+    assert len(fast_report.selected_strategies) == len(dyn_report.selected_strategies)
+    # Regime shift triggers immediate rescan
+    shifted = dyn_report.profile.__class__(
+        **{**dyn_report.profile.__dict__, "primary_regime": "CROWDED_FUNDING"}
+    )
+    if dyn_report.profile.primary_regime != "CROWDED_FUNDING":
+        assert needs_immediate_rescan(dyn_report.profile, shifted, ctx) is not None
+
 
 def test_v2_main_window_smoke() -> None:
     import os
@@ -273,6 +287,22 @@ def test_v2_main_window_smoke() -> None:
     ]
     win = MainWindow(lazy_pages=False)
     assert win.stack.count() == 6
+    assert win.title_bar.sidebar_toggle is win.sidebar_toggle
+    assert len(win.title_bar.top_nav_buttons) == 6
+    # Collapse & expand sidebar completely (no dead strip)
+    win.sidebar_toggle.click()
+    assert win.sidebar_collapsed and win.sidebar.isHidden() and win.nav.isHidden()
+    win.sidebar_toggle.click()
+    assert not win.sidebar_collapsed and not win.sidebar.isHidden()
+    # Top bar quick navigation + back/forward history
+    win.title_bar.top_nav_buttons[2].click()
+    assert win.stack.currentIndex() == 2
+    assert win.title_bar.btn_back.isEnabled()
+    win.navigate_back()
+    assert win.stack.currentIndex() == 0
+    assert win.title_bar.btn_fwd.isEnabled()
+    win.navigate_forward()
+    assert win.stack.currentIndex() == 2
     win.close()
     app.processEvents()
 
@@ -350,9 +380,219 @@ def test_auto_trader_button_status_labels(tmp_path: Path, monkeypatch) -> None:
 
     # 7. Reloading existing saved settings -> starts as "✓ 已设置好"
     page2 = AutoTraderPage(settings_path=settings_path)
+    page2.resize(1200, 760)
+    page2.show()
+    app.processEvents()
     assert page2.btn_save.text() == "✓ 已设置好"
     assert page2.btn_save.property("saved") == "true"
+    assert page2.left_scroll.horizontalScrollBar().maximum() == 0
     page2._ui_timer.stop()
     page2.close()
     page2.deleteLater()
+    app.processEvents()
+
+
+def test_auto_trader_sl_tp_labels_and_pnl(tmp_path: Path) -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from app.pages.auto_trader import AutoTraderPage
+    from trader.engine import EngineSnapshot
+
+    app = QApplication.instance() or QApplication([])
+    page = AutoTraderPage(settings_path=tmp_path / "settings.json")
+
+    snap = EngineSnapshot(
+        running=True,
+        mode="demo",
+        connected=True,
+        pos_mode="net_mode",
+        equity_usdt=Decimal("10000"),
+        avail_usdt=Decimal("8000"),
+        today_pnl_usdt=Decimal("12.5"),
+        consec_losses=0,
+        universe=["BTC-USDT-SWAP"],
+        positions=[
+            {
+                "instId": "BTC-USDT-SWAP",
+                "side": "SHORT",
+                "posSide": "net",
+                "mgnMode": "cross",
+                "qty": Decimal("20.94"),
+                "avgPx": Decimal("62000"),
+                "markPx": Decimal("61800"),
+                "liqPx": Decimal("75000"),
+                "upl": Decimal("41.88"),
+                "uplRatio": Decimal("0.05"),
+                "lever": "100",
+                "margin": Decimal("130"),
+                "ctValMult": Decimal("0.01"),
+                "cTime": 0,
+            }
+        ],
+        open_orders=[],
+        algo_orders=[
+            {
+                "instId": "BTC-USDT-SWAP",
+                "side": "buy",
+                "slTriggerPx": "62490.34",
+                "tpTriggerPx": "61525.92",
+                "sz": "20.94",
+                "state": "live",
+                "algoId": "4116102418742550528",
+            }
+        ],
+        managed_trades=[],
+        closed_trades=[],
+        latest_scans={},
+        updated_at="2026-11-20 19:00:00 UTC",
+    )
+    page._apply_snapshot(snap)
+
+    assert page.tbl_algos.rowCount() == 1
+    assert "止盈+止损" in page.tbl_algos.item(0, 1).text()
+    assert "平空(buy)" in page.tbl_algos.item(0, 1).text()
+
+    sl_cell = page.tbl_algos.item(0, 2).text()
+    tp_cell = page.tbl_algos.item(0, 3).text()
+    assert sl_cell.startswith("止损 62490.34")
+    assert "-102.68U" in sl_cell
+    assert "-0.79%" in sl_cell
+    assert tp_cell.startswith("止盈 61525.92")
+    assert "+99.27U" in tp_cell
+    assert "+0.76%" in tp_cell
+
+    pos_sl_tp = page.tbl_positions.item(0, 9).text()
+    assert "止盈 61525.92" in pos_sl_tp
+    assert "止损 62490.34" in pos_sl_tp
+
+    page._ui_timer.stop()
+    page.close()
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_okx_trade_live_chart_and_indicators() -> None:
+    import math
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from app.pages.okx_trade import MAIN_INDICATORS, SUB_INDICATORS, OkxTradePage
+
+    app = QApplication.instance() or QApplication([])
+    page = OkxTradePage()
+
+    for key, _, _ in MAIN_INDICATORS:
+        assert key in page.main_ind_checks
+    for key, _, _ in SUB_INDICATORS:
+        assert key in page.sub_ind_checks
+    assert page.chk_realtime.isChecked()
+
+    bars = []
+    start = 1_700_000_100_000
+    for i in range(120):
+        t0 = start + i * 300_000
+        t1 = t0 + 300_000
+        base = 60000.0 + i * 12.0 + 400.0 * math.sin(i / 5.0)
+        o = Decimal(f"{base:.2f}")
+        c = Decimal(f"{base + 35.0 * math.cos(i / 3.0):.2f}")
+        hi = max(o, c) + Decimal("45.00")
+        lo = min(o, c) - Decimal("45.00")
+        bars.append(
+            Bar(
+                start_ms=t0,
+                end_ms=t1,
+                open=o,
+                high=hi,
+                low=lo,
+                close=c,
+                volume=Decimal(str(100 + (i % 17) * 25)),
+                available_at_ms=t1 if i < 119 else None,
+            )
+        )
+
+    page.chart.set_data(
+        "BTC-USDT-SWAP",
+        "5m",
+        bars,
+        funding_rate=0.0001,
+        last_price=float(bars[-1].close),
+        mark_price=float(bars[-1].close),
+        position_lines=[
+            {"label": "空仓均价", "price": float(bars[-1].close) + 100, "color": "#38bdf8"},
+            {"label": "止盈 TP", "price": float(bars[-1].close) - 250, "color": "#3bd198"},
+            {"label": "止损 SL", "price": float(bars[-1].close) + 300, "color": "#f06565"},
+        ],
+    )
+    page._update_quant_strip()
+    assert page.chart.indicators is not None
+    assert "ATR(14):" in page.q_atr.text()
+    assert "RSI(14):" in page.q_rsi.text()
+
+    # Enable EVERY indicator and render via offscreen QPainter to verify zero rendering errors
+    for chk in page.main_ind_checks.values():
+        chk.setChecked(True)
+    for chk in page.sub_ind_checks.values():
+        chk.setChecked(True)
+    page.chart.resize(960, 620)
+    pix = page.chart.grab()
+    assert not pix.isNull()
+
+    page.close()
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_research_page_v2_executable_library(tmp_path: Path) -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from app.pages.research import ResearchPage
+    from strategies_v2.registry import ALL_STRATEGIES_V2
+
+    app = QApplication.instance() or QApplication([])
+    settings_path = tmp_path / "trader_settings.json"
+    TraderSettings(selection_mode="adaptive", adaptive_top_k=4).save(settings_path)
+
+    page = ResearchPage(settings_path=settings_path)
+    assert page.table.rowCount() == len(ALL_STRATEGIES_V2)
+    assert "Top-4" in page.kv_mode[1].text()
+    assert "策略编号" in page.details.toPlainText()
+
+    # Filter by Chan Theory category
+    idx = page.cb_family.findData("缠论")
+    assert idx > 0
+    page.cb_family.setCurrentIndex(idx)
+    assert page.table.rowCount() == 3
+
+    page.close()
+    page.deleteLater()
+    app.processEvents()
+
+
+def test_exit_confirm_dialog_choices() -> None:
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from app.tray import ExitConfirmDialog
+
+    app = QApplication.instance() or QApplication([])
+    dlg_idle = ExitConfirmDialog(engine_running=False)
+    assert dlg_idle.choice == ExitConfirmDialog.ACTION_CANCEL
+    dlg_idle.btn_tray.click()
+    assert dlg_idle.choice == ExitConfirmDialog.ACTION_TRAY
+
+    dlg_run = ExitConfirmDialog(engine_running=True)
+    dlg_run.btn_quit.click()
+    assert dlg_run.choice == ExitConfirmDialog.ACTION_QUIT
+    dlg_idle.deleteLater()
+    dlg_run.deleteLater()
     app.processEvents()

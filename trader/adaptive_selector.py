@@ -321,14 +321,191 @@ def rolling_backtest_strategy(
     return trades, win_rate, exp_r, shrunk_r, net_ret_pct, max_dd
 
 
+def determine_dynamic_selection(
+    profile: CoinQuantProfile,
+    scored: list[StrategyScoreRow],
+    *,
+    max_k: int = 8,
+) -> tuple[list[StrategyScoreRow], list[StrategyScoreRow], str]:
+    """Dynamically choose how many strategies (0..max_k) qualify for this coin right now.
+
+    Instead of a fixed K, selection adapts to:
+    - Quality floor: composite_score >= 58 and not actively losing in walk-forward (shrunk_r >= -0.05)
+    - Regime clarity elbow: tight focus (up to 4) in clear single-driver regimes, broader consensus
+      (up to 6) in range/transition regimes, and 0 (sit out) when no strategy clears the bar.
+    """
+    if not scored:
+        return [], [], "无候选策略"
+
+    if profile.primary_regime == "CROWDED_FUNDING" or (
+        profile.primary_regime == "TREND" and profile.kaufman_er >= 0.55
+    ):
+        gap = 9.0
+        cap = min(max_k, 4)
+        mode_note = "强单边/拥挤聚焦"
+    elif profile.primary_regime == "SQUEEZE":
+        gap = 11.0
+        cap = min(max_k, 5)
+        mode_note = "压缩突破窗口"
+    else:
+        gap = 12.0
+        cap = min(max_k, 6)
+        mode_note = "震荡/切换多策略共识"
+
+    quality_floor = 58.0
+    qualified_top = next(
+        (r for r in scored if r.composite_score >= quality_floor and (r.trades == 0 or r.shrunk_r >= -0.05)),
+        None,
+    )
+    if qualified_top is None:
+        return [], list(scored), f"无达标策略(<{quality_floor:.0f}分或近期回测为负)，本币暂观望"
+
+    cutoff = max(quality_floor, qualified_top.composite_score - gap)
+    selected_rows: list[StrategyScoreRow] = []
+    family_counts: dict[str, int] = {}
+    final_all: list[StrategyScoreRow] = []
+    for row in scored:
+        passes_bar = (
+            row.composite_score >= cutoff
+            and (row.trades == 0 or row.shrunk_r >= -0.05)
+            and len(selected_rows) < cap
+            and family_counts.get(row.family, 0) < 2
+        )
+        if passes_bar:
+            marked = StrategyScoreRow(**{**row.__dict__, "selected": True})
+            selected_rows.append(marked)
+            family_counts[row.family] = family_counts.get(row.family, 0) + 1
+            final_all.append(marked)
+        else:
+            final_all.append(row)
+
+    note = f"{mode_note}·动态选{len(selected_rows)}个(门槛>={cutoff:.0f})"
+    return selected_rows, final_all, note
+
+
+def _build_consensus(
+    profile: CoinQuantProfile,
+    selected_rows: list[StrategyScoreRow],
+    final_all: list[StrategyScoreRow],
+    selection_note: str = "",
+) -> CoinSelectionReport:
+    if not selected_rows:
+        return CoinSelectionReport(
+            profile=profile,
+            selected_strategies=(),
+            all_scores=tuple(final_all),
+            consensus_side="NO_TRADE",
+            consensus_score=0.0,
+            consensus_signal=None,
+            consensus_reason=selection_note or "当前无达标策略，暂停该币开仓",
+        )
+
+    long_vote = 0.0
+    short_vote = 0.0
+    long_sigs: list[tuple[float, StrategyScoreRow]] = []
+    short_sigs: list[tuple[float, StrategyScoreRow]] = []
+
+    for row in selected_rows:
+        w = (row.composite_score / 100.0) * max(0.3, row.live_signal.confidence)
+        if row.live_signal.side == "LONG":
+            long_vote += w
+            long_sigs.append((w, row))
+        elif row.live_signal.side == "SHORT":
+            short_vote += w
+            short_sigs.append((w, row))
+
+    net_vote = long_vote - short_vote
+    prefix = f"[{selection_note}] " if selection_note else ""
+    if net_vote > 0.25 and long_sigs:
+        long_sigs.sort(key=lambda x: x[0], reverse=True)
+        lead = long_sigs[0][1]
+        names = "+".join(r.catalog_ref for _, r in long_sigs)
+        return CoinSelectionReport(
+            profile=profile,
+            selected_strategies=tuple(selected_rows),
+            all_scores=tuple(final_all),
+            consensus_side="LONG",
+            consensus_score=net_vote,
+            consensus_signal=lead.live_signal,
+            consensus_reason=f"{prefix}做多 [{names}] (主策略={lead.name}: {lead.live_signal.reason})",
+        )
+    if net_vote < -0.25 and short_sigs:
+        short_sigs.sort(key=lambda x: x[0], reverse=True)
+        lead = short_sigs[0][1]
+        names = "+".join(r.catalog_ref for _, r in short_sigs)
+        return CoinSelectionReport(
+            profile=profile,
+            selected_strategies=tuple(selected_rows),
+            all_scores=tuple(final_all),
+            consensus_side="SHORT",
+            consensus_score=abs(net_vote),
+            consensus_signal=lead.live_signal,
+            consensus_reason=f"{prefix}做空 [{names}] (主策略={lead.name}: {lead.live_signal.reason})",
+        )
+
+    top_names = ", ".join(f"{r.catalog_ref}({r.composite_score:.0f})" for r in selected_rows)
+    return CoinSelectionReport(
+        profile=profile,
+        selected_strategies=tuple(selected_rows),
+        all_scores=tuple(final_all),
+        consensus_side="NO_TRADE",
+        consensus_score=abs(net_vote),
+        consensus_signal=None,
+        consensus_reason=f"{prefix}已选 [{top_names}]，当前无触发信号",
+    )
+
+
+def needs_immediate_rescan(
+    prev_profile: CoinQuantProfile,
+    cur_profile: CoinQuantProfile,
+    ctx: MarketContext,
+) -> str | None:
+    """Detect regime/funding/volatility shifts that should trigger immediate re-selection."""
+    if prev_profile.primary_regime != cur_profile.primary_regime:
+        return f"状态切换({prev_profile.primary_regime}->{cur_profile.primary_regime})"
+    if abs(cur_profile.funding_rate - prev_profile.funding_rate) >= 0.00025:
+        return f"资金费率突变({prev_profile.funding_rate*100:+.3f}%->{cur_profile.funding_rate*100:+.3f}%)"
+    if abs(cur_profile.kaufman_er - prev_profile.kaufman_er) >= 0.25:
+        return f"趋势效率突变(ER {prev_profile.kaufman_er:.2f}->{cur_profile.kaufman_er:.2f})"
+    if ctx.n >= 20:
+        a = atr(ctx.high, ctx.low, ctx.close, 14)[-1]
+        last_rng = float(ctx.high[-1] - ctx.low[-1])
+        if not np.isnan(a) and a > 0 and last_rng >= 2.2 * a:
+            return f"剧烈波动突刺({last_rng/a:.1f}x ATR)"
+    if cur_profile.chan.bs_point != "NONE" and cur_profile.chan.bs_point != prev_profile.chan.bs_point:
+        return f"缠论新买卖点({cur_profile.chan.bs_point})"
+    return None
+
+
+def evaluate_selected_only(ctx: MarketContext, cached: CoinSelectionReport) -> CoinSelectionReport:
+    """Fast intermediate-bar refresh: re-evaluate live signals on currently selected strategies."""
+    cur_profile = profile_coin(ctx)
+    updated_selected: list[StrategyScoreRow] = []
+    for row in cached.selected_strategies:
+        strat = ALL_STRATEGIES_V2.get(row.strategy_id)
+        if strat is None:
+            continue
+        live_sig = strat.evaluate(ctx)
+        updated_selected.append(StrategyScoreRow(**{**row.__dict__, "live_signal": live_sig}))
+
+    sel_map = {r.strategy_id: r for r in updated_selected}
+    updated_all = [sel_map.get(r.strategy_id, r) for r in cached.all_scores]
+    return _build_consensus(
+        cur_profile,
+        updated_selected,
+        updated_all,
+        selection_note=f"沿用动态{len(updated_selected)}策",
+    )
+
+
 def select_for_coin(
     ctx: MarketContext,
     *,
-    top_k: int = 3,
+    top_k: int = 0,
     lookback_bars: int = 240,
     candidates: list[StrategyV2] | None = None,
 ) -> CoinSelectionReport:
-    """Profile one coin, walk-forward score every strategy on it, pick Top-K, and compute consensus."""
+    """Profile one coin, walk-forward score every strategy on it, dynamically pick best ones (or fixed top_k>0)."""
     profile = profile_coin(ctx)
     pool = candidates if candidates is not None else fast_strategies_v2()
 
@@ -369,73 +546,24 @@ def select_for_coin(
 
     scored.sort(key=lambda r: r.composite_score, reverse=True)
 
-    # Mark Top-K (ensuring diversity: at most 2 from same family if K >= 3)
-    selected_rows: list[StrategyScoreRow] = []
-    family_counts: dict[str, int] = {}
-    final_all: list[StrategyScoreRow] = []
-    for row in scored:
-        can_pick = len(selected_rows) < top_k and (top_k < 3 or family_counts.get(row.family, 0) < 2)
-        if can_pick:
-            marked = StrategyScoreRow(**{**row.__dict__, "selected": True})
-            selected_rows.append(marked)
-            family_counts[row.family] = family_counts.get(row.family, 0) + 1
-            final_all.append(marked)
-        else:
-            final_all.append(row)
+    if top_k <= 0:
+        selected_rows, final_all, note = determine_dynamic_selection(profile, scored, max_k=8)
+    else:
+        selected_rows = []
+        family_counts: dict[str, int] = {}
+        final_all = []
+        for row in scored:
+            can_pick = len(selected_rows) < top_k and (top_k < 3 or family_counts.get(row.family, 0) < 2)
+            if can_pick:
+                marked = StrategyScoreRow(**{**row.__dict__, "selected": True})
+                selected_rows.append(marked)
+                family_counts[row.family] = family_counts.get(row.family, 0) + 1
+                final_all.append(marked)
+            else:
+                final_all.append(row)
+        note = f"固定Top-{top_k}"
 
-    # Weighted consensus across selected Top-K strategies
-    long_vote = 0.0
-    short_vote = 0.0
-    long_sigs: list[tuple[float, StrategyScoreRow]] = []
-    short_sigs: list[tuple[float, StrategyScoreRow]] = []
-
-    for row in selected_rows:
-        w = (row.composite_score / 100.0) * max(0.3, row.live_signal.confidence)
-        if row.live_signal.side == "LONG":
-            long_vote += w
-            long_sigs.append((w, row))
-        elif row.live_signal.side == "SHORT":
-            short_vote += w
-            short_sigs.append((w, row))
-
-    net_vote = long_vote - short_vote
-    if net_vote > 0.25 and long_sigs:
-        long_sigs.sort(key=lambda x: x[0], reverse=True)
-        lead = long_sigs[0][1]
-        names = "+".join(r.catalog_ref for _, r in long_sigs)
-        return CoinSelectionReport(
-            profile=profile,
-            selected_strategies=tuple(selected_rows),
-            all_scores=tuple(final_all),
-            consensus_side="LONG",
-            consensus_score=net_vote,
-            consensus_signal=lead.live_signal,
-            consensus_reason=f"智能择策做多 [{names}] (主策略={lead.name}: {lead.live_signal.reason})",
-        )
-    if net_vote < -0.25 and short_sigs:
-        short_sigs.sort(key=lambda x: x[0], reverse=True)
-        lead = short_sigs[0][1]
-        names = "+".join(r.catalog_ref for _, r in short_sigs)
-        return CoinSelectionReport(
-            profile=profile,
-            selected_strategies=tuple(selected_rows),
-            all_scores=tuple(final_all),
-            consensus_side="SHORT",
-            consensus_score=abs(net_vote),
-            consensus_signal=lead.live_signal,
-            consensus_reason=f"智能择策做空 [{names}] (主策略={lead.name}: {lead.live_signal.reason})",
-        )
-
-    top_names = ", ".join(f"{r.catalog_ref}({r.composite_score:.0f})" for r in selected_rows)
-    return CoinSelectionReport(
-        profile=profile,
-        selected_strategies=tuple(selected_rows),
-        all_scores=tuple(final_all),
-        consensus_side="NO_TRADE",
-        consensus_score=abs(net_vote),
-        consensus_signal=None,
-        consensus_reason=f"已选最优策略 [{top_names}]，当前无触发信号",
-    )
+    return _build_consensus(profile, selected_rows, final_all, selection_note=note)
 
 
 def signal_to_frozen_plan(inst_id: str, now_ms: int, sig: StrategySignal) -> FrozenPlan:

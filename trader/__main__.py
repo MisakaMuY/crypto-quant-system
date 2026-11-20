@@ -18,7 +18,7 @@ def main() -> int:
     sub.add_parser("scan", help="扫描币池并运行全部已启用策略（只扫描不下单）")
     p_prof = sub.add_parser("profile", help="对指定币种做量化画像+29策略滚动回测智能择策")
     p_prof.add_argument("symbol", nargs="?", default="BTC-USDT-SWAP")
-    p_prof.add_argument("--top-k", type=int, default=3)
+    p_prof.add_argument("--top-k", type=int, default=0, help="0=自动动态选策略数，>0=固定Top-K")
     t_p = sub.add_parser("test-order", help="模拟盘管道自测：开仓+附带SL/TP → 验证 → 平仓")
     t_p.add_argument("--symbol", default="BTC-USDT-SWAP")
     sub.add_parser("run", help="持续运行全自动交易循环")

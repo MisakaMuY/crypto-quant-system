@@ -14,6 +14,9 @@ from typing import Any
 from strategies_v2.base import MarketContext
 from trader.adaptive_selector import (
     CoinSelectionReport,
+    evaluate_selected_only,
+    needs_immediate_rescan,
+    profile_coin,
     select_for_coin,
     signal_to_frozen_plan,
 )
@@ -80,6 +83,8 @@ class AutoTradingEngine:
         self._bars_5m_cache: dict[str, tuple[Bar, ...]] = {}
         self._bars_15m_cache: dict[str, tuple[Bar, ...]] = {}
         self._last_eval_bar_ms: dict[str, int] = {}
+        self._adaptive_cache: dict[str, tuple[int, CoinSelectionReport]] = {}
+        self._rescan_dirty_symbols: set[str] = set()
         self._pending_conditionals: dict[str, FrozenPlan] = {}
         self._latest_scans: dict[str, dict[str, Any]] = {}
         self._last_summary: AccountSummary | None = None
@@ -116,6 +121,8 @@ class AutoTradingEngine:
                 self._bars_5m_cache.clear()
                 self._bars_15m_cache.clear()
                 self._last_eval_bar_ms.clear()
+                self._adaptive_cache.clear()
+                self._rescan_dirty_symbols.clear()
                 self._latest_scans.clear()
 
     def check_connection(self) -> AccountSummary:
@@ -303,11 +310,7 @@ class AutoTradingEngine:
                         else None,
                         xs_return_rank=xs_ranks.get(inst_id),
                     )
-                    report: CoinSelectionReport = select_for_coin(
-                        ctx,
-                        top_k=self.settings.adaptive_top_k,
-                        lookback_bars=self.settings.adaptive_lookback_bars,
-                    )
+                    report = self._run_dynamic_adaptive_eval(inst_id, ctx, now_ms)
                     self._record_adaptive_scan(report)
                     if report.consensus_signal is not None:
                         plan_to_execute = signal_to_frozen_plan(inst_id, latest_bar_ms, report.consensus_signal)
@@ -416,6 +419,46 @@ class AutoTradingEngine:
             self._emit_log(f"条件单触发 (CLOSE_BELOW): {inst_id} close={latest_bar.close}")
             return plan
         return None
+
+    def _run_dynamic_adaptive_eval(
+        self, inst_id: str, ctx: MarketContext, now_ms: int
+    ) -> CoinSelectionReport:
+        """Dynamically re-select strategies on schedule (default 30m) OR immediately on regime/vol/loss shifts."""
+        rescan_interval_ms = max(5, int(self.settings.adaptive_rescan_min)) * 60_000
+        cached = self._adaptive_cache.get(inst_id)
+        trigger_reason: str | None = None
+
+        if cached is None:
+            trigger_reason = "首次画像"
+        elif inst_id in self._rescan_dirty_symbols:
+            self._rescan_dirty_symbols.discard(inst_id)
+            trigger_reason = "平仓后立即重评"
+        elif now_ms - cached[0] >= rescan_interval_ms:
+            trigger_reason = f"定时动态重扫({self.settings.adaptive_rescan_min}m)"
+        else:
+            cur_profile = profile_coin(ctx)
+            shift = needs_immediate_rescan(cached[1].profile, cur_profile, ctx)
+            if shift:
+                trigger_reason = shift
+
+        if trigger_reason is not None:
+            report = select_for_coin(
+                ctx,
+                top_k=self.settings.adaptive_top_k,
+                lookback_bars=self.settings.adaptive_lookback_bars,
+            )
+            old_ids = [r.catalog_ref for r in cached[1].selected_strategies] if cached else []
+            new_ids = [r.catalog_ref for r in report.selected_strategies]
+            self._adaptive_cache[inst_id] = (now_ms, report)
+            if old_ids != new_ids or cached is None:
+                chosen = ", ".join(new_ids) if new_ids else "暂观望(0个)"
+                self._emit_log(
+                    f"[动态择策] {inst_id} 触发重选({trigger_reason}) | 状态={report.profile.primary_regime} "
+                    f"| 动态选中 {len(new_ids)} 个: {chosen}"
+                )
+            return report
+
+        return evaluate_selected_only(ctx, cached[1])
 
     def _record_adaptive_scan(self, report: CoinSelectionReport) -> None:
         p = report.profile
@@ -618,6 +661,8 @@ class AutoTradingEngine:
                 else:
                     reason = "STOP_LOSS_FILLED"
             self.store.mark_closed(trade.id, exit_price=exit_px, exit_reason=reason, realized_pnl=pnl, fee=fee)
+            if pnl < 0:
+                self._rescan_dirty_symbols.add(trade.inst_id)
             self._emit_log(
                 f"交易所已平仓 #{trade.id} [{trade.inst_id}] {trade.side} | 原因={reason} "
                 f"| 平仓价={exit_px} | 盈亏={pnl:.4f} USDT | 手续费={fee:.4f}"
@@ -676,6 +721,8 @@ class AutoTradingEngine:
                 return
             pnl, fee, exit_px = self._lookup_close_fill(client, trade)
             self.store.mark_closed(trade.id, exit_price=exit_px, exit_reason=exit_reason, realized_pnl=pnl, fee=fee)
+            if pnl < 0:
+                self._rescan_dirty_symbols.add(trade.inst_id)
             self._emit_log(
                 f"已自动平仓 #{trade.id} [{trade.inst_id}] | 平仓价={exit_px} | 盈亏={pnl:.4f} USDT | 手续费={fee:.4f}"
             )

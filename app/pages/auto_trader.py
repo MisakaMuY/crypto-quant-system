@@ -37,15 +37,18 @@ from trader.engine import AutoTradingEngine, EngineSnapshot, available_strategie
 from trader.okx_client import DEFAULT_ENV_PATH
 
 DARK_STYLE = """
-#AutoTrader, #AutoTrader QWidget { background: #1c1d20; color: #eceeef; font-size: 13px; }
+#AutoTrader { background: #1c1d20; color: #eceeef; font-size: 13px; }
+#AutoTrader QWidget { color: #eceeef; font-size: 13px; }
+#AutoTrader QLabel, #AutoTrader QCheckBox { background: transparent; }
 #AutoTrader QGroupBox {
     background: #24262a; border: 1px solid #35383e; border-radius: 10px;
     margin-top: 12px; padding: 14px 12px 10px 12px; font-weight: 600; color: #d6dae0;
 }
-#AutoTrader QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; }
+#AutoTrader QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; background: #24262a; }
 #AutoTrader QFrame#TopBar {
     background: #24262a; border: 1px solid #35383e; border-radius: 10px;
 }
+#AutoTrader QFrame#TopBar QWidget { background: transparent; }
 #AutoTrader QLabel#MetricVal { font-size: 16px; font-weight: 700; color: #ffffff; }
 #AutoTrader QLabel#MetricKey { font-size: 11px; color: #9aa0a8; }
 #AutoTrader QLabel#BadgeDemo {
@@ -79,7 +82,10 @@ DARK_STYLE = """
 #AutoTrader QPushButton#StopBtn { background: #b83b3b; border-color: #d14b4b; color: #ffffff; }
 #AutoTrader QPushButton#StopBtn:hover { background: #cc4444; }
 #AutoTrader QPushButton#DangerSmall {
-    background: #5a2626; border: 1px solid #8a3a3a; color: #ffcccc; padding: 3px 8px; border-radius: 6px;
+    background: #5a2626; border: 1px solid #8a3a3a; color: #ffcccc; padding: 0px 10px; border-radius: 6px;
+}
+#AutoTrader QPushButton#DangerSmall:hover {
+    background: #733030; border-color: #a84747;
 }
 #AutoTrader QLineEdit, #AutoTrader QComboBox, #AutoTrader QSpinBox, #AutoTrader QDoubleSpinBox {
     background: #191a1d; color: #eceeef; border: 1px solid #40444d; border-radius: 6px; padding: 5px 8px;
@@ -226,15 +232,16 @@ class AutoTraderPage(QWidget):
         splitter.setHandleWidth(8)
         splitter.setChildrenCollapsible(False)
 
-        left_scroll = QScrollArea()
-        left_scroll.setWidgetResizable(True)
-        left_scroll.setMinimumWidth(340)
-        left_scroll.setMaximumWidth(460)
-        left_scroll.setWidget(self._build_settings_panel())
-        splitter.addWidget(left_scroll)
+        self.left_scroll = QScrollArea()
+        self.left_scroll.setWidgetResizable(True)
+        self.left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.left_scroll.setMinimumWidth(395)
+        self.left_scroll.setMaximumWidth(500)
+        self.left_scroll.setWidget(self._build_settings_panel())
+        splitter.addWidget(self.left_scroll)
 
         splitter.addWidget(self._build_monitor_tabs())
-        splitter.setSizes([380, 920])
+        splitter.setSizes([415, 885])
         root.addWidget(splitter, 1)
 
     def _metric_widget(self, title: str, initial: str) -> tuple[QWidget, QLabel]:
@@ -252,13 +259,16 @@ class AutoTraderPage(QWidget):
 
     def _build_settings_panel(self) -> QWidget:
         panel = QWidget()
+        panel.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(0, 0, 8, 8)
+        lay.setContentsMargins(0, 0, 6, 8)
         lay.setSpacing(10)
 
         # Group 1: OKX Contract & Order Settings
         g_order = QGroupBox("合约与下单设置（与欧易 App 对齐）")
         f1 = QFormLayout(g_order)
+        f1.setSpacing(8)
+        f1.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.cb_margin = QComboBox()
         self.cb_margin.addItem("逐仓 (Isolated)", "isolated")
         self.cb_margin.addItem("全仓 (Cross)", "cross")
@@ -299,6 +309,7 @@ class AutoTraderPage(QWidget):
         # Group 2: Protection & Risk Toggles (all user-selectable)
         g_risk = QGroupBox("止盈止损与可选风控")
         v2 = QVBoxLayout(g_risk)
+        v2.setSpacing(7)
         self.chk_sl = QCheckBox("开仓自动挂交易所端止损 (Mark Price)")
         self.chk_tp = QCheckBox("开仓自动挂交易所端止盈 (按策略 target_r)")
         self.chk_sl_liq = QCheckBox("止损必须在强平价之前")
@@ -322,7 +333,9 @@ class AutoTraderPage(QWidget):
         self.sp_daily_stop = QDoubleSpinBox()
         self.sp_daily_stop.setRange(0.5, 100.0)
         self.sp_daily_stop.setSuffix(" %")
+        self.sp_daily_stop.setFixedWidth(120)
         row_day.addWidget(self.chk_daily_stop)
+        row_day.addStretch(1)
         row_day.addWidget(self.sp_daily_stop)
         v2.addLayout(row_day)
 
@@ -331,7 +344,9 @@ class AutoTraderPage(QWidget):
         self.sp_consec_stop = QSpinBox()
         self.sp_consec_stop.setRange(1, 50)
         self.sp_consec_stop.setSuffix(" 单")
+        self.sp_consec_stop.setFixedWidth(120)
         row_consec.addWidget(self.chk_consec_stop)
+        row_consec.addStretch(1)
         row_consec.addWidget(self.sp_consec_stop)
         v2.addLayout(row_consec)
         lay.addWidget(g_risk)
@@ -339,16 +354,27 @@ class AutoTraderPage(QWidget):
         # Group 3: Universe & Strategies
         g_strat = QGroupBox("交易币池与策略选择")
         v3 = QVBoxLayout(g_strat)
+        v3.setSpacing(7)
         f3 = QFormLayout()
+        f3.setSpacing(8)
+        f3.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         self.cb_sel_mode = QComboBox()
-        self.cb_sel_mode.addItem("智能择策（单币量化画像+29策略滚动实证自动选Top-K）", "adaptive")
-        self.cb_sel_mode.addItem("经典手动勾选（仅用下方勾选的策略）", "classic")
+        self.cb_sel_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.cb_sel_mode.setMinimumContentsLength(10)
+        self.cb_sel_mode.addItem("智能择策（29策略滚动自动选Top-K）", "adaptive")
+        self.cb_sel_mode.addItem("经典手动勾选（仅用下方勾选）", "classic")
+        self.cb_sel_mode.setToolTip("智能择策：单币量化画像 + 29策略滚动实证自动选 Top-K；经典模式：仅运行下方手动勾选的策略")
         f3.addRow("择策模式", self.cb_sel_mode)
 
         self.sp_top_k = QSpinBox()
-        self.sp_top_k.setRange(1, 8)
+        self.sp_top_k.setRange(0, 8)
+        self.sp_top_k.setSpecialValueText("自动动态 (0~8个)")
         self.sp_top_k.setSuffix(" 个/币")
-        f3.addRow("智能择策 Top-K", self.sp_top_k)
+        self.sp_top_k.setToolTip(
+            "0=自动动态：每30分钟或在行情状态切换/剧烈波动/止损平仓时自动重扫29策略，按达标质量动态选0~8个策略；"
+            "也可手动设为1~8固定数量"
+        )
+        f3.addRow("智能择策策略数", self.sp_top_k)
 
         self.ed_fixed_symbols = QLineEdit()
         self.ed_fixed_symbols.setPlaceholderText("BTC-USDT-SWAP, ETH-USDT-SWAP")
@@ -365,7 +391,7 @@ class AutoTraderPage(QWidget):
         f3.addRow("轮询间隔", self.sp_poll)
         v3.addLayout(f3)
 
-        self.chk_regime = QCheckBox("启用行情状态自动路由 (TREND/RANGE/TRANSITION)")
+        self.chk_regime = QCheckBox("启用行情状态自动路由（趋势/震荡/过渡）")
         v3.addWidget(self.chk_regime)
 
         self.strategy_checks: dict[str, QCheckBox] = {}
@@ -397,6 +423,7 @@ class AutoTraderPage(QWidget):
                 "强平价",
                 "未实现盈亏",
                 "收益率",
+                "止盈 / 止损",
                 "操作",
             ]
         )
@@ -410,7 +437,7 @@ class AutoTraderPage(QWidget):
         lo.addWidget(self.tbl_orders)
         lo.addWidget(QLabel("交易所端止盈 / 止损条件单"))
         self.tbl_algos = self._make_table(
-            ["合约", "方向", "止损触发价", "止盈触发价", "数量", "状态", "条件单ID", "操作"]
+            ["合约", "类型 / 方向", "止损 (SL)", "止盈 (TP)", "数量", "状态", "条件单ID", "操作"]
         )
         lo.addWidget(self.tbl_algos)
         tabs.addTab(w_orders, "委托与止盈止损 (0)")
@@ -462,6 +489,7 @@ class AutoTraderPage(QWidget):
         tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         tbl.setAlternatingRowColors(True)
         tbl.verticalHeader().setVisible(False)
+        tbl.verticalHeader().setDefaultSectionSize(36)
         tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         tbl.horizontalHeader().setStretchLastSection(True)
         return tbl
@@ -776,6 +804,46 @@ class AutoTraderPage(QWidget):
     def _append_log(self, line: str) -> None:
         self.log_box.appendPlainText(line)
 
+    @staticmethod
+    def _wrap_action_btn(btn: QPushButton) -> QWidget:
+        btn.setFixedHeight(26)
+        btn.setMinimumWidth(68)
+        btn.setMaximumWidth(92)
+        wrap = QWidget()
+        wrap.setStyleSheet("background: transparent;")
+        lay = QHBoxLayout(wrap)
+        lay.setContentsMargins(6, 0, 6, 0)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(btn)
+        return wrap
+
+    @staticmethod
+    def _format_sl_tp_text(
+        kind: str,
+        trigger_px_str: str,
+        *,
+        is_long_pos: bool,
+        ref_px: Decimal | None,
+        qty: Decimal | None,
+        ct_val_mult: Decimal | None,
+    ) -> str:
+        raw = (trigger_px_str or "").strip()
+        if not raw:
+            return "未设置"
+        label = "止盈" if kind == "TP" else "止损"
+        try:
+            trig = Decimal(raw)
+        except Exception:  # noqa: BLE001
+            return f"{label} {raw}"
+        if ref_px is not None and ref_px > 0:
+            diff = (trig - ref_px) if is_long_pos else (ref_px - trig)
+            pct = diff / ref_px * Decimal("100")
+            if qty is not None and qty > 0 and ct_val_mult is not None and ct_val_mult > 0:
+                est_usdt = diff * qty * ct_val_mult
+                return f"{label} {raw} (预计 {est_usdt:+.2f}U / {pct:+.2f}%)"
+            return f"{label} {raw} ({pct:+.2f}%)"
+        return f"{label} {raw}"
+
     def _apply_snapshot(self, snap: EngineSnapshot) -> None:
         self._sync_running_buttons()
         if not snap.connected:
@@ -789,12 +857,70 @@ class AutoTraderPage(QWidget):
         self.metric_pnl[1].setText(f"{pnl_sign}{snap.today_pnl_usdt:.2f} USDT")
         self.metric_pos[1].setText(f"{len(snap.positions)} 仓 · {snap.pos_mode}")
 
+        # Build lookup maps so Positions & Algo Orders cross-reference exact SL/TP & estimated USDT PnL
+        pos_by_inst: dict[str, list[dict]] = {}
+        for p in snap.positions:
+            pos_by_inst.setdefault(p["instId"], []).append(p)
+        algo_by_inst: dict[str, list[dict]] = {}
+        for a in snap.algo_orders:
+            algo_by_inst.setdefault(str(a.get("instId", "")), []).append(a)
+        managed_by_inst = {t.inst_id: t for t in snap.managed_trades}
+
+        def _match_pos_for_algo(algo: dict) -> dict | None:
+            cands = pos_by_inst.get(str(algo.get("instId", "")), [])
+            if not cands:
+                return None
+            if len(cands) == 1:
+                return cands[0]
+            a_side = str(algo.get("side", "")).lower()
+            expect_pos_side = "SHORT" if a_side == "buy" else "LONG"
+            for c in cands:
+                if c["side"] == expect_pos_side:
+                    return c
+            return cands[0]
+
         # 1. Positions Table
         self.tabs.setTabText(0, f"当前持仓 ({len(snap.positions)})")
         self.tbl_positions.setRowCount(len(snap.positions))
         for r, p in enumerate(snap.positions):
             upl = p["upl"]
             upl_pct = p["uplRatio"] * Decimal("100")
+            ref_px = p["avgPx"] if p["avgPx"] > 0 else p["markPx"]
+            ct_mult = p.get("ctValMult", Decimal("0"))
+            is_long = p["side"] == "LONG"
+
+            # Find attached TP/SL for this position
+            tp_str, sl_str = "", ""
+            for a in algo_by_inst.get(p["instId"], []):
+                a_side = str(a.get("side", "")).lower()
+                if (is_long and a_side == "buy") or (not is_long and a_side == "sell"):
+                    continue
+                if a.get("tpTriggerPx") and not tp_str:
+                    tp_str = str(a.get("tpTriggerPx"))
+                if a.get("slTriggerPx") and not sl_str:
+                    sl_str = str(a.get("slTriggerPx"))
+            if not tp_str and not sl_str and p["instId"] in managed_by_inst:
+                mt = managed_by_inst[p["instId"]]
+                if mt.take_profit_price is not None:
+                    tp_str = str(mt.take_profit_price)
+                if mt.stop_price is not None:
+                    sl_str = str(mt.stop_price)
+
+            sl_tp_parts: list[str] = []
+            if tp_str:
+                sl_tp_parts.append(
+                    self._format_sl_tp_text(
+                        "TP", tp_str, is_long_pos=is_long, ref_px=ref_px, qty=p["qty"], ct_val_mult=ct_mult
+                    )
+                )
+            if sl_str:
+                sl_tp_parts.append(
+                    self._format_sl_tp_text(
+                        "SL", sl_str, is_long_pos=is_long, ref_px=ref_px, qty=p["qty"], ct_val_mult=ct_mult
+                    )
+                )
+            sl_tp_summary = " | ".join(sl_tp_parts) if sl_tp_parts else "未设置"
+
             vals = [
                 p["instId"],
                 p["side"],
@@ -805,6 +931,7 @@ class AutoTraderPage(QWidget):
                 f"{p['liqPx']:.4f}" if p["liqPx"] > 0 else "—",
                 f"{upl:+.4f}",
                 f"{upl_pct:+.2f}%",
+                sl_tp_summary,
             ]
             for c, txt in enumerate(vals):
                 item = QTableWidgetItem(txt)
@@ -812,6 +939,8 @@ class AutoTraderPage(QWidget):
                     item.setForeground(QColor("#3bd198" if p["side"] == "LONG" else "#f06565"))
                 elif c in (7, 8):
                     item.setForeground(QColor("#3bd198" if upl >= 0 else "#f06565"))
+                elif c == 9:
+                    item.setForeground(QColor("#d6dae0" if sl_tp_parts else "#f0b44c"))
                 self.tbl_positions.setItem(r, c, item)
             btn_close = QPushButton("市价平仓")
             btn_close.setObjectName("DangerSmall")
@@ -820,7 +949,7 @@ class AutoTraderPage(QWidget):
                     i, ps, mm
                 )
             )
-            self.tbl_positions.setCellWidget(r, 9, btn_close)
+            self.tbl_positions.setCellWidget(r, 10, self._wrap_action_btn(btn_close))
 
         # 2. Open Orders & Algos
         self.tabs.setTabText(1, f"委托与止盈止损 ({len(snap.open_orders) + len(snap.algo_orders)})")
@@ -842,27 +971,63 @@ class AutoTraderPage(QWidget):
             btn_cxl = QPushButton("撤单")
             btn_cxl.setObjectName("DangerSmall")
             btn_cxl.clicked.connect(lambda checked=False, i=inst_val, oid=ord_val: self._cancel_order_clicked(i, oid))
-            self.tbl_orders.setCellWidget(r, 7, btn_cxl)
+            self.tbl_orders.setCellWidget(r, 7, self._wrap_action_btn(btn_cxl))
 
         self.tbl_algos.setRowCount(len(snap.algo_orders))
         for r, a in enumerate(snap.algo_orders):
+            ainst_val = str(a.get("instId", ""))
+            a_side = str(a.get("side", "")).lower()
+            raw_sl = str(a.get("slTriggerPx", "") or "").strip()
+            raw_tp = str(a.get("tpTriggerPx", "") or "").strip()
+            sz_str = str(a.get("sz", "") or "").strip()
+
+            if raw_sl and raw_tp:
+                kind_tag = "止盈+止损"
+            elif raw_tp:
+                kind_tag = "止盈单"
+            elif raw_sl:
+                kind_tag = "止损单"
+            else:
+                kind_tag = str(a.get("ordType", "条件单"))
+            side_tag = "平空(buy)" if a_side == "buy" else ("平多(sell)" if a_side == "sell" else a_side)
+
+            pos = _match_pos_for_algo(a)
+            is_long_pos = (pos["side"] == "LONG") if pos else (a_side == "sell")
+            ref_px = (pos["avgPx"] if pos["avgPx"] > 0 else pos["markPx"]) if pos else None
+            ct_mult = pos.get("ctValMult", Decimal("0")) if pos else None
+            try:
+                qty_dec = Decimal(sz_str) if sz_str else (pos["qty"] if pos else None)
+            except Exception:  # noqa: BLE001
+                qty_dec = pos["qty"] if pos else None
+
+            sl_text = self._format_sl_tp_text(
+                "SL", raw_sl, is_long_pos=is_long_pos, ref_px=ref_px, qty=qty_dec, ct_val_mult=ct_mult
+            )
+            tp_text = self._format_sl_tp_text(
+                "TP", raw_tp, is_long_pos=is_long_pos, ref_px=ref_px, qty=qty_dec, ct_val_mult=ct_mult
+            )
+
             vals = [
-                a.get("instId", ""),
-                a.get("side", ""),
-                a.get("slTriggerPx", "") or "—",
-                a.get("tpTriggerPx", "") or "—",
-                a.get("sz", "") or "全部",
-                a.get("state", ""),
-                a.get("algoId", ""),
+                ainst_val,
+                f"{kind_tag} · {side_tag}",
+                sl_text,
+                tp_text,
+                sz_str or "全部",
+                str(a.get("state", "")),
+                str(a.get("algoId", "")),
             ]
             for c, txt in enumerate(vals):
-                self.tbl_algos.setItem(r, c, QTableWidgetItem(str(txt)))
-            ainst_val = str(a.get("instId", ""))
+                item = QTableWidgetItem(txt)
+                if c == 2:
+                    item.setForeground(QColor("#f06565" if raw_sl else "#7f8691"))
+                elif c == 3:
+                    item.setForeground(QColor("#3bd198" if raw_tp else "#7f8691"))
+                self.tbl_algos.setItem(r, c, item)
             algo_val = str(a.get("algoId", ""))
             btn_acxl = QPushButton("撤单")
             btn_acxl.setObjectName("DangerSmall")
             btn_acxl.clicked.connect(lambda checked=False, i=ainst_val, aid=algo_val: self._cancel_algo_clicked(i, aid))
-            self.tbl_algos.setCellWidget(r, 7, btn_acxl)
+            self.tbl_algos.setCellWidget(r, 7, self._wrap_action_btn(btn_acxl))
 
         # 3. Scans Table
         scans = list(snap.latest_scans.values())
