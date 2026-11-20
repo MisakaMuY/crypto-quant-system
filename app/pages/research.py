@@ -1,20 +1,21 @@
-"""Visible S1 inventory; idea cards and running implementations are distinct."""
+"""Clean v2 Executable Strategy Library showing real implemented strategies and live active status."""
 
-import sqlite3
-import time
-from datetime import UTC, datetime
+from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtGui import QDesktopServices
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QApplication,
+    QAbstractItemView,
+    QComboBox,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
-    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -22,317 +23,242 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from research.baseline import ROOT, load_baseline, strategy_rows
-from research.collector import Collector, spawn_collector
-from research.collector import collect_all_observations as observations
+from app.pages.auto_trader import DARK_STYLE
+from strategies_v2.base import StrategyV2
+from strategies_v2.registry import ALL_STRATEGIES_V2, fast_strategies_v2
+from trader.config import DEFAULT_SETTINGS_PATH, TraderSettings
 
-REQUEST_GROUPS = ("ITERATION_REVIEW", "ENGINEERING_HELP")
-REQUEST_GROUP_LABELS = {"ITERATION_REVIEW": "量策复盘", "ENGINEERING_HELP": "工程排查"}
-
-
-def request_group_key(row: dict) -> str:
-    """Unknown categories stay visible instead of being dropped from the list."""
-    category = row.get("category")
-    return category if category in REQUEST_GROUPS else "ENGINEERING_HELP"
-
-
-def request_groups(rows: list[dict]) -> list[dict]:
-    """Group the request list by 用途; newest-first order inside a group is preserved."""
-    groups = []
-    for category in REQUEST_GROUPS:
-        members = [row for row in rows if request_group_key(row) == category]
-        if members:
-            groups.append(
-                {
-                    "category": category,
-                    "label": REQUEST_GROUP_LABELS[category],
-                    "pending": sum(1 for row in members if row.get("state") == "PENDING"),
-                    "rows": members,
-                }
-            )
-    return groups
+REGIME_LABELS: dict[str, str] = {
+    "TREND": "趋势",
+    "RANGE": "震荡",
+    "SQUEEZE": "压缩突破",
+    "TRANSITION": "过渡",
+    "CROWDED_FUNDING": "极端费率",
+}
 
 
 class ResearchPage(QWidget):
-    def __init__(self):
+    """Displays all 31 real executable v2 strategies, their categories, logic, and live active status."""
+
+    def __init__(self, settings_path: Path = DEFAULT_SETTINGS_PATH) -> None:
         super().__init__()
-        self.scroll_area = QScrollArea()
-        self.scroll_area.setWidgetResizable(True)
-        self.scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.scroll_area.setFrameShape(QScrollArea.Shape.NoFrame)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        self.scroll_area.setWidget(content)
+        self.setObjectName("AutoTrader")
+        self.setStyleSheet(DARK_STYLE)
+        self.settings_path = settings_path
+        self._fast_ids = {s.meta.strategy_id for s in fast_strategies_v2()}
+        self._visible_strategies: list[StrategyV2] = []
+        self._build_ui()
+        self.reload()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.reload()
+
+    def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.addWidget(self.scroll_area)
-        layout.setContentsMargins(48, 32, 48, 32)
-        title = QLabel("量策策略与技术库")
-        title.setObjectName("PageTitle")
-        layout.addWidget(title)
-        self.summary = QLabel()
-        self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
-        self.workflow = QLabel(
-            "回验完成 → 数据/成本/策略现象分类 → 合并本地模拟反馈 → 冻结改进假设 → "
-            "TRAIN研究与旧窗口REGRESSION → 独立验证 → 证据约束发布 → 新开仓使用新版本。\n"
-            "当前已实现自动复盘与待办队列；尚未实现无人复核的参数优化和自动晋级。"
-        )
-        self.workflow.setWordWrap(True)
-        layout.addWidget(self.workflow)
-        self.collector = Collector()
-        self.threshold = QSpinBox()
-        self.threshold.setRange(10, 1000)
-        self.threshold.setValue(self.collector.settings()["threshold"])
-        self.threshold.setSuffix(" 条新增证据后请求复盘")
-        self.collect_button = QPushButton("开始收集迭代资料")
-        self.collect_button.clicked.connect(self.start_collection)
-        self.pause_collect_button = QPushButton("暂停收集")
-        self.pause_collect_button.clicked.connect(lambda: self.collector.update(enabled=False))
-        self.help_button = QPushButton("请求 DeepSeek 排查问题")
-        self.help_button.setToolTip("提交界面、数据或服务异常的排查请求，不直接升级模型。")
-        self.help_button.clicked.connect(self.request_help)
-        self.upgrade_button = QPushButton("请求 Codex 升级量策（先复盘）")
-        self.upgrade_button.setToolTip(
-            "现在提交迭代复盘请求，不必等满门槛；由Codex核验证据、冻结改进假设并验证。"
-            "提交请求不代表已收到、已升级或准入；已有相同待办时不会重复创建。"
-        )
-        self.upgrade_button.clicked.connect(self.request_upgrade)
-        self.threshold.editingFinished.connect(self.save_threshold)
-        self.copy_button = QPushButton("复制待处理请求")
-        self.copy_button.clicked.connect(self.copy_requests)
-        controls = QHBoxLayout()
-        for widget in (
-            self.threshold,
-            self.collect_button,
-            self.pause_collect_button,
-            self.copy_button,
-        ):
-            controls.addWidget(widget)
-        layout.addLayout(controls)
-        requests = QHBoxLayout()
-        requests.addWidget(self.help_button)
-        requests.addWidget(self.upgrade_button)
-        integrated = QPushButton("查看已整合清单")
-        integrated.clicked.connect(self.show_integrated)
-        requests.addWidget(integrated)
-        layout.addLayout(requests)
-        self.contact_note = QLabel(
-            "点击按钮会把请求登记到本机队列，工程排查交DeepSeek，量策复盘交Codex；启动协作时处理，不设置定时任务。"
-            "这不是即时通话；本机文件和任务可用时才能处理。"
-            "下面显示真实提交与处理状态，提交不代表已经升级或开启交易。"
-        )
-        self.contact_note.setWordWrap(True)
-        layout.addWidget(self.contact_note)
-        self.request_receipt = QLabel("尚未在本窗口提交请求。")
-        self.request_receipt.setWordWrap(True)
-        layout.addWidget(self.request_receipt)
-        self.request_table = QTableWidget(0, 5)
-        self.request_table.setHorizontalHeaderLabels(
-            ["提交时间（UTC）", "用途", "问题", "处理状态", "请求编号"]
-        )
-        self.request_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.request_table.setMinimumHeight(180)
-        self.request_table.horizontalHeader().setSectionResizeMode(
-            QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.request_table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.request_table)
-        self.collection_label = QLabel()
-        self.collection_label.setWordWrap(True)
-        layout.addWidget(self.collection_label)
+        root.setContentsMargins(16, 14, 16, 14)
+        root.setSpacing(12)
+
+        # ---- Top Summary Bar ----
+        top_bar = QFrame()
+        top_bar.setObjectName("TopBar")
+        tl = QHBoxLayout(top_bar)
+        tl.setContentsMargins(16, 12, 16, 12)
+        tl.setSpacing(20)
+
+        self.kv_total = self._metric("已实装策略", f"{len(ALL_STRATEGIES_V2)} 个")
+        self.kv_adaptive = self._metric("智能择策实时池", f"{len(self._fast_ids)} 个 (5m)")
+        self.kv_mode = self._metric("当前交易模式", "—")
+        self.kv_active = self._metric("当前启用数量", "—")
+        for box, _ in (self.kv_total, self.kv_adaptive, self.kv_mode, self.kv_active):
+            tl.addWidget(box)
+
+        tl.addStretch(1)
+
+        btn_refresh = QPushButton("刷新运行状态")
+        btn_refresh.clicked.connect(self.reload)
+        tl.addWidget(btn_refresh)
+        root.addWidget(top_bar)
+
+        # ---- Filter Bar ----
+        filter_bar = QFrame()
+        filter_bar.setObjectName("TopBar")
+        fl = QHBoxLayout(filter_bar)
+        fl.setContentsMargins(12, 8, 12, 8)
+        fl.setSpacing(10)
+
+        fl.addWidget(QLabel("类别"))
+        self.cb_family = QComboBox()
+        self.cb_family.addItem("全部类别", "ALL")
+        seen_families: list[str] = []
+        for s in ALL_STRATEGIES_V2.values():
+            if s.meta.family not in seen_families:
+                seen_families.append(s.meta.family)
+                self.cb_family.addItem(s.meta.family, s.meta.family)
+        self.cb_family.currentIndexChanged.connect(self._apply_filters)
+        fl.addWidget(self.cb_family)
+
+        fl.addWidget(QLabel("状态"))
+        self.cb_status = QComboBox()
+        self.cb_status.addItem("全部状态", "ALL")
+        self.cb_status.addItem("当前已启用", "ACTIVE")
+        self.cb_status.addItem("未在当前模式启用", "STANDBY")
+        self.cb_status.currentIndexChanged.connect(self._apply_filters)
+        fl.addWidget(self.cb_status)
+
+        self.ed_search = QLineEdit()
+        self.ed_search.setPlaceholderText("搜索策略编号、名称或适用行情...")
+        self.ed_search.textChanged.connect(self._apply_filters)
+        fl.addWidget(self.ed_search, 1)
+
+        self.lbl_count = QLabel("")
+        self.lbl_count.setObjectName("MetricKey")
+        fl.addWidget(self.lbl_count)
+        root.addWidget(filter_bar)
+
+        # ---- Strategy Table + Detail Inspector ----
+        split = QSplitter(Qt.Orientation.Vertical)
+        split.setChildrenCollapsible(False)
+        split.setHandleWidth(8)
+
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
-            ["编号", "策略/技术", "类别", "用途", "适用范围", "版本", "实现与证据状态"]
+            ["策略编号", "策略名称", "策略类别", "适用行情", "周期 / 最少K线", "代码模块", "当前应用状态"]
         )
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.cellClicked.connect(self.show_strategy_details)
-        self.library_split = QSplitter(Qt.Orientation.Vertical)
-        self.library_split.setChildrenCollapsible(False)
-        self.library_split.setHandleWidth(8)
-        self.library_split.setMinimumHeight(460)
-        self.table.setMinimumHeight(220)
-        self.library_split.addWidget(self.table)
+        self.table.currentCellChanged.connect(self._on_row_selected)
+        split.addWidget(self.table)
+
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setMinimumHeight(130)
-        self.details.setPlaceholderText("点选上方条目，查看所需数据、失败风险和验证要求。")
-        self.library_split.addWidget(self.details)
-        self.library_split.setSizes([300, 160])
-        layout.addWidget(self.library_split, 1)
-        self.note = QLabel(
-            "S1 是统一研究基线，不是把90种方法一起下单。实际研究运行只调用明确登记的插件；"
-            "参数规则不等于训练出的预测模型。数据或费用不完整时禁止晋级，正式准入目前为空。"
-        )
-        self.note.setWordWrap(True)
-        layout.addWidget(self.note)
-        open_button = QPushButton("查看 S1 说明与证据目录")
-        open_button.clicked.connect(
-            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(ROOT / "docs/research/S1")))
-        )
-        layout.addWidget(open_button)
-        self.reload()
-        self._collection_timer = QTimer(self)
-        self._collection_timer.timeout.connect(self.refresh_collection)
-        self._collection_timer.start(5000)
-        self.refresh_collection()
+        self.details.setPlaceholderText("点击上方任意策略查看完整逻辑说明与当前启用状态。")
+        split.addWidget(self.details)
 
-    def start_collection(self):
-        from execution.service import latest_history_path
+        split.setSizes([460, 170])
+        root.addWidget(split, 1)
 
+    @staticmethod
+    def _metric(title: str, initial: str) -> tuple[QWidget, QLabel]:
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(4, 0, 4, 0)
+        lay.setSpacing(2)
+        k = QLabel(title)
+        k.setObjectName("MetricKey")
+        v = QLabel(initial)
+        v.setObjectName("MetricVal")
+        lay.addWidget(k)
+        lay.addWidget(v)
+        return box, v
+
+    def _strategy_status(self, strat: StrategyV2, settings: TraderSettings) -> tuple[bool, str]:
+        sid = strat.meta.strategy_id
+        if settings.selection_mode == "adaptive":
+            if sid in self._fast_ids:
+                return True, f"✓ 智能择策运行中（自动选 Top-{settings.adaptive_top_k}）"
+            return False, "已实装 · 经典模式可勾选"
+        if sid in settings.enabled_strategies:
+            return True, "✓ 经典模式已启用"
+        if sid in self._fast_ids:
+            return False, "已实装 · 切至智能择策可用"
+        return False, "已实装 · 未勾选"
+
+    def reload(self) -> None:
         try:
-            state = self.collector.status()
-            current = observations(paper_path=latest_history_path())
-            self.collector.start(current, threshold=self.threshold.value())
-            if not state["enabled"] or time.time_ns() // 1_000_000 - state["heartbeat_ms"] > 90_000:
-                spawn_collector()
-            self.refresh_collection()
-        except RuntimeError:
-            self.collection_label.setText(
-                "后台收集任务未能启动或仍在退出；记录已保留，请稍后重试。"
-            )
-        except (OSError, ValueError, KeyError):
-            self.collection_label.setText(
-                "部分输入无法核验，未把它算作已收集；请复制问题请求供检查。"
-            )
+            self._settings = TraderSettings.load(self.settings_path)
+        except Exception:  # noqa: BLE001
+            self._settings = TraderSettings()
 
-    def request_help(self):
-        self.submit_request("USER_REQUESTED_ENGINEERING_REVIEW", "ENGINEERING_HELP")
+        if self._settings.selection_mode == "adaptive":
+            self.kv_mode[1].setText(f"智能择策 (Top-{self._settings.adaptive_top_k})")
+            active_cnt = len(self._fast_ids)
+        else:
+            self.kv_mode[1].setText("经典手动勾选")
+            active_cnt = sum(1 for sid in ALL_STRATEGIES_V2 if sid in self._settings.enabled_strategies)
+        self.kv_active[1].setText(f"{active_cnt} / {len(ALL_STRATEGIES_V2)}")
+        self._apply_filters()
 
-    def request_upgrade(self):
-        self.submit_request("USER_REQUESTED_ITERATION_REVIEW", "ITERATION_REVIEW")
+    def _apply_filters(self) -> None:
+        fam = self.cb_family.currentData()
+        st_filter = self.cb_status.currentData()
+        kw = self.ed_search.text().strip().lower()
 
-    def submit_request(self, reason, category):
-        try:
-            request = self.collector.request_review(reason, category=category)
-            owner = "DeepSeek" if category == "ENGINEERING_HELP" else "Codex"
-            self.request_receipt.setText(
-                f"请求已登记，编号 {request['id']}。等待{owner}检查；"
-                "重复点击同一待处理事项不会产生多个请求。可复制待处理请求发到当前聊天以便立即处理。"
-            )
-        except (OSError, ValueError, sqlite3.Error):
-            self.request_receipt.setText(
-                "本次请求未能登记，请复制问题发到当前聊天；不能视为已提交。"
-            )
-        self.refresh_collection()
+        filtered: list[tuple[StrategyV2, bool, str]] = []
+        for strat in ALL_STRATEGIES_V2.values():
+            m = strat.meta
+            is_active, status_txt = self._strategy_status(strat, self._settings)
+            if fam != "ALL" and m.family != fam:
+                continue
+            if st_filter == "ACTIVE" and not is_active:
+                continue
+            if st_filter == "STANDBY" and is_active:
+                continue
+            regimes_cn = " / ".join(REGIME_LABELS.get(r, r) for r in m.preferred_regimes)
+            if kw:
+                haystack = f"{m.strategy_id} {m.catalog_ref} {m.name} {m.family} {regimes_cn} {m.description}".lower()
+                if kw not in haystack:
+                    continue
+            filtered.append((strat, is_active, status_txt))
 
-    def show_integrated(self):
-        try:
-            load_baseline()
-            self.details.setPlainText(
-                (ROOT / "docs/research/S1/IntegrationStatus.md").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError, KeyError):
-            self.details.setPlainText("整合清单核验失败，请勿据此判断已部署或准入。")
+        self._visible_strategies = [item[0] for item in filtered]
+        self.lbl_count.setText(f"显示 {len(filtered)} / {len(ALL_STRATEGIES_V2)} 个实装策略")
 
-    def save_threshold(self):
-        self.collector.update(threshold=self.threshold.value())
-        self.refresh_collection()
+        self.table.setRowCount(len(filtered))
+        for r, (strat, is_active, status_txt) in enumerate(filtered):
+            m = strat.meta
+            regimes_cn = " / ".join(REGIME_LABELS.get(rg, rg) for rg in m.preferred_regimes)
+            mod_name = type(strat).__module__
+            vals = [
+                m.strategy_id,
+                m.name,
+                m.family,
+                regimes_cn,
+                f"{m.timeframe} / {m.min_bars} 根",
+                mod_name,
+                status_txt,
+            ]
+            for c, txt in enumerate(vals):
+                item = QTableWidgetItem(txt)
+                if c == 6:
+                    item.setForeground(QColor("#3bd198" if is_active else "#d4a94e"))
+                self.table.setItem(r, c, item)
 
-    def copy_requests(self):
-        requests = self.collector.status()["pending_requests"]
-        text = (
-            "请按 AGENTS.md 检查量策 S1 收集队列，处理待复盘和工程问题；"
-            "核验原证据，禁止按数量直接晋级。队列目录：" + str(self.collector.folder)
-        )
-        if requests:
-            text += "\n请求编号：" + ", ".join(r["id"] for r in requests)
-        QApplication.clipboard().setText(text)
+        if filtered:
+            self.table.selectRow(0)
+            self._show_details(0)
+        else:
+            self.details.setPlainText("当前筛选条件下没有匹配的策略。")
 
-    def refresh_collection(self):
-        state = self.collector.status()
-        fresh = 0 <= time.time_ns() // 1_000_000 - state["heartbeat_ms"] < 90_000
-        running = state["enabled"] and fresh
-        self.collection_label.setText(
-            ("收集中" if running else "等待收集服务" if state["enabled"] else "未开始/已暂停")
-            + f"；资料共 {state['total_records']} 条；"
-            + f"新增可复盘 {state['since_last_review']} / {state['threshold']} 条；"
-            + f"待处理请求 {len(state['pending_requests'])} 条。"
-            + "旧资料作为背景，不重复计数；普通空仓扫描不凑数量。达到门槛后请求复盘，不自动改模型。"
+    def _on_row_selected(self, row: int, _col: int, _prev_row: int, _prev_col: int) -> None:
+        self._show_details(row)
+
+    def _show_details(self, row: int) -> None:
+        if not (0 <= row < len(self._visible_strategies)):
+            return
+        strat = self._visible_strategies[row]
+        m = strat.meta
+        is_active, status_txt = self._strategy_status(strat, self._settings)
+        regimes_cn = "、".join(f"{REGIME_LABELS.get(rg, rg)} ({rg})" for rg in m.preferred_regimes)
+        cls = type(strat)
+        self.details.setPlainText(
+            f"策略编号：{m.strategy_id}（原目录参考：{m.catalog_ref}）\n"
+            f"策略名称：{m.name}\n"
+            f"所属类别：{m.family}\n"
+            f"适用行情：{regimes_cn}\n"
+            f"运行周期：{m.timeframe}  |  最少所需K线：{m.min_bars} 根\n"
+            f"实现位置：{cls.__module__}.{cls.__name__}\n"
+            f"当前状态：{status_txt}\n"
+            f"策略说明：{m.description or '已接入 v2 统一策略引擎，可在自动交易与智能择策中实时评估。'}\n"
             + (
-                "已有联系配置；工程排查由DeepSeek在启动协作时处理，以下方数据库状态为准。"
-                if (self.collector.folder / "CodexConnection.json").is_file()
-                else "自动联系尚未配置，可复制请求发到当前聊天。"
+                "提示：在「自动交易」页启用「智能择策」时，系统会自动对每个币种滚动实证打分并择优选用本策略。"
+                if m.strategy_id in self._fast_ids
+                else "提示：本策略需要较长历史窗口或 15m 周期，可在「自动交易」页切到「经典手动勾选」启用。"
             )
         )
-        rows = self.collector.request_rows()
-        groups = request_groups(rows)
-        self.request_table.clearSpans()
-        self.request_table.setRowCount(sum(len(group["rows"]) + 1 for group in groups))
-        labels = {"PENDING": "待Codex处理", "REVIEWED": "已处理（不代表已升级）"}
-        index = 0
-        for group in groups:
-            header = QTableWidgetItem(
-                f"{group['label']} · 待处理 {group['pending']} 条 / 共 {len(group['rows'])} 条"
-            )
-            header.setFlags(Qt.ItemFlag.NoItemFlags)
-            header.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            font = header.font()
-            font.setBold(True)
-            header.setFont(font)
-            self.request_table.setItem(index, 0, header)
-            self.request_table.setSpan(index, 0, 1, 5)
-            index += 1
-            for row in group["rows"]:
-                reason = row.get("reason", "")
-                problem = (
-                    "用户提交的量策升级复盘"
-                    if reason == "USER_REQUESTED_ITERATION_REVIEW"
-                    else "用户提交的问题排查"
-                    if reason == "USER_REQUESTED_ENGINEERING_REVIEW"
-                    else "新增证据达到复盘门槛"
-                    if reason == "NEW_EVIDENCE_THRESHOLD_REACHED"
-                    else "收集服务心跳异常"
-                    if reason.startswith("COLLECTOR_HEARTBEAT_STALE:")
-                    else "模拟服务心跳异常"
-                    if reason.startswith("PAPER_HEARTBEAT_STALE:")
-                    else "其他工程或研究请求"
-                )
-                values = (
-                    datetime.fromtimestamp(row["requested_at_ms"] / 1000, UTC).strftime(
-                        "%m-%d %H:%M:%S"
-                    ),
-                    REQUEST_GROUP_LABELS[request_group_key(row)],
-                    problem,
-                    labels.get(row["state"], "状态待核验"),
-                    row["id"][:12],
-                )
-                for column, value in enumerate(values):
-                    item = QTableWidgetItem(value)
-                    if column == 4:
-                        item.setToolTip(row["id"])
-                    self.request_table.setItem(index, column, item)
-                index += 1
-
-    def reload(self):
-        try:
-            baseline, rows = load_baseline(), strategy_rows()
-            self.summary.setText(
-                f"量策 {baseline['baseline_id']} · 工程版 {baseline['version']} · 研究体系第"
-                f"{baseline['research_generation']}代。知识卡片90张（加密80/未来股票10）；"
-                f"已实现插件{len(baseline['research_plugins'])}个，其中专用实验候选"
-                f"{sum(bool(p.get('experimental')) for p in baseline['research_plugins'])}个。"
-                "具体资格和关联方法见“查看已整合清单”；有代码不代表已通过收益验证。"
-            )
-            self.table.setRowCount(len(rows))
-            self._strategy_rows = rows
-            for i, row in enumerate(rows):
-                for j, key in enumerate(
-                    ("id", "name", "family", "role", "scope_label", "version", "state")
-                ):
-                    item = QTableWidgetItem(row[key])
-                    item.setToolTip(row["details"])
-                    self.table.setItem(i, j, item)
-        except (OSError, ValueError, KeyError):
-            self._strategy_rows = []
-            self.details.clear()
-            self.table.setRowCount(0)
-            self.summary.setText(
-                "S1 资料核验未通过，不能据此宣称模型已升级。请检查版本及文件变化。"
-            )
-
-    def show_strategy_details(self, row, column):
-        if 0 <= row < len(self._strategy_rows):
-            self.details.setPlainText(self._strategy_rows[row]["details"])

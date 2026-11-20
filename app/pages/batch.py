@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,12 +37,6 @@ from PySide6.QtWidgets import (
 from app.info import explained
 from app.pages.validation import STEP_ICONS, _card, _muted
 from app.validation import batch, runner
-from research.baseline import load_baseline
-
-NOTICE = (
-    "批量结果只用于研究和找问题，不是策略准入证据（AGENTS.md 第 6 节）。"
-    "R 是模型口径（资金费未定价）；同一个币的多个窗口不是独立样本，有效样本按币数计。"
-)
 
 
 class BatchPage(QWidget):
@@ -53,18 +48,13 @@ class BatchPage(QWidget):
         self._batch_dir: Path | None = None
         self._proc: QProcess | None = None
 
-        title = QLabel("历史回溯")
+        title = QLabel("历史回测")
         title.setObjectName("PageTitle")
         desc = QLabel(
-            "系统自己在历史上随机挑币和时间点（只从当时成交额前 50 的币里挑），用策略判断做多、"
-            "做空还是不交易，再用之后真实发生的行情检验结果。右边清单里每一行就是一次检验。"
-            "你不需要下单，也不需要设置交易；想再跑一批时才用左边。"
+            "从历史成交额前 50 币池中随机抽样时间点，用已实装策略生成多空信号并回放真实行情检验表现。"
         )
         desc.setObjectName("PageDesc")
         desc.setWordWrap(True)
-        notice = QLabel(NOTICE)
-        notice.setObjectName("Notice")
-        notice.setWordWrap(True)
 
         body = QSplitter(Qt.Orientation.Horizontal)
         body.setHandleWidth(8)
@@ -72,20 +62,20 @@ class BatchPage(QWidget):
         form_card = self._build_form()
         self.form_scroll = QScrollArea()
         self.form_scroll.setWidgetResizable(True)
-        self.form_scroll.setMinimumWidth(280)
+        self.form_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.form_scroll.setMinimumWidth(445)
         self.form_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.form_scroll.setWidget(form_card)
         body.addWidget(self.form_scroll)
         body.addWidget(self._build_results())
-        body.setSizes([450, 900])
+        body.setSizes([450, 650])
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(48, 32, 48, 32)
+        layout.setContentsMargins(24, 18, 24, 18)
         layout.setSpacing(8)
         layout.addWidget(title)
         layout.addWidget(desc)
-        layout.addWidget(notice)
-        layout.addSpacing(8)
+        layout.addSpacing(4)
         layout.addWidget(body, 1)
         self.reload_batches()
 
@@ -93,17 +83,17 @@ class BatchPage(QWidget):
 
     def _build_form(self) -> QFrame:
         card, layout = _card("再跑一批（可选）")
-        card.setMinimumWidth(420)
-        layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        card.setMinimumWidth(0)
 
         pool = batch.default_pool()
         self.pool = QLineEdit(str(pool) if pool else "")
+        self.pool.setMinimumWidth(100)
         self.pool.setToolTip(self.pool.text())
         self.pool.textChanged.connect(self.pool.setToolTip)
         self.pool.setCursorPosition(0)
         browse = QPushButton("选择")
         browse.setObjectName("SecondaryButton")
-        browse.setMinimumWidth(72)
+        browse.setMinimumWidth(68)
         browse.clicked.connect(self._browse_pool)
         pool_row = QHBoxLayout()
         pool_row.addWidget(self.pool, 1)
@@ -122,18 +112,23 @@ class BatchPage(QWidget):
         self.windows.setValue(3)
         self.mode_boxes = {}
         modes_row = QHBoxLayout()
+        modes_row.setSpacing(8)
         for key, name in batch.MODES.items():
             box = QCheckBox(name)
             box.setChecked(True)
             self.mode_boxes[key] = box
             modes_row.addWidget(box)
+        modes_row.addStretch(1)
         self.strategy_boxes = {}
-        strategies_row = QHBoxLayout()
-        for key, name in batch.STRATEGIES.items():
+        strategies_grid = QGridLayout()
+        strategies_grid.setContentsMargins(0, 0, 0, 0)
+        strategies_grid.setHorizontalSpacing(10)
+        strategies_grid.setVerticalSpacing(4)
+        for idx, (key, name) in enumerate(batch.STRATEGIES.items()):
             box = QCheckBox(name)
             box.setChecked(True)
             self.strategy_boxes[key] = box
-            strategies_row.addWidget(box)
+            strategies_grid.addWidget(box, idx // 2, idx % 2)
         self.scan_hours = QSpinBox()
         self.scan_hours.setRange(1, 168)
         self.scan_hours.setValue(24)
@@ -176,14 +171,7 @@ class BatchPage(QWidget):
 
         form = QFormLayout()
         form.setSpacing(8)
-        try:
-            baseline = load_baseline()
-            model_text = f"量策 {baseline['baseline_id']} · {baseline['version']}（研究基线）"
-        except (OSError, ValueError, KeyError):
-            model_text = "研究基线尚未通过文件核验"
-        self.baseline_label = QLabel(model_text)
-        self.baseline_label.setWordWrap(True)
-        form.addRow("当前研究版本", self.baseline_label)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.addRow(QLabel("候选池（悬停查看完整路径）"))
         form.addRow(pool_row)
         form.addRow("起始月份", self.first_month)
@@ -206,7 +194,8 @@ class BatchPage(QWidget):
         )
         form.addRow("每币窗口数", self.windows)
         form.addRow("模式", modes_row)
-        form.addRow("研究策略", strategies_row)
+        form.addRow(QLabel("研究策略"))
+        form.addRow(strategies_grid)
         form.addRow("盯盘时长", self.scan_hours)
         form.addRow("每笔风险（占权益）", self.risk_pct)
         form.addRow("杠杆上限（逐仓）", self.leverage)
@@ -232,7 +221,9 @@ class BatchPage(QWidget):
             "即时 = T 那一根判断；条件 = T 时定好触发价再等；"
             "盯盘 = 从 T 开始逐根等第一个信号。时间点和币都由种子决定。"
         )
-        layout.addWidget(_muted(modes_help))
+        modes_help_label = _muted(modes_help)
+        modes_help_label.setWordWrap(True)
+        layout.addWidget(modes_help_label)
 
         self.start_button = QPushButton("开始批量回测")
         self.start_button.setObjectName("PrimaryButton")
@@ -247,12 +238,14 @@ class BatchPage(QWidget):
         layout.addLayout(buttons)
 
         self.form_error = _muted()
+        self.form_error.setWordWrap(True)
         layout.addWidget(self.form_error)
         self.step_labels: dict[str, QLabel] = {}
         for key, name in (("candidates", "生成候选窗口（按时点币池）"),
                           ("sample", "随机抽样并冻结批次"), ("run", "批量回放"),
                           ("feedback","汇总失败并登记下一轮待办")):  # fmt: skip
             label = _muted(f"{STEP_ICONS['wait']}  {name}")
+            label.setWordWrap(True)
             self.step_labels[key] = label
             layout.addWidget(label)
         self.progress = QProgressBar()

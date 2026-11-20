@@ -11,6 +11,7 @@ def test_small_window_keeps_controls_readable_and_log_can_expand(qapp, tmp_path)
     for control in (page.seed, page.risk_pct, page.count, page.first_month):
         assert control.height() >= control.fontMetrics().height() + 16
     assert page.form_scroll.verticalScrollBar().maximum() > 0
+    assert page.form_scroll.horizontalScrollBar().maximum() == 0
     page.pool.setText("D:/long/path/to/research-pool.csv")
     assert page.pool.toolTip() == page.pool.text()
     page.log.setPlainText("old log")

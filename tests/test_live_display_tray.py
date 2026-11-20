@@ -2,7 +2,7 @@ import time
 
 import pytest
 from PySide6.QtGui import QCloseEvent
-from PySide6.QtWidgets import QMainWindow, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QMainWindow, QSystemTrayIcon
 
 from app.financial import NEGATIVE, NEUTRAL, POSITIVE, color, signed
 from app.main_window import MainWindow
@@ -153,7 +153,7 @@ def test_close_to_tray_restore_and_missing_tray_fallback(qapp, monkeypatch):
 def test_cancel_tray_exit_keeps_ui_and_background_untouched(qapp, monkeypatch):
     window = QMainWindow()
     tray = WindowTray(window)
-    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No)
+    monkeypatch.setattr(tray, "prompt_exit", lambda: "cancel")
     tray.request_exit()
     assert not tray.exiting
 

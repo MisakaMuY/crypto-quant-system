@@ -23,6 +23,7 @@ TIMEFRAME_TO_BAR = {
     "1m": ("1m", 60_000),
     "5m": ("5m", 300_000),
     "15m": ("15m", 900_000),
+    "30m": ("30m", 1_800_000),
     "1h": ("1H", 3_600_000),
     "4h": ("4H", 14_400_000),
     "1d": ("1D", 86_400_000),
@@ -367,6 +368,48 @@ class OkxClient:
         ordered = [by_start[k] for k in sorted(by_start.keys())]
         return tuple(ordered[-limit:])
 
+    def fetch_live_bars(self, inst_id: str, timeframe: str = "5m", limit: int = 200) -> tuple[Bar, ...]:
+        """Fetch OHLCV bars including the current live unconfirmed forming candle for charting."""
+        bar_str, step_ms = TIMEFRAME_TO_BAR[timeframe]
+        by_start: dict[int, Bar] = {}
+        after: str | None = None
+        remaining_pages = max(1, (limit // 100) + 3)
+
+        for page in range(remaining_pages):
+            params: dict[str, str] = {"instId": inst_id, "bar": bar_str, "limit": "300"}
+            if after is not None:
+                params["after"] = after
+            endpoint = self.client.publicGetMarketCandles if page == 0 else self.client.publicGetMarketHistoryCandles
+            rows = self._retry_read(endpoint, params).get("data", [])
+            if not rows:
+                break
+            oldest_ts: int | None = None
+            for row in rows:
+                ts = int(row[0])
+                oldest_ts = ts if oldest_ts is None else min(oldest_ts, ts)
+                confirm = str(row[8]) if len(row) > 8 else "1"
+                end_ms = ts + step_ms
+                vol = Decimal(str(row[6] if len(row) > 6 and row[6] else row[5]))
+                try:
+                    by_start[ts] = Bar(
+                        start_ms=ts,
+                        end_ms=end_ms,
+                        open=Decimal(str(row[1])),
+                        high=Decimal(str(row[2])),
+                        low=Decimal(str(row[3])),
+                        close=Decimal(str(row[4])),
+                        volume=vol,
+                        available_at_ms=end_ms if confirm == "1" else None,
+                    )
+                except ValueError:
+                    continue
+            if len(by_start) >= limit or oldest_ts is None:
+                break
+            after = str(oldest_ts)
+
+        ordered = [by_start[k] for k in sorted(by_start.keys())]
+        return tuple(ordered[-limit:])
+
     # ---------- Positions, Orders, Fills ----------
 
     def fetch_balance(self) -> tuple[Decimal, Decimal]:
@@ -387,6 +430,18 @@ class OkxClient:
                 continue
             raw_pos_side = str(r.get("posSide") or "net")
             side = "LONG" if (raw_pos_side == "long" or (raw_pos_side == "net" and pos > 0)) else "SHORT"
+            avg_px = Decimal(str(r.get("avgPx") or "0"))
+            mark_px = Decimal(str(r.get("markPx") or "0"))
+            spec = self._specs.get(r["instId"])
+            if spec is not None:
+                ct_val_mult = spec.ct_val * spec.ct_mult
+            else:
+                notional = Decimal(str(r.get("notionalUsd") or "0"))
+                ct_val_mult = (
+                    notional / (abs(pos) * mark_px)
+                    if (notional > 0 and mark_px > 0 and abs(pos) > 0)
+                    else Decimal("0")
+                )
             active.append(
                 {
                     "instId": r["instId"],
@@ -394,13 +449,14 @@ class OkxClient:
                     "posSide": raw_pos_side,
                     "mgnMode": r.get("mgnMode", "isolated"),
                     "qty": abs(pos),
-                    "avgPx": Decimal(str(r.get("avgPx") or "0")),
-                    "markPx": Decimal(str(r.get("markPx") or "0")),
+                    "avgPx": avg_px,
+                    "markPx": mark_px,
                     "liqPx": Decimal(str(r.get("liqPx") or "0")) if r.get("liqPx") else Decimal("0"),
                     "upl": Decimal(str(r.get("upl") or "0")),
                     "uplRatio": Decimal(str(r.get("uplRatio") or "0")),
                     "lever": str(r.get("lever") or ""),
                     "margin": Decimal(str(r.get("margin") or r.get("imr") or "0")),
+                    "ctValMult": ct_val_mult,
                     "cTime": int(r.get("cTime") or 0),
                 }
             )

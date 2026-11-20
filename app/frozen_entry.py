@@ -115,7 +115,7 @@ def main(argv=None):
         window = MainWindow(start_page="auto_trader", lazy_pages=False)
         report = {
             "ok": True,
-            "version": "2.0.1",
+            "version": "2.0.5",
             "frozen": bool(getattr(sys, "frozen", False)),
             "pages": window.stack.count(),
             "strategies_v2_count": len(ALL_STRATEGIES_V2),
