@@ -1,1 +1,0 @@
-{"execution_venue":"OKX","fee_source_uri":"assumption://SimulationConfig/taker_fee","fee_venue":"UNVERIFIED","funding_interval_ms":null,"funding_mode":"EXPLICIT_EVENTS","funding_source_uri":"assumption://caller-provided-NOT-VERIFIED-events-and-marks","funding_venue":"OKX","market_data_venue":"BINANCE_USDM","profile_id":"external-events-template-NOT-VERIFIED"}
