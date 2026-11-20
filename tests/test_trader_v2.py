@@ -93,6 +93,41 @@ def test_risk_sizing_risk_pct_and_fixed_usdt() -> None:
     assert r2.order.qty == Decimal("0.50")
 
 
+def test_auto_leverage_scaling_for_wide_stop() -> None:
+    spec = _sample_spec()
+    # 8% wide stop at 100x would exceed isolated liquidation (0.9%) -> auto steps down to 10x
+    plan = _sample_plan("LONG", "60000", "55200")
+    s_auto = TraderSettings(leverage=100, check_sl_before_liq=True, auto_adjust_leverage=True)
+    r_auto = size_and_check(
+        plan=plan,
+        spec=spec,
+        settings=s_auto,
+        equity_usdt=Decimal("5000"),
+        avail_usdt=Decimal("5000"),
+        mark_price=Decimal("60000"),
+        open_position_count=0,
+        symbol_has_position=False,
+    )
+    assert r_auto.allowed and r_auto.order is not None
+    assert r_auto.order.leverage == 10
+    assert r_auto.order.leverage_adjusted_from == 100
+
+    # When auto_adjust_leverage=False, still blocks cleanly
+    s_strict = TraderSettings(leverage=100, check_sl_before_liq=True, auto_adjust_leverage=False)
+    r_strict = size_and_check(
+        plan=plan,
+        spec=spec,
+        settings=s_strict,
+        equity_usdt=Decimal("5000"),
+        avail_usdt=Decimal("5000"),
+        mark_price=Decimal("60000"),
+        open_position_count=0,
+        symbol_has_position=False,
+    )
+    assert not r_strict.allowed
+    assert "STOP_BEYOND_APPROX_LIQ" in r_strict.reason
+
+
 def test_optional_circuit_toggles() -> None:
     spec = _sample_spec()
     plan = _sample_plan()

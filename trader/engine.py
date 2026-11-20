@@ -84,6 +84,7 @@ class AutoTradingEngine:
         self._bars_15m_cache: dict[str, tuple[Bar, ...]] = {}
         self._last_eval_bar_ms: dict[str, int] = {}
         self._adaptive_cache: dict[str, tuple[int, CoinSelectionReport]] = {}
+        self._last_adjustment_note: dict[str, str] = {}
         self._rescan_dirty_symbols: set[str] = set()
         self._pending_conditionals: dict[str, FrozenPlan] = {}
         self._latest_scans: dict[str, dict[str, Any]] = {}
@@ -420,6 +421,14 @@ class AutoTradingEngine:
             return plan
         return None
 
+    def force_rescan_all(self) -> None:
+        """Invalidate per-coin strategy caches so the next cycle dynamically re-selects all coins."""
+        with self._lock:
+            self._adaptive_cache.clear()
+            self._last_eval_bar_ms.clear()
+            self._rescan_dirty_symbols.update(self._universe)
+        self._emit_log("已请求立即全币池动态重扫与策略重选。")
+
     def _run_dynamic_adaptive_eval(
         self, inst_id: str, ctx: MarketContext, now_ms: int
     ) -> CoinSelectionReport:
@@ -432,7 +441,7 @@ class AutoTradingEngine:
             trigger_reason = "首次画像"
         elif inst_id in self._rescan_dirty_symbols:
             self._rescan_dirty_symbols.discard(inst_id)
-            trigger_reason = "平仓后立即重评"
+            trigger_reason = "平仓/手动触发重评"
         elif now_ms - cached[0] >= rescan_interval_ms:
             trigger_reason = f"定时动态重扫({self.settings.adaptive_rescan_min}m)"
         else:
@@ -450,25 +459,47 @@ class AutoTradingEngine:
             old_ids = [r.catalog_ref for r in cached[1].selected_strategies] if cached else []
             new_ids = [r.catalog_ref for r in report.selected_strategies]
             self._adaptive_cache[inst_id] = (now_ms, report)
+
+            added = [x for x in new_ids if x not in old_ids]
+            removed = [x for x in old_ids if x not in new_ids]
+            if cached is None:
+                adj = f"首次动态选{len(new_ids)}策" if new_ids else "首次评估·暂观望(0策)"
+            elif added or removed:
+                parts = []
+                if added:
+                    parts.append("+" + ",".join(added))
+                if removed:
+                    parts.append("-" + ",".join(removed))
+                adj = f"🔄 已自动调整 ({' / '.join(parts)}) · {trigger_reason}"
+            else:
+                adj = f"✓ 重评保持{len(new_ids)}策 · {trigger_reason}"
+            self._last_adjustment_note[inst_id] = adj
+
             if old_ids != new_ids or cached is None:
                 chosen = ", ".join(new_ids) if new_ids else "暂观望(0个)"
                 self._emit_log(
-                    f"[动态择策] {inst_id} 触发重选({trigger_reason}) | 状态={report.profile.primary_regime} "
-                    f"| 动态选中 {len(new_ids)} 个: {chosen}"
+                    f"[动态择策] {inst_id} {adj} | 状态={report.profile.primary_regime} | 当前策略({len(new_ids)}): {chosen}"
                 )
             return report
 
+        prev_adj = self._last_adjustment_note.get(inst_id, "")
+        if prev_adj.startswith("🔄"):
+            self._last_adjustment_note[inst_id] = f"沿用{len(cached[1].selected_strategies)}策（上次已调）"
+        elif not prev_adj:
+            self._last_adjustment_note[inst_id] = f"沿用{len(cached[1].selected_strategies)}策"
         return evaluate_selected_only(ctx, cached[1])
 
     def _record_adaptive_scan(self, report: CoinSelectionReport) -> None:
         p = report.profile
-        top_label = ", ".join(r.catalog_ref for r in report.selected_strategies)
+        top_label = ", ".join(r.catalog_ref for r in report.selected_strategies) or "暂观望(0策)"
         chan_tag = f" | 缠:{p.chan.bs_point}" if p.chan.bs_point != "NONE" else ""
+        adj_note = self._last_adjustment_note.get(p.inst_id, f"动态{len(report.selected_strategies)}策")
         row = {
             "inst_id": p.inst_id,
             "regime": f"{p.primary_regime} (ER={p.kaufman_er:.2f}, VR={p.variance_ratio:.2f}{chan_tag})",
             "decision": report.consensus_side,
             "strategy_id": top_label,
+            "adjustment": adj_note,
             "reason": report.consensus_reason,
             "per_strategy": {
                 r.strategy_id: (r.live_signal.side, f"score={r.composite_score:.0f}")
@@ -561,9 +592,14 @@ class AutoTradingEngine:
 
         order = risk.order
         pos_side = client.resolve_pos_side(order.side, self.settings.pos_mode)
+        if order.leverage_adjusted_from is not None:
+            self._emit_log(
+                f"[动态安全杠杆] {inst_id} 止损较宽，自动降杠杆 {order.leverage_adjusted_from}x→{order.leverage}x "
+                f"确保止损先于强平"
+            )
         client.set_leverage(
             inst_id,
-            self.settings.leverage,
+            order.leverage,
             margin_mode=self.settings.margin_mode,
             pos_side=pos_side,
         )
@@ -601,7 +637,7 @@ class AutoTradingEngine:
             side=order.side,
             pos_side=pos_side,
             margin_mode=self.settings.margin_mode,
-            leverage=self.settings.leverage,
+            leverage=order.leverage,
             strategy_id=plan.strategy_id,
             status=status,
             entry_ord_id=placed["ordId"],
@@ -696,6 +732,18 @@ class AutoTradingEngine:
             bars_5m = self._bars_5m_cache.get(trade.inst_id, ())
             if bars_5m and should_signal_exit(signal_exit=trade.signal_exit, side=trade.side, bars_5m=bars_5m):
                 exit_reason = f"EXIT_SIGNAL ({trade.signal_exit})"
+
+        # Dynamic adaptive flip exit: if coin's dynamically selected strategies strongly reverse direction
+        if exit_reason is None and self.settings.enable_signal_exit and self.settings.selection_mode == "adaptive":
+            cached_entry = self._adaptive_cache.get(trade.inst_id)
+            if cached_entry is not None:
+                rep = cached_entry[1]
+                if (
+                    rep.consensus_side in {"LONG", "SHORT"}
+                    and rep.consensus_side != trade.side
+                    and rep.consensus_score >= 0.70
+                ):
+                    exit_reason = f"EXIT_ADAPTIVE_FLIP ({rep.consensus_side}, score={rep.consensus_score:.2f})"
 
         if exit_reason:
             # Avoid duplicate close orders if a close order is already resting (e.g. demo price limit)

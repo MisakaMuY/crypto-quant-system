@@ -45,6 +45,8 @@ class SizedOrder:
     notional_usdt: Decimal
     margin_usdt: Decimal
     estimated_risk_usdt: Decimal
+    leverage: int = 3
+    leverage_adjusted_from: int | None = None
 
 
 @dataclass(frozen=True)
@@ -123,7 +125,9 @@ def size_and_check(
             f"PRICE_PAST_STOP (entry={entry_price}, stop={stop_price}, side={plan.decision})",
         )
 
-    lev = Decimal(str(settings.leverage))
+    effective_lev = int(settings.leverage)
+    leverage_adjusted_from: int | None = None
+    lev = Decimal(str(effective_lev))
 
     # Optional sanity check: isolated stop must trigger before approximate liquidation
     if settings.check_sl_before_liq and settings.attach_sl and stop_price is not None:
@@ -131,10 +135,17 @@ def size_and_check(
         max_stop_frac = Decimal("0.9") / lev
         stop_frac = abs(entry_price - stop_price) / entry_price
         if stop_frac >= max_stop_frac:
-            return RiskResult(
-                False,
-                f"STOP_BEYOND_APPROX_LIQ (stop={stop_frac * 100:.2f}%, lev={settings.leverage}x)",
-            )
+            if settings.auto_adjust_leverage and stop_frac < Decimal("0.85"):
+                safe_lev = max(1, min(effective_lev, int(Decimal("0.85") / stop_frac)))
+                if safe_lev < effective_lev:
+                    leverage_adjusted_from = effective_lev
+                    effective_lev = safe_lev
+                    lev = Decimal(str(effective_lev))
+            if stop_frac >= Decimal("0.9") / lev:
+                return RiskResult(
+                    False,
+                    f"STOP_BEYOND_APPROX_LIQ (stop={stop_frac * 100:.2f}%, lev={effective_lev}x)",
+                )
 
     notional_per_contract = entry_price * spec.unit_size
     if notional_per_contract <= 0:
@@ -179,9 +190,14 @@ def size_and_check(
     )
     final_sl = stop_price if settings.attach_sl else None
 
+    reason_msg = (
+        f"OK (动态降杠杆 {leverage_adjusted_from}x→{effective_lev}x 适配止损)"
+        if leverage_adjusted_from is not None
+        else "OK"
+    )
     return RiskResult(
         True,
-        "OK",
+        reason_msg,
         SizedOrder(
             inst_id=spec.inst_id,
             side=plan.decision,
@@ -192,5 +208,7 @@ def size_and_check(
             notional_usdt=notional,
             margin_usdt=margin,
             estimated_risk_usdt=est_risk,
+            leverage=effective_lev,
+            leverage_adjusted_from=leverage_adjusted_from,
         ),
     )

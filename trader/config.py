@@ -82,6 +82,7 @@ class TraderSettings:
     max_positions: int = 3
     one_position_per_symbol: bool = True
     check_sl_before_liq: bool = True
+    auto_adjust_leverage: bool = True  # auto step-down leverage when stop distance exceeds liquidation at max lev
     daily_loss_stop_enabled: bool = False
     daily_loss_limit_pct: float = 3.0
     consec_loss_stop_enabled: bool = False

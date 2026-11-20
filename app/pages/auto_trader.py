@@ -313,6 +313,7 @@ class AutoTraderPage(QWidget):
         self.chk_sl = QCheckBox("开仓自动挂交易所端止损 (Mark Price)")
         self.chk_tp = QCheckBox("开仓自动挂交易所端止盈 (按策略 target_r)")
         self.chk_sl_liq = QCheckBox("止损必须在强平价之前")
+        self.chk_auto_lev = QCheckBox("止损较宽时自动降杠杆适配（避免强平拒单）")
         self.chk_hold = QCheckBox("达到策略最长持仓时间自动平仓")
         self.chk_stag = QCheckBox("持仓停滞未走出空间自动平仓")
         self.chk_sig_exit = QCheckBox("策略出现反向/离场信号自动平仓")
@@ -321,6 +322,7 @@ class AutoTraderPage(QWidget):
             self.chk_sl,
             self.chk_tp,
             self.chk_sl_liq,
+            self.chk_auto_lev,
             self.chk_hold,
             self.chk_stag,
             self.chk_sig_exit,
@@ -442,9 +444,25 @@ class AutoTraderPage(QWidget):
         lo.addWidget(self.tbl_algos)
         tabs.addTab(w_orders, "委托与止盈止损 (0)")
 
-        # Tab 3: Live Strategy Scan
-        self.tbl_scans = self._make_table(["合约", "行情状态", "结论", "入选策略", "说明/原因", "更新时间"])
-        tabs.addTab(self.tbl_scans, "实时策略扫描")
+        # Tab 3: Live Strategy Scan (with dynamic auto-adjustment status & manual rescan trigger)
+        w_scan = QWidget()
+        ls = QVBoxLayout(w_scan)
+        bar_s = QHBoxLayout()
+        self.lbl_scan_summary = QLabel(
+            "扫描发现行情/回测/费率变化时会自动修改各币入选策略（每30分钟定时重扫 + 异动即时重选）"
+        )
+        self.lbl_scan_summary.setWordWrap(True)
+        bar_s.addWidget(self.lbl_scan_summary, 1)
+        self.btn_rescan = QPushButton("🔄 立即动态重扫全币池")
+        self.btn_rescan.setToolTip("立即对所有监控币种重跑29策略滚动实证并自动更新各币入选策略")
+        self.btn_rescan.clicked.connect(self._force_rescan_clicked)
+        bar_s.addWidget(self.btn_rescan)
+        ls.addLayout(bar_s)
+        self.tbl_scans = self._make_table(
+            ["合约", "行情状态", "结论", "当前入选策略", "动态调整状态", "说明/原因", "更新时间"]
+        )
+        ls.addWidget(self.tbl_scans)
+        tabs.addTab(w_scan, "实时策略扫描")
 
         # Tab 4: Closed Trades History
         w_hist = QWidget()
@@ -516,6 +534,7 @@ class AutoTraderPage(QWidget):
             self.chk_sl,
             self.chk_tp,
             self.chk_sl_liq,
+            self.chk_auto_lev,
             self.chk_hold,
             self.chk_stag,
             self.chk_sig_exit,
@@ -566,6 +585,7 @@ class AutoTraderPage(QWidget):
             self.chk_sl.setChecked(s.attach_sl)
             self.chk_tp.setChecked(s.attach_tp)
             self.chk_sl_liq.setChecked(s.check_sl_before_liq)
+            self.chk_auto_lev.setChecked(s.auto_adjust_leverage)
             self.chk_hold.setChecked(s.enable_hold_timeout)
             self.chk_stag.setChecked(s.enable_stagnation_exit)
             self.chk_sig_exit.setChecked(s.enable_signal_exit)
@@ -603,6 +623,7 @@ class AutoTraderPage(QWidget):
             attach_sl=self.chk_sl.isChecked(),
             attach_tp=self.chk_tp.isChecked(),
             check_sl_before_liq=self.chk_sl_liq.isChecked(),
+            auto_adjust_leverage=self.chk_auto_lev.isChecked(),
             enable_hold_timeout=self.chk_hold.isChecked(),
             enable_stagnation_exit=self.chk_stag.isChecked(),
             enable_signal_exit=self.chk_sig_exit.isChecked(),
@@ -746,6 +767,13 @@ class AutoTraderPage(QWidget):
             )[1],
         )
 
+    def _force_rescan_clicked(self) -> None:
+        self.engine.force_rescan_all()
+        if not self.engine.running:
+            self.btn_rescan.setEnabled(False)
+            self._append_log("自动交易未启动，正在执行一次手动全币池动态重扫与策略调整…")
+            self._run_bg("rescan", self.engine.run_one_cycle)
+
     # ---------- Signal Handlers ----------
 
     def _on_action_done(self, tag: str, result: object) -> None:
@@ -754,6 +782,7 @@ class AutoTraderPage(QWidget):
         elif tag == "stop":
             self._stopping = False
         self.btn_refresh.setEnabled(True)
+        self.btn_rescan.setEnabled(True)
         self._sync_running_buttons()
         if isinstance(result, EngineSnapshot):
             self._apply_snapshot(result)
@@ -766,6 +795,7 @@ class AutoTraderPage(QWidget):
         elif tag == "stop":
             self._stopping = False
         self.btn_refresh.setEnabled(True)
+        self.btn_rescan.setEnabled(True)
         self._sync_running_buttons()
         self._append_log(f"[{tag} 失败] {err}")
         if tag in {"start", "manual_close", "test"}:
@@ -1031,20 +1061,34 @@ class AutoTraderPage(QWidget):
 
         # 3. Scans Table
         scans = list(snap.latest_scans.values())
+        adjusted_cnt = sum(1 for sc in scans if str(sc.get("adjustment", "")).startswith("🔄"))
+        self.lbl_scan_summary.setText(
+            f"已扫描 {len(scans)} 个币种 · 本轮自动调整策略：{adjusted_cnt} 个 · "
+            f"最后更新：{snap.updated_at}（鼠标悬停单元格可查看完整内容）"
+        )
         self.tbl_scans.setRowCount(len(scans))
         for r, sc in enumerate(scans):
+            adj_text = str(sc.get("adjustment") or "手动/经典模式")
             vals = [
                 sc["inst_id"],
                 sc["regime"],
                 sc["decision"],
                 sc["strategy_id"],
+                adj_text,
                 sc["reason"],
                 sc["ts"],
             ]
             for c, txt in enumerate(vals):
-                item = QTableWidgetItem(str(txt))
-                if c == 2 and txt in {"LONG", "SHORT"}:
-                    item.setForeground(QColor("#3bd198" if txt == "LONG" else "#f06565"))
+                s_txt = str(txt)
+                item = QTableWidgetItem(s_txt)
+                item.setToolTip(s_txt)
+                if c == 2 and s_txt in {"LONG", "SHORT"}:
+                    item.setForeground(QColor("#3bd198" if s_txt == "LONG" else "#f06565"))
+                elif c == 4:
+                    if s_txt.startswith("🔄"):
+                        item.setForeground(QColor("#5bc0ff"))
+                    elif "暂观望" in s_txt:
+                        item.setForeground(QColor("#f0b44c"))
                 self.tbl_scans.setItem(r, c, item)
 
         # 4. Closed History Table
