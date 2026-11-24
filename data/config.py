@@ -34,17 +34,17 @@ def load_config(config_dir: Path = CONFIG_DIR) -> DataConfig:
     raw = _read_yaml(config_dir / "data.yaml")
     raw.update(_read_yaml(config_dir / "data.local.yaml"))
 
-    store_dir = Path(os.environ.get("CRYPTOQUANT_DATA_STORE", raw["store_dir"]))
+    store_dir = Path(os.environ.get("CRYPTOQUANT_DATA_STORE", raw.get("store_dir", "data_store")))
     if not store_dir.is_absolute():
         store_dir = REPO_ROOT / store_dir
 
     return DataConfig(
         store_dir=store_dir,
-        start=str(raw["start"]),
-        timeframes=tuple(raw["timeframes"]),
-        file_use_proxy=bool(raw["file_use_proxy"]),
-        listing_use_proxy=bool(raw["listing_use_proxy"]),
-        workers=int(raw["workers"]),
-        timeout_seconds=float(raw["timeout_seconds"]),
-        retries=int(raw["retries"]),
+        start=str(raw.get("start", "2021-01")),
+        timeframes=tuple(raw.get("timeframes", ("5m", "15m"))),
+        file_use_proxy=bool(raw.get("file_use_proxy", False)),
+        listing_use_proxy=bool(raw.get("listing_use_proxy", True)),
+        workers=int(raw.get("workers", 4)),
+        timeout_seconds=float(raw.get("timeout_seconds", 30.0)),
+        retries=int(raw.get("retries", 3)),
     )

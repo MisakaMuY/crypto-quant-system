@@ -38,3 +38,7 @@ research-runs/
 
 # Packaging build logs (root-level artifacts)
 packaging-build*.log
+
+# PyInstaller build outputs
+build/
+dist/

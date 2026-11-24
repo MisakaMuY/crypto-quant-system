@@ -54,7 +54,7 @@ def local_status(home: Path | None = None) -> dict:
     """Only invoke --version; never run login, upgrade, setup or auth writes."""
     home = home or Path.home()
     found = {}
-    for folder in (home / ".agents/skills", home / ".codex/skills"):
+    for folder in (home / ".agents/skills",):
         for _, name, _, _ in CAPABILITIES:
             if (folder / name / "SKILL.md").is_file():
                 found[name] = str(folder / name)

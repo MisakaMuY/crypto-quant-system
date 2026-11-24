@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import numpy as np
+
 from strategies_v2.base import MarketContext, StrategyMeta, StrategySignal, StrategyV2, no_trade
 from strategies_v2.chan import ChanFirstBSStrategy, ChanSecondBSStrategy, ChanThirdBSStrategy
 from strategies_v2.derivatives_xs import (
@@ -64,12 +66,33 @@ class LegacyPluginAdapter:
 
     def evaluate(self, ctx: MarketContext) -> StrategySignal:
         bars = ctx.bars_raw if self._entry.timeframe == "5m" else ctx.bars_15m_raw
-        if not bars:
+        tail_len = max(self.meta.min_bars + 10, 90)
+        clean: tuple[Bar, ...]
+        manifest = None
+        if bars:
+            if len(bars) > tail_len:
+                bars = bars[-tail_len:]
+            cache = ctx._get_cache()
+            prep_key = ("legacy_prep", ctx.n, self._entry.timeframe, self._entry.interval_ms, tail_len)
+            prep = cache.get(prep_key)
+            if prep is None:
+                c_bars = _trim_contiguous(bars, self._entry.interval_ms)
+                try:
+                    m_obj = (
+                        _make_manifest(ctx.inst_id, c_bars, self._entry.interval_ms)
+                        if len(c_bars) >= self.meta.min_bars
+                        else None
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    return no_trade(self.meta.strategy_id, f"ERR:{str(exc)[:60]}")
+                prep = cache.get_or_compute(prep_key, lambda: (c_bars, m_obj))
+            clean, manifest = prep
+        else:
             # Synthesize Bar tuple from arrays for fast walk-forward evaluation on 5m
             if self._entry.timeframe != "5m" or ctx.n < self.meta.min_bars:
                 return no_trade(self.meta.strategy_id, "WARMUP")
             step = self._entry.interval_ms
-            start_i = max(0, ctx.n - max(self.meta.min_bars + 10, 90))
+            start_i = max(0, ctx.n - tail_len)
             built: list[Bar] = []
             for i in range(start_i, ctx.n):
                 end_ms = int(ctx.ts_ms[i])
@@ -93,13 +116,13 @@ class LegacyPluginAdapter:
                         available_at_ms=end_ms,
                     )
                 )
-            bars = tuple(built)
+            clean = _trim_contiguous(tuple(built), self._entry.interval_ms)
 
-        clean = _trim_contiguous(bars, self._entry.interval_ms)
         if len(clean) < self.meta.min_bars:
             return no_trade(self.meta.strategy_id, f"WARMUP ({len(clean)}/{self.meta.min_bars})")
         try:
-            manifest = _make_manifest(ctx.inst_id, clean, self._entry.interval_ms)
+            if manifest is None:
+                manifest = _make_manifest(ctx.inst_id, clean, self._entry.interval_ms)
             sctx = StrategyContext(
                 manifest=manifest,
                 parameters=self._ro_params,
@@ -116,13 +139,82 @@ class LegacyPluginAdapter:
 
         entry = float(plan.entry_limit) if plan.entry_limit is not None else float(ctx.close[-1])
         stop = float(plan.stop_price)
+        direction = 1.0 if plan.decision == "LONG" else -1.0
+        risk_dist = abs(entry - stop)
+        if risk_dist <= 0 or direction * (entry - stop) <= 0:
+            return no_trade(self.meta.strategy_id, "INVALID_STOP_SIDE")
+        # V2 structural safety overlay for 5m legacy research adapters:
+        # prevent ultra-narrow 0.5-ATR noise stops & counter-trend fakeouts without modifying frozen plugins
+        a_val = float(ctx.atr(14)[-1]) if ctx.n >= 20 else 0.0
+        _overlay_ids = {
+            "STR004_TREND_PULLBACK_5M_RESEARCH",
+            "STR005_BREAKOUT_PULLBACK_5M_RESEARCH",
+            "STR023_NR7_BREAKOUT_5M_RESEARCH",
+        }
+        min_sl_atr = 1.25
+        if self.meta.strategy_id in _overlay_ids and ctx.n >= 60:
+            if abs(ctx.funding_rate) >= 0.0003:
+                return no_trade(self.meta.strategy_id, "CROWDED_FUNDING_SKIP")
+            e20_v = float(ctx.ema(20)[-1])
+            e50_arr = ctx.ema(50)
+            e50_v, e50_prev = float(e50_arr[-1]), float(e50_arr[-10])
+            adx_arr, pdi_arr, mdi_arr = ctx.adx_di(14)
+            adx_v = float(adx_arr[-1])
+            pdi_v, mdi_v = float(pdi_arr[-1]), float(mdi_arr[-1])
+            c_now = float(ctx.close[-1])
+            o_now = float(ctx.open[-1])
+            rng_now = max(float(ctx.high[-1] - ctx.low[-1]), 1e-12)
+            body_atr_min = 0.35 if self.meta.strategy_id == "STR023_NR7_BREAKOUT_5M_RESEARCH" else 0.25
+            min_close_pos = 0.60 if self.meta.strategy_id == "STR023_NR7_BREAKOUT_5M_RESEARCH" else 0.58
+            min_adx = 21.0 if self.meta.strategy_id == "STR004_TREND_PULLBACK_5M_RESEARCH" else 18.5
+            if (
+                not np.isfinite(a_val)
+                or a_val <= 0
+                or not np.isfinite(adx_v)
+                or adx_v < min_adx
+                or not np.isfinite(e50_v)
+                or not np.isfinite(e50_prev)
+            ):
+                return no_trade(self.meta.strategy_id, "TREND_OR_IND_FILTERED")
+            if self.meta.strategy_id == "STR023_NR7_BREAKOUT_5M_RESEARCH" and ctx.n >= 22:
+                vol_avg = float(np.mean(ctx.volume[-21:-1]))
+                if vol_avg > 0 and float(ctx.volume[-1]) < 1.25 * vol_avg:
+                    return no_trade(self.meta.strategy_id, "NR7_LOW_VOL")
+            # Require EMA20/50 trend & slope alignment + DI bias + substantive directional close
+            if direction > 0 and (
+                c_now < e50_v
+                or e20_v < e50_v
+                or e50_v <= e50_prev
+                or pdi_v <= mdi_v
+                or (c_now - o_now) < body_atr_min * a_val
+                or (c_now - float(ctx.low[-1])) / rng_now < min_close_pos
+            ):
+                return no_trade(self.meta.strategy_id, "COUNTER_TREND_OR_WICK")
+            if direction < 0 and (
+                c_now > e50_v
+                or e20_v > e50_v
+                or e50_v >= e50_prev
+                or mdi_v <= pdi_v
+                or (o_now - c_now) < body_atr_min * a_val
+                or (float(ctx.high[-1]) - c_now) / rng_now < min_close_pos
+            ):
+                return no_trade(self.meta.strategy_id, "COUNTER_TREND_OR_WICK")
+            min_sl_atr = 1.50 if self.meta.strategy_id == "STR023_NR7_BREAKOUT_5M_RESEARCH" else 1.45
+        if np.isfinite(a_val) and a_val > 0 and risk_dist < min_sl_atr * a_val:
+            risk_dist = min_sl_atr * a_val
+            stop = entry - direction * risk_dist
         tp = 0.0
         if isinstance(plan, SignalPlan) and plan.absolute_target_price is not None:
-            tp = float(plan.absolute_target_price)
+            cand_tp = float(plan.absolute_target_price)
+            if direction * (cand_tp - entry) <= 0 or abs(cand_tp - entry) < 1.1 * risk_dist:
+                tp = entry + direction * max(1.5, float(plan.target_r or 1.6)) * risk_dist
+            else:
+                tp = cand_tp
         elif plan.target_r is not None:
-            direction = 1.0 if plan.decision == "LONG" else -1.0
-            tp = entry + direction * float(plan.target_r) * abs(entry - stop)
+            tp = entry + direction * max(1.2, float(plan.target_r)) * risk_dist
         hold_bars = max(3, int(plan.hold_ms // 300_000))
+        if self.meta.strategy_id in _overlay_ids:
+            hold_bars = max(hold_bars, 20)
         return StrategySignal(
             strategy_id=self.meta.strategy_id,
             side=plan.decision,

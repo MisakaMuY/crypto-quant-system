@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -23,7 +24,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.pages.auto_trader import DARK_STYLE
+from app.expandable import attach_expand_button
+from app.info import explained
+from app.terms_cn import fmt_regime
 from strategies_v2.base import StrategyV2
 from strategies_v2.registry import ALL_STRATEGIES_V2, fast_strategies_v2
 from trader.config import DEFAULT_SETTINGS_PATH, TraderSettings
@@ -40,15 +43,26 @@ REGIME_LABELS: dict[str, str] = {
 class ResearchPage(QWidget):
     """Displays all 31 real executable v2 strategies, their categories, logic, and live active status."""
 
-    def __init__(self, settings_path: Path = DEFAULT_SETTINGS_PATH) -> None:
+    def __init__(
+        self,
+        settings_path: Path = DEFAULT_SETTINGS_PATH,
+        *,
+        on_open_upgrade_hub: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__()
         self.setObjectName("AutoTrader")
-        self.setStyleSheet(DARK_STYLE)
         self.settings_path = settings_path
+        self._on_open_upgrade_hub = on_open_upgrade_hub
         self._fast_ids = {s.meta.strategy_id for s in fast_strategies_v2()}
         self._visible_strategies: list[StrategyV2] = []
+        self._reload_sig: object = None
         self._build_ui()
         self.reload()
+
+    def set_open_upgrade_hub_handler(self, handler: Callable[[], None] | None) -> None:
+        self._on_open_upgrade_hub = handler
+        if hasattr(self, "btn_open_upgrade_hub"):
+            self.btn_open_upgrade_hub.setVisible(handler is not None)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -75,6 +89,17 @@ class ResearchPage(QWidget):
 
         tl.addStretch(1)
 
+        self.btn_open_upgrade_hub = QPushButton("🧬 策略升级数据采集中心")
+        self.btn_open_upgrade_hub.setObjectName("SecondaryButton")
+        self.btn_open_upgrade_hub.setToolTip(
+            "跳转到「策略升级数据采集中心」，汇总回溯验证 + 实盘/模拟盘 + 智能止盈系统结果并进化策略"
+        )
+        self.btn_open_upgrade_hub.clicked.connect(
+            lambda: self._on_open_upgrade_hub() if self._on_open_upgrade_hub is not None else None
+        )
+        self.btn_open_upgrade_hub.setVisible(self._on_open_upgrade_hub is not None)
+        tl.addWidget(self.btn_open_upgrade_hub)
+
         btn_refresh = QPushButton("刷新运行状态")
         btn_refresh.clicked.connect(self.reload)
         tl.addWidget(btn_refresh)
@@ -96,7 +121,14 @@ class ResearchPage(QWidget):
                 seen_families.append(s.meta.family)
                 self.cb_family.addItem(s.meta.family, s.meta.family)
         self.cb_family.currentIndexChanged.connect(self._apply_filters)
-        fl.addWidget(self.cb_family)
+        fl.addWidget(
+            explained(
+                self.cb_family,
+                "按策略所属大类筛选",
+                "按交易思路（趋势、均值回归、价格行为、缠论、横截面、衍生品）过滤下方策略列表。\n"
+                "举例：想专门研究缠论一/二/三买卖点，选「缠论」即可只显示相关 3 个策略。",
+            )
+        )
 
         fl.addWidget(QLabel("状态"))
         self.cb_status = QComboBox()
@@ -104,7 +136,14 @@ class ResearchPage(QWidget):
         self.cb_status.addItem("当前已启用", "ACTIVE")
         self.cb_status.addItem("未在当前模式启用", "STANDBY")
         self.cb_status.currentIndexChanged.connect(self._apply_filters)
-        fl.addWidget(self.cb_status)
+        fl.addWidget(
+            explained(
+                self.cb_status,
+                "按当前交易模式启用状态筛选",
+                "区分哪些策略正在被你的「自动交易」配置启用，哪些仅处于待命状态。\n"
+                "举例：选「当前已启用」就能一眼核对自动交易机器人目前允许调度的所有策略。",
+            )
+        )
 
         self.ed_search = QLineEdit()
         self.ed_search.setPlaceholderText("搜索策略编号、名称或适用行情...")
@@ -130,15 +169,18 @@ class ResearchPage(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setResizeContentsPrecision(25)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.currentCellChanged.connect(self._on_row_selected)
+        attach_expand_button(self.table, title="策略库总表", corner_inset=(12, 4))
         split.addWidget(self.table)
 
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setMinimumHeight(130)
         self.details.setPlaceholderText("点击上方任意策略查看完整逻辑说明与当前启用状态。")
+        attach_expand_button(self.details, title="策略详细说明")
         split.addWidget(self.details)
 
         split.setSizes([460, 170])
@@ -147,6 +189,7 @@ class ResearchPage(QWidget):
     @staticmethod
     def _metric(title: str, initial: str) -> tuple[QWidget, QLabel]:
         box = QWidget()
+        box.setObjectName("MetricBox")
         lay = QVBoxLayout(box)
         lay.setContentsMargins(4, 0, 4, 0)
         lay.setSpacing(2)
@@ -172,9 +215,24 @@ class ResearchPage(QWidget):
 
     def reload(self) -> None:
         try:
-            self._settings = TraderSettings.load(self.settings_path)
+            mtime = self.settings_path.stat().st_mtime if self.settings_path.is_file() else None
+        except OSError:
+            mtime = None
+        try:
+            settings_obj = TraderSettings.load(self.settings_path)
         except Exception:  # noqa: BLE001
-            self._settings = TraderSettings()
+            settings_obj = TraderSettings()
+
+        sig = (
+            mtime,
+            settings_obj.selection_mode,
+            settings_obj.adaptive_top_k,
+            tuple(settings_obj.enabled_strategies),
+        )
+        if sig == self._reload_sig:
+            return
+        self._reload_sig = sig
+        self._settings = settings_obj
 
         if self._settings.selection_mode == "adaptive":
             self.kv_mode[1].setText(f"智能择策 (Top-{self._settings.adaptive_top_k})")
@@ -210,25 +268,30 @@ class ResearchPage(QWidget):
         self._visible_strategies = [item[0] for item in filtered]
         self.lbl_count.setText(f"显示 {len(filtered)} / {len(ALL_STRATEGIES_V2)} 个实装策略")
 
-        self.table.setRowCount(len(filtered))
-        for r, (strat, is_active, status_txt) in enumerate(filtered):
-            m = strat.meta
-            regimes_cn = " / ".join(REGIME_LABELS.get(rg, rg) for rg in m.preferred_regimes)
-            mod_name = type(strat).__module__
-            vals = [
-                m.strategy_id,
-                m.name,
-                m.family,
-                regimes_cn,
-                f"{m.timeframe} / {m.min_bars} 根",
-                mod_name,
-                status_txt,
-            ]
-            for c, txt in enumerate(vals):
-                item = QTableWidgetItem(txt)
-                if c == 6:
-                    item.setForeground(QColor("#3bd198" if is_active else "#d4a94e"))
-                self.table.setItem(r, c, item)
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(len(filtered))
+            for r, (strat, is_active, status_txt) in enumerate(filtered):
+                m = strat.meta
+                regimes_cn = " / ".join(fmt_regime(rg) for rg in m.preferred_regimes)
+                mod_name = type(strat).__module__
+                vals = [
+                    m.strategy_id,
+                    m.name,
+                    m.family,
+                    regimes_cn,
+                    f"{m.timeframe} / {m.min_bars} 根",
+                    mod_name,
+                    status_txt,
+                ]
+                for c, txt in enumerate(vals):
+                    item = QTableWidgetItem(txt)
+                    item.setToolTip(txt)
+                    if c == 6:
+                        item.setForeground(QColor("#3bd198" if is_active else "#d4a94e"))
+                    self.table.setItem(r, c, item)
+        finally:
+            self.table.setUpdatesEnabled(True)
 
         if filtered:
             self.table.selectRow(0)

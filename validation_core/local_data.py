@@ -1,4 +1,4 @@
-"""Offline bridge to Claude's data API; unpriced funding remains explicitly unknown.
+"""Offline bridge to the local market data API; unpriced funding remains explicitly unknown.
 
 Preparation is an evaluator operation. Planning subsequently reads history only.
 No exchange client, download, parquet reader or network call is implemented here.
@@ -383,6 +383,7 @@ def plan_local_p01(
     last_exit_at_ms: int | None = None,
     strategy: str = "G1_P01_5M_LONG",
 ) -> dict:
+    from validation_strategies.adaptive_v2 import AdaptiveV2Plugin
     from validation_strategies.breakout_pullback import BreakoutPullbackPlugin
     from validation_strategies.false_break import FalseBreakPlugin
     from validation_strategies.multifactor import ShortHorizonMultifactorPlugin
@@ -394,6 +395,7 @@ def plan_local_p01(
     from validation_strategies.trend_pullback import TrendPullbackPlugin
 
     plugins = {
+        "ADAPTIVE_V2_5M": AdaptiveV2Plugin,
         "G1_P01_5M_LONG": P01Plugin,
         "P01_DUAL_5M": P01DualPlugin,
         "STR011_RANGE_5M_RESEARCH": RangeReversionPlugin,

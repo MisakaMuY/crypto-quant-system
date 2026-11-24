@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from typing import Any
 
+from trader.adaptive_leverage import compute_smart_leverage, normalize_leverage_mode
 from trader.config import TraderSettings
 from validation_core.contracts import FrozenPlan
 from validation_core.signal_plan import SignalPlan
@@ -47,6 +49,9 @@ class SizedOrder:
     estimated_risk_usdt: Decimal
     leverage: int = 3
     leverage_adjusted_from: int | None = None
+    leverage_mode: str = "dynamic"
+    max_leverage: int = 3
+    leverage_reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -59,15 +64,19 @@ class RiskResult:
 def compute_take_profit(
     plan: FrozenPlan, entry_price: Decimal, stop_price: Decimal, spec: InstrumentSpec
 ) -> Decimal | None:
-    if isinstance(plan, SignalPlan) and plan.absolute_target_price is not None:
-        return spec.round_price(plan.absolute_target_price)
-    if plan.target_r is None:
-        return None
     risk_dist = abs(entry_price - stop_price)
     if risk_dist <= 0:
         return None
     direction = Decimal("1") if plan.decision == "LONG" else Decimal("-1")
-    tp = entry_price + direction * plan.target_r * risk_dist
+    if isinstance(plan, SignalPlan) and plan.absolute_target_price is not None:
+        abs_tp = spec.round_price(plan.absolute_target_price)
+        fav = direction * (abs_tp - entry_price)
+        if fav >= Decimal("0.8") * risk_dist:
+            return abs_tp
+    if plan.target_r is None:
+        return None
+    eff_r = max(Decimal("0.8"), plan.target_r)
+    tp = entry_price + direction * eff_r * risk_dist
     if tp <= 0:
         return None
     return spec.round_price(tp)
@@ -85,6 +94,11 @@ def size_and_check(
     symbol_has_position: bool,
     daily_loss_pct: Decimal = ZERO,
     consec_losses: int = 0,
+    atr_pct: float | None = None,
+    regime: str = "TRANSITION",
+    confidence: float = 0.60,
+    tier: str = "TIER1_MAINSTREAM",
+    generation: Any = None,
 ) -> RiskResult:
     """Size a strategy plan according to user settings and run only user-enabled checks."""
     if plan.decision not in {"LONG", "SHORT"}:
@@ -113,9 +127,13 @@ def size_and_check(
 
     entry_raw = mark_price if settings.order_type == "market" else (plan.entry_limit or mark_price)
     entry_price = spec.round_price(entry_raw)
-    stop_price = spec.round_price(plan.stop_price) if plan.stop_price is not None else None
-
     direction = Decimal("1") if plan.decision == "LONG" else Decimal("-1")
+
+    if not settings.use_smart_exit and settings.manual_sl_pct > 0:
+        sl_raw = entry_price * (Decimal("1") - direction * Decimal(str(settings.manual_sl_pct)) / Decimal("100"))
+        stop_price = spec.round_price(sl_raw) if sl_raw > 0 else None
+    else:
+        stop_price = spec.round_price(plan.stop_price) if plan.stop_price is not None else None
 
     # Validate stop-loss side relative to actual entry price
     if stop_price is not None and direction * (entry_price - stop_price) <= 0:
@@ -125,8 +143,31 @@ def size_and_check(
             f"PRICE_PAST_STOP (entry={entry_price}, stop={stop_price}, side={plan.decision})",
         )
 
-    effective_lev = int(settings.leverage)
+    max_lev = int(settings.leverage)
+    lev_mode = normalize_leverage_mode(getattr(settings, "leverage_mode", "dynamic"))
+    effective_lev = max_lev
     leverage_adjusted_from: int | None = None
+    leverage_reason = f"固定杠杆 {max_lev}x" if lev_mode == "fixed" else f"智能动态杠杆上限 {max_lev}x"
+
+    # Multi-factor smart dynamic leverage when market context (ATR / regime) is supplied
+    if lev_mode == "dynamic" and settings.auto_adjust_leverage and atr_pct is not None:
+        ldec = compute_smart_leverage(
+            max_leverage=max_lev,
+            leverage_mode="dynamic",
+            entry_price=float(entry_price),
+            stop_price=float(stop_price) if stop_price is not None else None,
+            atr_pct=float(atr_pct),
+            regime=regime,
+            confidence=confidence,
+            tier=tier,
+            margin_mode=settings.margin_mode,
+            generation=generation,
+        )
+        effective_lev = ldec.leverage
+        if effective_lev != max_lev:
+            leverage_adjusted_from = max_lev
+        leverage_reason = ldec.reason_cn
+
     lev = Decimal(str(effective_lev))
 
     # Optional sanity check: isolated stop must trigger before approximate liquidation
@@ -135,16 +176,18 @@ def size_and_check(
         max_stop_frac = Decimal("0.9") / lev
         stop_frac = abs(entry_price - stop_price) / entry_price
         if stop_frac >= max_stop_frac:
-            if settings.auto_adjust_leverage and stop_frac < Decimal("0.85"):
+            if lev_mode == "dynamic" and settings.auto_adjust_leverage and stop_frac < Decimal("0.85"):
                 safe_lev = max(1, min(effective_lev, int(Decimal("0.85") / stop_frac)))
                 if safe_lev < effective_lev:
-                    leverage_adjusted_from = effective_lev
+                    leverage_adjusted_from = max_lev
                     effective_lev = safe_lev
                     lev = Decimal(str(effective_lev))
+                    leverage_reason = f"智能动态 {effective_lev}x (上限{max_lev}x · 止损{stop_frac * 100:.2f}%强平安全适配)"
             if stop_frac >= Decimal("0.9") / lev:
+                mode_tag = "固定杠杆" if lev_mode == "fixed" else "动态杠杆"
                 return RiskResult(
                     False,
-                    f"STOP_BEYOND_APPROX_LIQ (stop={stop_frac * 100:.2f}%, lev={effective_lev}x)",
+                    f"STOP_BEYOND_APPROX_LIQ ({mode_tag} {effective_lev}x, stop={stop_frac * 100:.2f}%)",
                 )
 
     notional_per_contract = entry_price * spec.unit_size
@@ -183,15 +226,19 @@ def size_and_check(
     margin = notional / lev
     est_risk = qty * abs(entry_price - stop_price) * spec.unit_size if stop_price is not None else margin
 
-    tp_price = (
-        compute_take_profit(plan, entry_price, stop_price, spec)
-        if (settings.attach_tp and stop_price is not None)
-        else None
-    )
+    if not settings.attach_tp:
+        tp_price = None
+    elif not settings.use_smart_exit and settings.manual_tp_pct > 0:
+        tp_raw = entry_price * (Decimal("1") + direction * Decimal(str(settings.manual_tp_pct)) / Decimal("100"))
+        tp_price = spec.round_price(tp_raw) if tp_raw > 0 else None
+    elif stop_price is not None:
+        tp_price = compute_take_profit(plan, entry_price, stop_price, spec)
+    else:
+        tp_price = None
     final_sl = stop_price if settings.attach_sl else None
 
     reason_msg = (
-        f"OK (动态降杠杆 {leverage_adjusted_from}x→{effective_lev}x 适配止损)"
+        f"OK ({leverage_reason})"
         if leverage_adjusted_from is not None
         else "OK"
     )
@@ -210,5 +257,8 @@ def size_and_check(
             estimated_risk_usdt=est_risk,
             leverage=effective_lev,
             leverage_adjusted_from=leverage_adjusted_from,
+            leverage_mode=lev_mode,
+            max_leverage=max_lev,
+            leverage_reason=leverage_reason,
         ),
     )

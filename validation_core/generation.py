@@ -24,6 +24,7 @@ from validation_core.local_data import (
     run_local_case,
 )
 from validation_core.replay import SimulationConfig
+from validation_strategies.adaptive_v2 import PARAMETERS as ADAPTIVE_V2_PARAMETERS
 from validation_strategies.breakout_pullback import PARAMETERS as BREAKOUT_PULLBACK_PARAMETERS
 from validation_strategies.false_break import PARAMETERS as FALSE_PARAMETERS
 from validation_strategies.multifactor import PARAMETERS as MULTIFACTOR_PARAMETERS
@@ -37,6 +38,7 @@ from validation_strategies.trend_pullback import PARAMETERS as TREND_PULLBACK_PA
 DUAL_STRATEGIES = ("P01_DUAL_5M", "P01_DUAL_CONFIRM_5M")
 # Research strategies the backtest batch may sample; frozen parameters, IMMEDIATE-only.
 RESEARCH_STRATEGIES = {
+    "ADAPTIVE_V2_5M": ADAPTIVE_V2_PARAMETERS,
     "P01_DUAL_5M": DUAL_PARAMETERS,
     "P01_DUAL_CONFIRM_5M": DUAL_PARAMETERS,
     "STR004_TREND_PULLBACK_5M_RESEARCH": TREND_PULLBACK_PARAMETERS,
@@ -657,7 +659,7 @@ def pool_candidates(
     per_symbol_month: int,
     seed: int,
 ):
-    """Point-in-time candidates from Claude's monthly pool (docs/data/universe.md).
+    """Point-in-time candidates from the monthly universe pool (docs/data/universe.md).
 
     A symbol is eligible for T in month M only if it is in M's pool, which was ranked
     from data before M. T is a seeded 5m slot such that the whole evaluation stays in M.

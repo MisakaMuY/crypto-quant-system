@@ -15,10 +15,8 @@
 
 | 角色 | 负责 |
 |---|---|
-| **Misaka** | 提需求、做决定、验收、调度 Codex |
-| **Antigravity**（研发核心） | 架构、交易引擎、策略库、智能择策、桌面主线、代码审查、版本发布与分支合并；按需向 Misaka 提出交给 Codex 的任务 |
-| **Codex**（Astra 6.2 / Sol 6.2） | 由 Antigravity 规划任务、经 Misaka 派发执行（如批量历史回测、策略参数敏感性实验、新增策略实现、独立代码审查等）；产出经 Antigravity 审查后合入 `main` |
-| **DeepSeek**（可选） | 策略想法、第二审查 |
+| **Misaka** | 提需求、做决定、验收 |
+| **Antigravity / Gemini**（研发核心） | 架构、交易引擎、策略库、智能择策、桌面主线、代码审查、版本发布与分支合并 |
 
 ## 3. 风控 = 交易器里的可选项
 
@@ -58,8 +56,8 @@ strategies（validation_strategies，原样复用）
 - Python 3.11+，类型注解，`ruff` + `pytest`。
 - 时间统一 UTC；数量/价格按交易所 `precision` / `limits` 取整。
 - 效率优先：能用的旧代码直接复用，不能用的重写；不做与交易无关的仪式性流程（冻结哈希、收据、多层授权）。
-- 分支：`overhaul/*` 或 `feat/*`；Antigravity 测试通过后可自行合并。Codex 的改动由 Antigravity 审查后合并。
-- 提交信息末尾注明作者（`Co-Authored-By: Antigravity` / `Codex`）。
+- 分支：`overhaul/*` 或 `feat/*`；Antigravity 测试通过后可自行合并。
+- 提交信息末尾注明作者（`Co-Authored-By: Antigravity`）。
 
 ## 6. 运行（Windows PowerShell）
 

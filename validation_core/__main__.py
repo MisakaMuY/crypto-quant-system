@@ -275,6 +275,7 @@ def main() -> int:
         nargs="+",
         default=["P01_DUAL_5M"],
         choices=[
+            "ADAPTIVE_V2_5M",
             "P01_DUAL_5M",
             "P01_DUAL_CONFIRM_5M",
             "STR004_TREND_PULLBACK_5M_RESEARCH",

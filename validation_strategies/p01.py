@@ -5,6 +5,7 @@ No imported strategy source. No indicator voting score is treated as probability
 
 from __future__ import annotations
 
+import functools
 from decimal import Decimal
 from types import MappingProxyType
 
@@ -48,9 +49,10 @@ def wilder(values: list[Decimal], period: int) -> list[Decimal | None]:
     return result
 
 
-def atr_adx(
+@functools.lru_cache(maxsize=512)
+def _atr_adx_cached(
     history: tuple[Bar, ...], period: int = 14
-) -> tuple[list[Decimal | None], list[Decimal | None]]:
+) -> tuple[tuple[Decimal | None, ...], tuple[Decimal | None, ...]]:
     tr, plus, minus = [], [], []
     for i, bar in enumerate(history):
         if i == 0:
@@ -77,7 +79,15 @@ def atr_adx(
     adx: list[Decimal | None] = [None] * len(history)
     for index, value in enumerate(wilder(dx, period), start=period - 1):
         adx[index] = value
-    return atr, adx
+    return tuple(atr), tuple(adx)
+
+
+def atr_adx(
+    history: tuple[Bar, ...], period: int = 14
+) -> tuple[list[Decimal | None], list[Decimal | None]]:
+    key = history if isinstance(history, tuple) else tuple(history)
+    atr_t, adx_t = _atr_adx_cached(key, period)
+    return list(atr_t), list(adx_t)
 
 
 class P01Plugin:

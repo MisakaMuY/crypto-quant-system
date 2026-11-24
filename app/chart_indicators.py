@@ -113,10 +113,13 @@ def _boll(close: np.ndarray, period: int = 20, mult: float = 2.0) -> tuple[np.nd
     lower = np.full(n, np.nan, dtype=np.float64)
     if n < period:
         return upper, mid, lower
-    for i in range(period - 1, n):
-        std = float(np.std(close[i - period + 1 : i + 1]))
-        upper[i] = mid[i] + mult * std
-        lower[i] = mid[i] - mult * std
+    csum = np.cumsum(np.insert(close, 0, 0.0))
+    csum2 = np.cumsum(np.insert(close * close, 0, 0.0))
+    mean = (csum[period:] - csum[:-period]) / period
+    var = np.maximum(0.0, (csum2[period:] - csum2[:-period]) / period - mean * mean)
+    std = np.sqrt(var)
+    upper[period - 1 :] = mean + mult * std
+    lower[period - 1 :] = mean - mult * std
     return upper, mid, lower
 
 

@@ -20,6 +20,7 @@ from validation_core.contracts import Bar
 DEFAULT_ENV_PATH = REPO_ROOT / ".env"
 
 TIMEFRAME_TO_BAR = {
+    "1s": ("1s", 1_000),
     "1m": ("1m", 60_000),
     "5m": ("5m", 300_000),
     "15m": ("15m", 900_000),
@@ -330,11 +331,18 @@ class OkxClient:
         remaining_pages = max(1, (limit // 100) + 3)
 
         for page in range(remaining_pages):
+            if page > 0 and bar_str == "1s":
+                break
             params: dict[str, str] = {"instId": inst_id, "bar": bar_str, "limit": "300"}
             if after is not None:
                 params["after"] = after
             endpoint = self.client.publicGetMarketCandles if page == 0 else self.client.publicGetMarketHistoryCandles
-            rows = self._retry_read(endpoint, params).get("data", [])
+            try:
+                rows = self._retry_read(endpoint, params).get("data", [])
+            except ccxt.ExchangeError:
+                if page > 0:
+                    break
+                raise
             if not rows:
                 break
             oldest_ts: int | None = None
@@ -376,11 +384,18 @@ class OkxClient:
         remaining_pages = max(1, (limit // 100) + 3)
 
         for page in range(remaining_pages):
+            if page > 0 and bar_str == "1s":
+                break
             params: dict[str, str] = {"instId": inst_id, "bar": bar_str, "limit": "300"}
             if after is not None:
                 params["after"] = after
             endpoint = self.client.publicGetMarketCandles if page == 0 else self.client.publicGetMarketHistoryCandles
-            rows = self._retry_read(endpoint, params).get("data", [])
+            try:
+                rows = self._retry_read(endpoint, params).get("data", [])
+            except ccxt.ExchangeError:
+                if page > 0:
+                    break
+                raise
             if not rows:
                 break
             oldest_ts: int | None = None

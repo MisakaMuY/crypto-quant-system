@@ -23,140 +23,184 @@ from PySide6.QtWidgets import (
 
 from app.branding import app_icon
 
-TRAY_MENU_STYLE = """
-QMenu {
-    background: #1b1d21;
-    color: #eceeef;
-    border: 1px solid #333740;
+
+def _tray_menu_style() -> str:
+    try:
+        from app.theme import get_theme_tokens
+
+        t = get_theme_tokens()
+    except Exception:  # noqa: BLE001
+        t = {
+            "popup": "#12151E",
+            "text": "#EFF2F7",
+            "faint": "#5C6477",
+            "border_strong": "#2B3242",
+            "border": "#1D222F",
+            "sel_bg": "#162E26",
+            "accent_text": "#6EE7B7",
+        }
+    return f"""
+QMenu {{
+    background: {t["popup"]};
+    color: {t["text"]};
+    border: 1px solid {t["border_strong"]};
     border-radius: 8px;
     padding: 5px;
     font-size: 12px;
-}
-QMenu::item {
+}}
+QMenu::item {{
     padding: 6px 18px;
     border-radius: 5px;
-}
-QMenu::item:selected {
-    background: rgba(69, 214, 184, 0.16);
-    color: #7ee2b8;
-}
-QMenu::item:disabled {
-    color: #777d87;
-}
-QMenu::separator {
+}}
+QMenu::item:selected {{
+    background: {t["sel_bg"]};
+    color: {t["accent_text"]};
+}}
+QMenu::item:disabled {{
+    color: {t["faint"]};
+}}
+QMenu::separator {{
     height: 1px;
-    background: #2c3038;
+    background: {t["border"]};
     margin: 4px 6px;
-}
+}}
 """
 
-EXIT_DIALOG_STYLE = """
-QDialog#ExitDialog {
-    background: #1a1c20;
-    border: 1px solid #323640;
+
+def _exit_dialog_style() -> str:
+    light = False
+    try:
+        from app.theme import get_theme_tokens, is_light_theme
+
+        t = get_theme_tokens()
+        light = is_light_theme()
+    except Exception:  # noqa: BLE001
+        t = {
+            "bg": "#040507",
+            "sidebar": "#07080B",
+            "card": "#0C0E12",
+            "surface": "#12151C",
+            "surface_hover": "#1A1F29",
+            "border": "#181C24",
+            "border_strong": "#262D3B",
+            "text": "#EFF2F7",
+            "muted": "#8A93A4",
+            "accent_border": "#26785B",
+            "accent_text": "#6EE7B7",
+            "sel_bg": "#112921",
+        }
+    run_col = "#B45309" if light else "#f3c168"
+    return f"""
+QDialog#ExitDialog {{
+    background: {t["sidebar"]};
+    border: 1px solid {t["border_strong"]};
     border-radius: 12px;
-}
-QFrame#ExitHeader {
-    background: #141518;
-    border-bottom: 1px solid #262930;
+}}
+QFrame#ExitHeader {{
+    background: {t["bg"]};
+    border-bottom: 1px solid {t["border"]};
     border-top-left-radius: 11px;
     border-top-right-radius: 11px;
-}
-QLabel {
+}}
+QLabel {{
     background: transparent;
-    color: #eceeef;
-}
-QLabel#ExitTitle {
+    color: {t["text"]};
+}}
+QLabel#ExitTitle {{
     font-size: 13px;
     font-weight: 700;
-    color: #f2f4f7;
-}
-QLabel#ExitLead {
+    color: {t["text"]};
+}}
+QLabel#ExitLead {{
     font-size: 15px;
     font-weight: 700;
-    color: #ffffff;
-}
-QLabel#ExitDesc {
+    color: {t["text"]};
+}}
+QLabel#ExitDesc {{
     font-size: 12.5px;
-    color: #a9b0bc;
+    color: {t["muted"]};
     line-height: 1.5;
-}
-QFrame#ExitInfoCard {
-    background: #22252b;
-    border: 1px solid #303540;
+}}
+QFrame#ExitInfoCard {{
+    background: {t["card"]};
+    border: 1px solid {t["border"]};
     border-radius: 9px;
-}
-QLabel#StatusRunning {
-    color: #f3c168;
+}}
+QLabel#StatusRunning {{
+    color: {run_col};
     font-size: 12.5px;
     font-weight: 600;
-}
-QLabel#StatusIdle {
-    color: #7ee2b8;
+}}
+QLabel#StatusIdle {{
+    color: {t["accent_text"]};
     font-size: 12.5px;
     font-weight: 600;
-}
-QToolButton#ExitCloseX {
+}}
+QToolButton#ExitCloseX {{
     background: transparent;
     border: none;
     border-radius: 6px;
-    color: #9aa0aa;
+    color: {t["muted"]};
     font-size: 13px;
-}
-QToolButton#ExitCloseX:hover {
+}}
+QToolButton#ExitCloseX:hover {{
     background: #c42b1c;
     color: #ffffff;
-}
-QPushButton#BtnCancel {
-    background: #292c33;
-    color: #d6dae0;
-    border: 1px solid #3e434e;
+}}
+QPushButton#BtnCancel {{
+    background: {t["surface"]};
+    color: {t["text"]};
+    border: 1px solid {t["border_strong"]};
     border-radius: 7px;
     padding: 7px 16px;
     font-weight: 600;
     min-height: 20px;
-}
-QPushButton#BtnCancel:hover {
-    background: #333740;
-    border-color: #5b6270;
-    color: #ffffff;
-}
-QPushButton#BtnTray {
-    background: #1d3a30;
-    color: #7ee2b8;
-    border: 1px solid #2b6b54;
+}}
+QPushButton#BtnCancel:hover {{
+    background: {t["surface_hover"]};
+    border-color: {t["muted"]};
+}}
+QPushButton#BtnTray {{
+    background: {t["sel_bg"]};
+    color: {t["accent_text"]};
+    border: 1px solid {t["accent_border"]};
     border-radius: 7px;
     padding: 7px 16px;
     font-weight: 600;
     min-height: 20px;
-}
-QPushButton#BtnTray:hover {
-    background: #244a3d;
-    border-color: #39a07b;
-}
-QPushButton#BtnQuit {
-    background: #b83b3b;
+}}
+QPushButton#BtnTray:hover {{
+    background: {t["surface_hover"]};
+}}
+QPushButton#BtnQuit {{
+    background: #A93236;
     color: #ffffff;
-    border: 1px solid #d14b4b;
+    border: 1px solid #C73E43;
     border-radius: 7px;
     padding: 7px 18px;
     font-weight: 700;
     min-height: 20px;
-}
-QPushButton#BtnQuit:hover {
-    background: #cf4545;
+}}
+QPushButton#BtnQuit:hover {{
+    background: #C23B40;
     border-color: #e45d5d;
-}
+}}
 """
+
+
+TRAY_MENU_STYLE = _tray_menu_style()
+EXIT_DIALOG_STYLE = _exit_dialog_style()
 
 
 def _apply_win11_round(widget: QWidget) -> None:
     if sys.platform != "win32":
         return
     try:
+        from app.theme import is_light_theme
+
         hwnd = int(widget.winId())
         dwmapi = ctypes.windll.dwmapi
-        dark = ctypes.c_int(1)
+        dark = ctypes.c_int(0 if is_light_theme() else 1)
         dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
         round_pref = ctypes.c_int(2)
         dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(round_pref), ctypes.sizeof(round_pref))
@@ -165,7 +209,7 @@ def _apply_win11_round(widget: QWidget) -> None:
 
 
 class ExitConfirmDialog(QDialog):
-    """Frameless dark exit confirmation dialog matching the Antigravity/Codex visual style."""
+    """Frameless dark exit confirmation dialog matching the Antigravity visual style."""
 
     ACTION_CANCEL = "cancel"
     ACTION_TRAY = "tray"
@@ -177,7 +221,7 @@ class ExitConfirmDialog(QDialog):
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setFixedWidth(430)
-        self.setStyleSheet(EXIT_DIALOG_STYLE)
+        self.setStyleSheet(_exit_dialog_style())
         self.choice = self.ACTION_CANCEL
         self._drag_pos: QPoint | None = None
 
@@ -212,7 +256,6 @@ class ExitConfirmDialog(QDialog):
 
         # ---- Body ----
         body = QWidget(self)
-        body.setStyleSheet("background: transparent;")
         bl = QVBoxLayout(body)
         bl.setContentsMargins(20, 18, 20, 18)
         bl.setSpacing(14)
@@ -318,7 +361,7 @@ class WindowTray(QObject):
         self.icon = QSystemTrayIcon(app_icon(), self)
         self.icon.setToolTip("量化交易系统 v2 · 双击打开主窗口")
         self.menu = QMenu(window)
-        self.menu.setStyleSheet(TRAY_MENU_STYLE)
+        self.menu.setStyleSheet(_tray_menu_style())
         self.menu.addAction("打开主界面", self.restore)
         self.menu.addSeparator()
         self.menu.addAction("退出程序", self.request_exit)

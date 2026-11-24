@@ -47,6 +47,9 @@ class ManagedTrade:
     trail_stop_price: Decimal | None = None
     breakeven_armed: bool = False
     trail_atr_mult: float = 1.0
+    exit_mode: str = "SMART_ADAPTIVE"
+    leverage_mode: str = "dynamic"
+    max_leverage: int = 3
 
 
 class TraderStore:
@@ -93,7 +96,10 @@ class TraderStore:
                     peak_price TEXT,
                     trail_stop_price TEXT,
                     breakeven_armed INTEGER NOT NULL DEFAULT 0,
-                    trail_atr_mult TEXT NOT NULL DEFAULT '1.0'
+                    trail_atr_mult TEXT NOT NULL DEFAULT '1.0',
+                    exit_mode TEXT NOT NULL DEFAULT 'SMART_ADAPTIVE',
+                    leverage_mode TEXT NOT NULL DEFAULT 'dynamic',
+                    max_leverage INTEGER NOT NULL DEFAULT 3
                 )
                 """
             )
@@ -103,6 +109,9 @@ class TraderStore:
                 "ALTER TABLE trades ADD COLUMN trail_stop_price TEXT",
                 "ALTER TABLE trades ADD COLUMN breakeven_armed INTEGER NOT NULL DEFAULT 0",
                 "ALTER TABLE trades ADD COLUMN trail_atr_mult TEXT NOT NULL DEFAULT '1.0'",
+                "ALTER TABLE trades ADD COLUMN exit_mode TEXT NOT NULL DEFAULT 'SMART_ADAPTIVE'",
+                "ALTER TABLE trades ADD COLUMN leverage_mode TEXT NOT NULL DEFAULT 'dynamic'",
+                "ALTER TABLE trades ADD COLUMN max_leverage INTEGER NOT NULL DEFAULT 3",
             ):
                 try:
                     db.execute(col_sql)
@@ -178,6 +187,15 @@ class TraderStore:
             trail_stop_price=Decimal(row["trail_stop_price"]) if row["trail_stop_price"] else None,
             breakeven_armed=bool(row["breakeven_armed"]) if "breakeven_armed" in row.keys() else False,
             trail_atr_mult=float(row["trail_atr_mult"] or 1.0) if "trail_atr_mult" in row.keys() else 1.0,
+            exit_mode=str(row["exit_mode"] or "SMART_ADAPTIVE") if "exit_mode" in row.keys() else "SMART_ADAPTIVE",
+            leverage_mode=(
+                str(row["leverage_mode"] or "dynamic") if "leverage_mode" in row.keys() else "dynamic"
+            ),
+            max_leverage=(
+                int(row["max_leverage"])
+                if ("max_leverage" in row.keys() and row["max_leverage"] is not None)
+                else int(row["leverage"])
+            ),
         )
 
     def create_trade(self, trade: ManagedTrade) -> int:
@@ -188,8 +206,9 @@ class TraderStore:
                     mode, inst_id, side, pos_side, margin_mode, leverage, strategy_id,
                     status, entry_ord_id, qty, entry_price, stop_price, take_profit_price,
                     opened_ms, valid_until_ms, hold_ms, stagnation_ms, stagnation_min_r,
-                    signal_exit, peak_price, trail_stop_price, breakeven_armed, trail_atr_mult
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    signal_exit, peak_price, trail_stop_price, breakeven_armed, trail_atr_mult,
+                    exit_mode, leverage_mode, max_leverage
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     trade.mode,
@@ -215,6 +234,9 @@ class TraderStore:
                     str(trade.trail_stop_price) if trade.trail_stop_price is not None else None,
                     1 if trade.breakeven_armed else 0,
                     str(trade.trail_atr_mult),
+                    trade.exit_mode,
+                    trade.leverage_mode,
+                    int(trade.max_leverage or trade.leverage),
                 ),
             )
             return int(cur.lastrowid)

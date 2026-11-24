@@ -15,6 +15,7 @@ from app.validation import runner
 
 MODES = {"IMMEDIATE": "即时", "CONDITIONAL": "条件", "SCAN": "盯盘"}
 STRATEGIES = {
+    "ADAPTIVE_V2_5M": "★ 智能自选 v2 (29策略)",
     "P01_DUAL_5M": "P01 趋势突破",
     "P01_DUAL_CONFIRM_5M": "P01 回踩确认",
     "STR004_TREND_PULLBACK_5M_RESEARCH": "STR004 趋势回踩",

@@ -13,8 +13,6 @@ MODULES = {
     "execution.background",
     "trader",
     "validation_core",
-    "research.collector",
-    "research.master_goal",
     "research.multifactor_paper",
     "research.multifactor_regression",
 }
@@ -115,7 +113,7 @@ def main(argv=None):
         window = MainWindow(start_page="auto_trader", lazy_pages=False)
         report = {
             "ok": True,
-            "version": "2.0.5",
+            "version": "2.0.20",
             "frozen": bool(getattr(sys, "frozen", False)),
             "pages": window.stack.count(),
             "strategies_v2_count": len(ALL_STRATEGIES_V2),
@@ -127,6 +125,8 @@ def main(argv=None):
         }
         Path(args[1]).write_text(json.dumps(report, indent=2), encoding="utf-8")
         app.processEvents()
+        if hasattr(window, "tray") and window.tray is not None:
+            window.tray.exiting = True
         window.close()
         return 0
     if "--env-file" not in args and install_settings.get("env_file"):
@@ -138,6 +138,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
     try:
         raise SystemExit(main())
     except Exception:

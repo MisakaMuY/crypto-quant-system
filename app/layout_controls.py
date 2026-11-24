@@ -30,6 +30,10 @@ class AppZoom(QObject):
             return True
         return False
 
+    def update_base_style(self, style: str, scale: int | None = None) -> None:
+        self.base_style = style
+        self.set_scale(self.scale if scale is None else scale)
+
     def set_scale(self, value):
         self.scale = max(70, min(180, value))
         font = self.base_font
@@ -38,7 +42,8 @@ class AppZoom(QObject):
         font = QFont(font)
         if font.pointSizeF() > 0:
             font.setPointSizeF(self.base_font.pointSizeF() * self.scale / 100)
-        self.app.setFont(font)
+        if self.app.font() != font:
+            self.app.setFont(font)
         self.app.setStyleSheet(
             re.sub(
                 r"font-size:\s*(\d+)px",
